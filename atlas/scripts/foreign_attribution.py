@@ -25,6 +25,8 @@ def income(row, held, taxonomy):
         return None, "no-cofiled-matching-total"
     parent, nci, common = row.get(PARENT[taxonomy]), row.get(MINORITY[taxonomy]), row.get(COMMON)
     tag = PARENT[taxonomy]
+    if any(name in row and row[name] is None for name in (tag, MINORITY[taxonomy])):
+        return None, "ambiguous-parent-or-minority-context"
     if parent is None:
         # Does not fill from subtraction. The explicitly disclosed common amount may represent the
         # parent ONLY when the same statement proves they are numerically identical (no residual).
@@ -57,13 +59,16 @@ def decision(ledger, day, frequency, held, receipts=()):
     selector = income if frequency == "annual" else revenue
     expected = TOTAL if frequency == "annual" else PRODUCT[taxonomy]
     primary = PARENT[taxonomy] if frequency == "annual" else REVENUE[taxonomy]
-    candidates = []
+    candidates, comparatives = [], []
     for key, row in ledger.rows_for(day, frequency):
+        allowed = (ledger.basis.annual_forms if frequency == "annual" else
+                   ledger.basis.annual_forms | ledger.basis.interim_forms)
+        if ledger.forms[key[2]] not in allowed:
+            continue
+        if expected in row or primary in row:
+            comparatives.append((ledger.filings[key[2]], key, row))
         if expected not in row or not any(n in row for n in (
                 (primary, COMMON, MINORITY[taxonomy]) if frequency == "annual" else (primary,))):
-            continue
-        if ledger.forms[key[2]] not in (ledger.basis.annual_forms if frequency == "annual" else
-                                        ledger.basis.annual_forms | ledger.basis.interim_forms):
             continue
         pair, reason = selector(row, held, taxonomy)
         candidates.append((ledger.filings[key[2]], key, pair, reason))
@@ -84,7 +89,12 @@ def decision(ledger, day, frequency, held, receipts=()):
                 row = ledger.rows[k]
                 return (frequency == "annual" and primary not in row and row.get(TOTAL) == held
                         and row.get(MINORITY[taxonomy]) is not None and value + row[MINORITY[taxonomy]] == held)
-            if all(still_same(k, pair) for stamp, k, pair, _ in candidates if stamp >= newest):
+            # Even an incomplete comparative can refute this allocation: a later revised parent-only
+            # or total-only amount must not be ignored merely because no full pair can be extracted.
+            no_contradiction = all(k[0] == key[0] and (primary not in row or row[primary] == value)
+                                   and (expected not in row or row[expected] == held)
+                                   for stamp, k, row in comparatives if stamp >= newest)
+            if no_contradiction and all(still_same(k, pair) for stamp, k, pair, _ in candidates if stamp >= newest):
                 return value, {**ledger.receipt([key], reason, tag), "accn": key[2]}
     # Untagged or poorly tagged statements: evidence in the reviewed source register must independently
     # identify the issuer, statement scope, currency, period, accession and both printed amounts.
@@ -100,9 +110,9 @@ def decision(ledger, day, frequency, held, receipts=()):
     proofs = [r for r in receipts if r["end"] == day.isoformat() and r["period"] == frequency and reviewed_old(r)]
     if len({p["new"] for p in proofs}) == 1:
         r = max(proofs, key=lambda x: (x["filed"], x["accn"]))
-        if any(ledger.filings[k[2]] > r["filed"] and (info.get(primary) not in (None, r["new"])
-                                                    or info.get(expected) not in (None, r["old"]))
-               for k, info in ledger.rows_for(day, frequency)):
+        if any(stamp > r["filed"] and ((primary in info and info[primary] != r["new"])
+                                      or (expected in info and info[expected] != r["old"]))
+               for stamp, k, info in comparatives):
             return None  # a newer filing supersedes a literal review
         return r["new"], {**{k: r[k] for k in ("source", "accn", "currency", "why", "concept", "filed", "start")},
                           "sourceEnd": r["end"], "accessions": [r["accn"]], "taxonomy": taxonomy}

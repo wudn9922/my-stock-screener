@@ -79,6 +79,26 @@ class FilingBoundaryTest(unittest.TestCase):
         self.put(p, "NetIncomeLoss", 90)  # identical context with conflicting explicit parent values
         self.assertFalse(self.apply(d, p))
 
+    def test_later_partial_comparative_can_veto_an_earlier_full_pair(self):
+        for tag, amount, expected in (("NetIncomeLoss", 90, 100), ("ProfitLoss", 101, 100),
+                                      ("NetIncomeLoss", 95, 95), ("ProfitLoss", 100, 95)):
+            p, d = self.inputs()
+            with self.subTest(tag=tag, amount=amount):
+                for n, v in [("ProfitLoss", 100), ("NetIncomeLoss", 95)]:
+                    self.put(p, n, v, a="1", filed="2026-01-15")
+                self.put(p, tag, amount, a="2", filed="2026-04-15")
+                self.apply(d, p)
+                self.assertEqual(d["annual"]["values"]["netIncome"], [expected])
+
+    def test_ambiguous_parent_is_not_cleared_by_a_common_eps_numerator(self):
+        p, d = self.inputs()
+        for tag, v in (("ProfitLoss", 100), ("NetIncomeLoss", 95), ("NetIncomeLoss", 91),
+                       ("NetIncomeLossAvailableToCommonStockholdersBasic", 95),
+                       ("NetIncomeLossAttributableToNoncontrollingInterest", 5)):
+            self.put(p, tag, v)
+        self.assertFalse(self.apply(d, p))
+        self.assertEqual(d["annual"]["values"]["netIncome"], [100])
+
     def test_same_filing_source_audit_and_second_pass_immutable(self):
         from copy import deepcopy
 
