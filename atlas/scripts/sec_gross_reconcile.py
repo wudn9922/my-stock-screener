@@ -128,6 +128,7 @@ def bridges(row, cik, acc, allow_discontinued=False):
 def decide(cik, filings, vals, operating=None, income=None, currency=None, standard=None):
     old_r, old_c, old_g = vals
     candidates, partial, observed, alternative_unit, scale_hint, same_currency, gross_hint = [], [], [], [], [], [], []
+    complete_unit_witnesses = set()
     for key, facts in sorted(filings.items()):
         tax, unit, start, acc = key
         if standard in ("us-gaap", "ifrs") and tax != ("us-gaap" if standard == "us-gaap" else "ifrs-full"):
@@ -139,7 +140,7 @@ def decide(cik, filings, vals, operating=None, income=None, currency=None, stand
         same_currency.append((key, facts))
         _, filed_g = one(facts, (GROSS,))
         _, filed_op = one(facts, (OP,))
-        _, filed_ni = one(facts, legacy.INCOME)
+        ni_tag, filed_ni = one(facts, legacy.INCOME)
         if old_r in legacy.values(facts, REVENUE) or old_g in facts.get(GROSS, ()):
             observed.append((key, facts))
         gross_anchor = old_g == filed_g
@@ -149,13 +150,27 @@ def decide(cik, filings, vals, operating=None, income=None, currency=None, stand
         # not win just because it is larger. Anchor to the stored statement.
         for _tag, r, c, g, inputs in bridges(facts, cik, acc, gross_anchor and op_anchor):
             bridge = "gross-identity" if GROSS in dict(inputs) else "operating-identity"
+            if bridge == "gross-identity" and gross_anchor and op_anchor and income_anchor:
+                complete_unit_witnesses.add((r, c))
             if r == old_r and g == old_g and c is not None and c < 0 and bridge == "gross-identity":
                 changes = () if old_c in (None, c) else (("costOfRevenue", c),)
                 candidates.append(receipt(cik, key, "special", "filed-negative-cost", changes, inputs))
             elif r != old_r and r > 0 and r >= old_g and (gross_anchor or op_anchor and income_anchor):
                 # Do not substitute a revenue of another basis when gross or
                 # costs in this filing contradict the displayed statement.
-                if g is not None and g != old_g or c is not None and old_c is not None and c != old_c:
+                if g is not None and g != old_g:
+                    continue
+                if c is not None and old_c is not None and c != old_c:
+                    # A filing may store *every* monetary amount in thousands.
+                    # A later complete, exact USD statement matching the
+                    # previously stored gross, operating income AND parent
+                    # income proves both the sales and cost units (VANI).
+                    if (bridge == "gross-identity" and gross_anchor and op_anchor and income_anchor
+                            and old_c > 0 and c > 0 and any(old_r * factor == r and old_c * factor == c
+                                                           for factor in (1000, 1000000))):
+                        candidates.append(receipt(cik, key, "unit", "same-filing-double-unit-bridge",
+                                                  (("revenue", r), ("costOfRevenue", c)),
+                                                  (*inputs, (OP, filed_op), (ni_tag, filed_ni))))
                     continue
                 if bridge == "operating-identity" and not op_anchor:
                     continue
@@ -165,6 +180,14 @@ def decide(cik, filings, vals, operating=None, income=None, currency=None, stand
                     has_component(facts, old_r)) else "revenue-scope"
                 candidates.append(receipt(cik, key, category, bridge, (("revenue", r),), inputs))
             elif r == old_r and c is not None and old_c == c and bridge == "gross-identity" and g != old_g:
+                # Do not shrink the gross to a differently scaled statement
+                # whose operating/net-income numbers also contradict the
+                # stored period. A matching R/C alone is not a valid anchor.
+                scope = [(operating, filed_op), (income, filed_ni)]
+                compared = [(a, b) for a, b in scope if a is not None and b is not None]
+                if compared and all(a != b for a, b in compared):
+                    gross_hint.append((key, facts))
+                    continue
                 candidates.append(receipt(cik, key, "gross", bridge, (("grossProfit", g),), inputs))
         if has_component(facts, old_r) and (gross_anchor or op_anchor and income_anchor):
             # Explicit hedge / intersegment / non-operating concept refutes
@@ -199,6 +222,8 @@ def decide(cik, filings, vals, operating=None, income=None, currency=None, stand
                                           (("grossProfit", r-c),), ((rt, r), (ct, c), (GROSS, old_g), *proof)))
             else:
                 gross_hint.append((key, facts))
+    if any(c.reason == "same-filing-double-unit-bridge" for c in candidates) and len(complete_unit_witnesses) > 1:
+        return Evidence("other", "conflicting-same-period-unit-bridges")
     if candidates and len({c.start for c in candidates}) > 1:
         return Evidence("other", "conflicting-period-starts")
     # Different valid totals/versions do not vote. Only one correction

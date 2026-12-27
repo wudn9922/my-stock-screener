@@ -83,6 +83,55 @@ class StrictGross(unittest.TestCase):
         self.assertEqual(d["annual"]["values"]["grossProfit"], [27837000])
         self.assertNotIn("quality", d)
 
+    def test_vani_reject_shrinking_correct_gross_and_fix_both_proved_units(self):
+        d = doc("VANI", (1053, 912, 141000))
+        d["annual"]["values"].update(operatingIncome=[-5821000], netIncome=[-5816000])
+        data = raw(Revenues=[fact(1053, A)],
+                   CostOfRevenue=[fact(912, A)], GrossProfit=[fact(141, A), fact(141000, B)],
+                   OperatingIncomeLoss=[fact(-5821, A), fact(-5821000, B)],
+                   NetIncomeLoss=[fact(-5816, A), fact(-5816000, B)],
+                   SalesRevenueGoodsNet=[fact(1053000, B)], CostOfGoodsSold=[fact(912000, B)])
+        event, _ = process(d, data)
+        self.assertEqual(event[0]["reason"], "same-filing-double-unit-bridge")
+        self.assertEqual([d["annual"]["values"][f][0] for f in strict.FIELDS],
+                         [1053000, 912000, 141000])
+        self.assertEqual(len(d["quality"]["revisions"]), 2)
+        self.assertEqual({r["accession"] for r in d["quality"]["revisions"]}, {B})
+        before = deepcopy(d)
+        self.assertFalse(process(d, data)[1])
+        self.assertEqual(d, before)
+        # Without the second, independently anchored statement don't lower
+        # a correctly scaled gross just to match the malformed older filing.
+        d = doc("VANI", (1053, 912, 141000))
+        d["annual"]["values"].update(operatingIncome=[-5821000], netIncome=[-5816000])
+        process(d, raw(Revenues=1053, CostOfRevenue=912, GrossProfit=141,
+                       OperatingIncomeLoss=-5821, NetIncomeLoss=-5816))
+        self.assertEqual(d["annual"]["values"]["grossProfit"], [141000])
+        self.assertNotIn("quality", d)
+
+    def test_double_unit_witness_rejects_conflicting_restatement_or_currency(self):
+        d = doc("VANI", (1053, 912, 141000))
+        d["annual"]["values"].update(operatingIncome=[-5821000], netIncome=[-5816000])
+        extra = "0001213900-26-060100"
+        data = raw(Revenues=[fact(1053, A)], CostOfRevenue=[fact(912, A)],
+                   GrossProfit=[fact(141, A), fact(141000, B), fact(141000, extra)],
+                   OperatingIncomeLoss=[fact(-5821, A), fact(-5821000, B), fact(-5821000, extra)],
+                   NetIncomeLoss=[fact(-5816, A), fact(-5816000, B), fact(-5816000, extra)],
+                   SalesRevenueGoodsNet=[fact(1053000, B), fact(1054000, extra)],
+                   CostOfGoodsSold=[fact(912000, B), fact(913000, extra)])
+        event, _ = process(d, data)
+        self.assertEqual(event[0]["reason"], "conflicting-same-period-unit-bridges")
+        self.assertEqual(d["annual"]["values"]["revenue"], [1053])
+        d = doc("VANI", (1053, 912, 141000))
+        d["annual"]["values"].update(operatingIncome=[-5821000], netIncome=[-5816000])
+        # The alternative full statement in EUR is not evidence for a USD row.
+        for node in data["facts"]["us-gaap"].values():
+            vals = node["units"]["USD"]
+            node["units"]["EUR"] = [r for r in vals if r["accn"] != A]
+            node["units"]["USD"] = [r for r in vals if r["accn"] == A]
+        process(d, data)
+        self.assertEqual([d["annual"]["values"][f][0] for f in strict.FIELDS], [1053, 912, 141000])
+
     def test_gross_wrong_from_filed_sales_cost_and_operating_anchor(self):
         d = doc("HCTI", (11696000, 8806000, 1070000000))
         d["annual"]["values"]["operatingIncome"] = [-4751000]
