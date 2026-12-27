@@ -575,7 +575,11 @@ const reportedCapex = raw('capex');
 export function capex(ctx: MetricContext, index: number): MetricResult {
   const value = at(ctx, 'capex', index);
   if (value !== null && value < 0) {
-    const reason = ctx.market === 'TW' && ctx.kind === 'quarterly' ? CAPEX_YTD_DECLINED : '資本支出正負號未確認';
+    const end = ctx.series.end[index]!;
+    const source = ctx.series.fieldSrc?.[index]?.capex ?? ctx.series.src[index];
+    const ytdDifference = ctx.market === 'TW' && ctx.kind === 'quarterly' &&
+      (source === 'finmind' || source === 'mops') && (ctx.series.fq[index] ?? fiscalQuarterOf(end, 12)) > 1;
+    const reason = ytdDifference ? CAPEX_YTD_DECLINED : '資本支出正負號未確認';
     return missing(FIELD_LABELS.capex, [], reason);
   }
   return reportedCapex(ctx, index);
@@ -589,7 +593,7 @@ export function freeCashFlow(ctx: MetricContext, index: number): MetricResult {
   const yahoo = at(ctx, 'fcfYahoo', index);
   const formula = '營業現金流 − 資本支出';
   const inputs = [input('營業現金流', ocf), input('資本支出', spend)];
-  if (spend === null && at(ctx, 'capex', index) !== null) return missing(formula, inputs, capexResult.reason!);
+  if (spend === null && capexResult.reason && at(ctx, 'capex', index) !== null) return missing(formula, inputs, capexResult.reason);
   if (ocf === null || spend === null) return missing(formula, inputs, ocf === null ? '缺營業現金流' : '缺資本支出');
   const value = ocf - spend;
   const notes: string[] = [];

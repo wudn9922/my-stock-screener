@@ -96,12 +96,12 @@ test('TW YTD CapEx decline shows a quarterly gap with its reason and a real annu
   const sample = {
     version: 1, symbol: '9999.TW', market: 'TW', currency: 'TWD', fyEndMonth: 12,
     annual: {
-      end: ['2025-12-31'], src: ['finmind'], values: { capex: [97], operatingCashFlow: [160], revenue: [300] },
+      end: ['2025-12-31'], src: ['finmind'], values: { capex: [97e8], operatingCashFlow: [160e8], revenue: [300e8] },
     },
     quarterly: {
       end: ['2025-03-31', '2025-06-30', '2025-09-30', '2025-12-31'],
       src: ['finmind', 'finmind', 'finmind', 'finmind'],
-      values: { capex: [15, 28, 58, -4], operatingCashFlow: [21, 29, 70, 40], revenue: [70, 75, 80, 75] },
+      values: { capex: [15e8, 28e8, 58e8, -4e8], operatingCashFlow: [21e8, 29e8, 70e8, 40e8], revenue: [70e8, 75e8, 80e8, 75e8] },
     },
   };
   await openFinmindPage(page, JSON.stringify(sample));
@@ -130,6 +130,6 @@ test('TW YTD CapEx decline shows a quarterly gap with its reason and a real annu
   await period.getByRole('button', { name: '年度', exact: true }).click();
   await mode.getByRole('button', { name: '表格' }).click();
   await page.getByRole('group', { name: '報表' }).getByRole('button', { name: '現金流', exact: true }).click();
-  await expect(latest('資本支出').locator('.fin-cell-value')).toHaveText('97');
-  await expect(latest('自由現金流').locator('.fin-cell-value')).toHaveText('63');
+  await expect(latest('資本支出').locator('.fin-cell-value')).toHaveText('97.0');
+  await expect(latest('自由現金流').locator('.fin-cell-value')).toHaveText('63.0');
 });
