@@ -442,15 +442,17 @@ function withDerivedQ4(history: FinancialHistory, quarterly: (EpsAdjustment | nu
   const q = history.quarterly;
   const a = history.annual;
   return quarterly.map((adjustment, index) => {
-    if (!adjustment || q.fq[index] !== 4 || q.yearBasis?.[index]) return adjustment;
+    if (!adjustment || q.fq[index] !== 4 || q.yearBasis?.[index]?.epsDiluted) return adjustment;
     const end = q.end[index]!;
     const endMs = parse(end);
     const yearIndex = a.end.indexOf(end);
+    if (a.yearBasis?.[yearIndex]?.epsDiluted) return adjustment;
     const pieces: { label: string; reported: number | null; adjustment: EpsAdjustment | null }[] = [
       { label: '全年', reported: yearIndex < 0 ? null : reportedEpsAt(a, yearIndex), adjustment: yearIndex < 0 ? null : (annual[yearIndex] ?? null) },
     ];
     for (const fq of [1, 2, 3]) {
       const at = q.end.findIndex((other, i) => q.fq[i] === fq && q.fy[i] === q.fy[index] && other < end && endMs - parse(other) < 300 * DAY_MS);
+      if (q.yearBasis?.[at]?.epsDiluted) return adjustment;
       pieces.push({ label: `Q${fq}`, reported: at < 0 ? null : reportedEpsAt(q, at), adjustment: at < 0 ? null : (quarterly[at] ?? null) });
     }
     // The published Q4 is the annual less the Q3 report's year-to-date figure, which is on Q3's basis: a share-basis

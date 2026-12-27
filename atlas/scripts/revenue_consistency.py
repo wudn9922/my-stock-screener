@@ -226,7 +226,7 @@ def _rows(section):
         return column[i] if isinstance(column, list) and i < len(column) else None
 
     return [{"i": i, "end": end, "day": date.fromisoformat(end), "fy": cell(section.get("fy"), i),
-             "mixed": bool(cell(section.get("yearBasis"), i)),
+             "mixed": bool((cell(section.get("yearBasis"), i) or {}).get("revenue")),
              "fq": cell(section.get("fq"), i), "rev": number(cell(values.get("revenue"), i)),
              "cost": number(cell(values.get("costOfRevenue"), i)), "gross": number(cell(values.get("grossProfit"), i))}
             for i, end in enumerate(ends) if type(cell(section.get("fy"), i)) is int]

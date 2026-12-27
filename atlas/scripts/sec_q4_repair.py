@@ -182,9 +182,12 @@ def _plan(doc, periods, i, js, ends):
     evidence = previous.get("q4Evidence") or {}
     if not isinstance(evidence, dict) or any(not isinstance(proof, dict) for proof in evidence.values()):
         return None
+    protected = set(_at(a, "yearBasis", i) or {})
+    for j in js:
+        protected.update(_at(q, "yearBasis", j) or {})
     lines, triggers, allowed = {}, {}, {}
     for name, tags in TAGS.items():
-        if name not in q["values"]:
+        if name in protected or name not in q["values"]:
             continue
         parts = [q["values"][name][j] for j in js[:3]]
         known = (doc.get("secConcepts") or {}).get(name) or tags
@@ -232,8 +235,9 @@ def _plan(doc, periods, i, js, ends):
                       and years[recast][t] == _at(a["values"], name, i)]
                for name, tags in allowed.items()}
     newer = _recast_lines(years[recast], quarters, periods[start, ends[2]].get(recast, {}), recast, allowed)
-    kept = frozenset(name for name in TAGS if name in q["values"] and name not in triggers and _never_restated(
-        years, name, _at(a["values"], name, i), [q["values"][name][j] for j in js]))
+    kept = frozenset(protected) | frozenset(
+        name for name in TAGS if name in q["values"] and name not in triggers
+        and _never_restated(years, name, _at(a["values"], name, i), [q["values"][name][j] for j in js]))
     if triggers.keys() <= newer.keys():
         return Plan(start, ten_k, ten_q, recast, newer, {}, kept)
     if evidence:  # already repaired, still waiting for a complete comparative
@@ -264,7 +268,7 @@ def _changes(q, js, plan):
 def _groups(document):
     a, q = document.get("annual") or {}, document.get("quarterly") or {}
     for i, fy in enumerate(a.get("fy") or []):
-        if _at(a, "yearBasis", i) or not fy or a["fy"].count(fy) != 1 or _at(a, "src", i) != "sec":
+        if not fy or a["fy"].count(fy) != 1 or _at(a, "src", i) != "sec":
             continue
         js = [j for j, year in enumerate(q.get("fy") or []) if year == fy]
         if len(js) != 4 or [_at(q, "fq", j) for j in js] != [1, 2, 3, 4]:

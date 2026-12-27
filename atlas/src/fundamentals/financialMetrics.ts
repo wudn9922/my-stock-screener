@@ -43,7 +43,7 @@ export interface MetricResult {
   abnormal?: boolean;
   /** Which operating income line an OI-based metric used. */
   oiField?: 'operatingIncomeReported' | 'operatingIncome';
-  /** EPS only: the value on today's share basis (追溯調整); year-over-year and CAGR compare these. */
+  /** Comparison override for share adjustments and incompatible fiscal-year fields. */
   comparable?: number | null;
   /** EPS only, when `value` is the restated figure: the reported (公告) EPS behind it. */
   reported?: number | null;
@@ -642,7 +642,7 @@ export function roe(ctx: MetricContext, index: number): MetricResult {
   let profit: number | null;
   const inputs: MetricInput[] = [];
   if (quarterly) {
-    const sum = ttm(ends, index, (i) => ctx.series.yearBasis?.[i] ? null : at(ctx, 'netIncome', i));
+    const sum = ttm(ends, index, (i) => ctx.series.yearBasis?.[i]?.netIncome ? null : at(ctx, 'netIncome', i));
     if (!sum) return missing(formula, [], '需要連續 4 季淨利（TTM）');
     profit = sum.value;
     inputs.push(input('近 4 季淨利', profit));
@@ -696,7 +696,6 @@ export function roic(ctx: MetricContext, index: number): MetricResult {
   if (quarterly) {
     const fields: ('operatingIncomeReported' | 'operatingIncome')[] = [];
     const sum = ttm(ends, index, (i) => {
-      if (ctx.series.yearBasis?.[i]) return null;
       const found = operatingIncomeAt(ctx, i);
       if (found) fields.push(found.field);
       return found?.value ?? null;
@@ -942,10 +941,18 @@ export const METRIC_GROUPS: { id: MetricGroupId; title: string; metrics: MetricI
   { id: 'strength', title: '財務體質', metrics: ['debtToEquity', 'cash', 'interestCoverage'] },
 ];
 
+/** Keep displayed amounts. Only suppress comparisons that actually depend on a marked field. */
+export function comparisonResult(ctx: MetricContext, index: number, id: string, result: MetricResult): MetricResult {
+  const mark = ctx.series.yearBasis?.[index];
+  if (!mark) return result;
+  const fromSales = result.basis === 'derived' && (id === 'grossProfit' || id === 'costOfRevenue');
+  const blocked = (mark.revenue && (fromSales || ['revenue', 'grossMargin', 'operatingMargin', 'netMargin', 'fcfMargin'].includes(id)))
+    || (mark.netIncome && ['netIncome', 'netMargin', 'fcfToNetIncome', 'roe'].includes(id))
+    || (mark.epsDiluted && (id === 'eps' || id === 'epsAdjusted'));
+  return blocked ? { ...result, comparable: null } : result;
+}
+
 /** One metric over every period of a block (index-aligned with `series.end`). */
 export function metricSeries(ctx: MetricContext, id: MetricId): MetricResult[] {
-  return ctx.series.end.map((_, index) => {
-    const result = METRICS[id].compute(ctx, index);
-    return ctx.series.yearBasis?.[index] ? { ...result, comparable: null } : result;
-  });
+  return ctx.series.end.map((_, index) => comparisonResult(ctx, index, id, METRICS[id].compute(ctx, index)));
 }

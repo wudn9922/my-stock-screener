@@ -78,7 +78,8 @@ def margin_events(document, previous, today):
         return []
     _, i, end = latest
     q = document["quarterly"]
-    if (i == 0 or any((q.get("yearBasis") or [])[i-1:i+1]) or type(q["fy"][i - 1]) is not int
+    if (i == 0 or any((m or {}).get("revenue") for m in (q.get("yearBasis") or [])[i-1:i+1])
+            or type(q["fy"][i - 1]) is not int
             or q["fq"][i - 1] not in (1, 2, 3, 4)
             or q["fy"][i - 1] * 4 + q["fq"][i - 1] != latest[0] - 1):
         return []

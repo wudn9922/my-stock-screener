@@ -161,9 +161,12 @@ def _merge_section(old, new, frequency, today_iso):
         # stored periods together against the full comparative table in the nightly pass.
         if len(targets) == 1 and targets[0]["extra"].get("yearBasis"):
             target = targets[0]
-            for field in target["extra"]["yearBasis"]:
-                values[field] = target["values"].get(field)
-            if frequency == "quarterly" and item["extra"].get("derived"):
+            marks = target["extra"]["yearBasis"]
+            for field in ("revenue", "netIncome"):
+                if marks.get(field):
+                    values[field] = target["values"].get(field)
+            # Accept newly filed EPS so a later complete set can lift the EPS hold.
+            if marks.get("epsDiluted") and frequency == "quarterly" and item["extra"].get("derived"):
                 for field in Q4_PER_SHARE_FIELDS:
                     values[field] = target["values"].get(field)
         result.append(period(end, values, SRC, extra))

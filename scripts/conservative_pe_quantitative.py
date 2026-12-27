@@ -117,7 +117,7 @@ def comparable_statement(data):
         values = block.get("values")
         if isinstance(values, dict):
             result[kind] = dict(block, values={
-                name: [None if i < len(marks) and marks[i] else x for i, x in enumerate(col)]
+                name: [None if i < len(marks) and (marks[i] or {}).get(name) else x for i, x in enumerate(col)]
                 if isinstance(col, list) else col for name, col in values.items()
             })
     return result

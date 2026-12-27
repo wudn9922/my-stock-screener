@@ -46,7 +46,7 @@ function latestTtmIndex(history: FinancialHistory, today: string): number | null
   const series = history.quarterly;
   let index = series.end.length - 1;
   while (index >= 0 && (series.end[index]! > today || reportedEpsAt(series, index) === null)) index--;
-  return index < 3 || series.yearBasis?.slice(index - 3, index + 1).some(Boolean) || series.end[index]! < latestDueQuarter(today) || !consecutiveQuarters(series.end, index, 4) ? null : index;
+  return index < 3 || series.yearBasis?.slice(index - 3, index + 1).some(mark => mark?.epsDiluted) || series.end[index]! < latestDueQuarter(today) || !consecutiveQuarters(series.end, index, 4) ? null : index;
 }
 
 /** Reported EPS only, when corporate-action coverage is unavailable; never fill a missing quarter. */

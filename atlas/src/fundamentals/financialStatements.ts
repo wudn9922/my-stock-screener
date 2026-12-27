@@ -9,6 +9,7 @@ import {
   epsAdjusted,
   epsReported,
   comparableValues,
+  comparisonResult,
   freeCashFlow,
   grossProfit,
   netIncome,
@@ -127,7 +128,7 @@ export function statementRows(
     const results = ends.map((_, index): MetricResult => {
       if (def.compute) {
         const result = def.compute(ctx, index);
-        return ctx.series.yearBasis?.[index] ? { ...result, comparable: null } : result;
+        return comparisonResult(ctx, index, def.id, result);
       }
       return { value: null, basis: 'reported', formula: def.label, inputs: [], notes: [], reason: NOT_PROVIDED };
     });

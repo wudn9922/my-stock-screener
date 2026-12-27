@@ -75,17 +75,79 @@ class FiscalComparison(unittest.TestCase):
             self.assertEqual(doc["annual"]["values"], updated["annual"]["values"])
             self.assertEqual(doc["quarterly"]["values"], updated["quarterly"]["values"])
             self.assertTrue(all(updated["quarterly"]["yearBasis"]))
-            self.assertIsNone(valuation.trailing_quarters(updated))
-            self.assertEqual(valuation.quarters_of_year(updated, "2022-12-31"), [])
-            self.assertEqual(comparable_statement(updated)["quarterly"]["values"]["netIncome"], [None]*4)
-            self.assertFalse(same_basis({"extra": {"yearBasis": updated["annual"]["yearBasis"][0]}}, []))
+            self.assertEqual(valuation.trailing_quarters(updated), (4, True))
+            self.assertEqual(valuation.quarters_of_year(updated, "2022-12-31"), [1]*4)
+            view = comparable_statement(updated)["quarterly"]["values"]
+            self.assertEqual(view["revenue"], [None]*4)
+            self.assertEqual(view["netIncome"], [100*M]*4)
+            self.assertTrue(same_basis({"extra": {"yearBasis": updated["annual"]["yearBasis"][0]}}, []))
             periods = growth.read_periods(updated["quarterly"], True, "US")
             prior = [dict(p, fy=2021, day=p["day"].replace(year=2021), mixed=False) for p in periods]
             block = growth.yoy_series(prior + periods, True, 4, [], date(2023, 1, 3), 270)
-            self.assertFalse(block and any(block["rev"]))
+            self.assertFalse(block["rev"])
+            self.assertEqual(block["eps"], [0]*4)
             updated["quarterly"]["values"]["epsDiluted"][3] = None
             fin.repair_q4_document(updated)
-            self.assertIsNone(updated["quarterly"]["values"]["epsDiluted"][3])
+            self.assertEqual(updated["quarterly"]["values"]["epsDiluted"][3], 1)
+
+    def test_sales_only_never_gate_disagreeing_eps_or_block_a_new_derived_value(self):
+        doc, facts = setup("revenue", [16242, 4380, 4872, 4644, 4350])
+        fact(facts, fiscal.TOTAL, 18246)
+        fact(facts, fiscal.TOTAL, 16242, accn=LATER)
+        doc["annual"]["values"]["epsDiluted"] = [10]
+        updated = self.replay(doc, facts, "A-recast-annual")
+        self.assertEqual(valuation.trailing_quarters(updated), (4, True))
+        old = fin.read_sections(updated)["quarterly"]
+        incoming = deepcopy(old)
+        incoming[-1]["extra"]["derived"] = 1
+        incoming[-1]["values"].update(revenue=999, epsDiluted=2)
+        result = sec_merge._merge_section(old, incoming, "quarterly", TODAY)[0]
+        self.assertEqual(result[-1]["values"]["revenue"], 4350*M)
+        self.assertEqual(result[-1]["values"]["epsDiluted"], 2)
+
+    def test_net_income_mark_checks_diluted_eps_independently_and_can_recover(self):
+        for annual, last, blocked in [(4, 1, False), (4, 1.2, False), (4, 1.21, True),
+                                     (-.1, -3.05, False), (0, -2.94, True), (None, 1, True), (4, None, True)]:
+            with self.subTest(annual=annual, last=last):
+                doc, facts = setup("netIncome", [477, -93, -74, -185, -139])
+                fact(facts, "NetIncomeLoss", -491)
+                fact(facts, "NetIncomeLoss", 477, accn=LATER)
+                doc["annual"]["values"]["epsDiluted"] = [annual]
+                q = doc["quarterly"]["values"]
+                q.update(cash=[50]*4, totalDebt=[60]*4)
+                q["epsDiluted"][-1] = last
+                updated = self.replay(doc, facts, "B-unsupported-change")
+                self.assertEqual(valuation.trailing_quarters(updated) is None, blocked)
+                self.assertEqual(not valuation.quarters_of_year(updated, "2022-12-31"), blocked)
+                self.assertEqual(same_basis({"extra": {"yearBasis": updated["annual"]["yearBasis"][0]}}, []), not blocked)
+                for mark in updated["quarterly"]["yearBasis"]:
+                    self.assertEqual("epsDiluted" in mark, blocked)
+                view = comparable_statement(updated)["quarterly"]["values"]
+                self.assertEqual(view["netIncome"], [None]*4)
+                self.assertEqual(view["epsDiluted"], [None]*4 if blocked else q["epsDiluted"])
+                for field in ("revenue", "cash", "totalDebt"):
+                    self.assertEqual(view[field], q[field])
+                periods = growth.read_periods(updated["quarterly"], True, "US")
+                prior = [dict(p, fy=2021, day=p["day"].replace(year=2021), mixedEps=False) for p in periods]
+                block = growth.yoy_series(prior + periods, True, 4, [], date(2023, 1, 3), 270)
+                self.assertEqual(block["rev"], [0]*4)
+                self.assertEqual(not block["eps"], blocked)
+                updated["annual"]["values"]["epsDiluted"] = [4]
+                updated["quarterly"]["values"]["epsDiluted"][-1] = 1
+                recovered = self.replay(updated, facts, "B-unsupported-change")
+                self.assertEqual(valuation.trailing_quarters(recovered), (4, True))
+                self.assertTrue(all("epsDiluted" not in m for m in recovered["quarterly"]["yearBasis"]))
+
+    def test_mixed_eps_prevents_q4_fill_even_if_missing_amount_would_balance(self):
+        doc, facts = setup("netIncome", [400, 51, 98, 101, 100])
+        fact(facts, "NetIncomeLoss", 350)
+        fact(facts, "NetIncomeLoss", 400, accn=LATER)
+        doc["quarterly"]["values"]["epsDiluted"][-1] = None
+        updated = self.replay(doc, facts, "A-recast-annual")
+        fin.repair_q4_document(updated)
+        self.assertIsNone(updated["quarterly"]["values"]["epsDiluted"][-1])
+        fin.repair_q4_document(doc)
+        self.assertEqual(doc["quarterly"]["values"]["epsDiluted"][-1], 1)
 
     def test_complete_recast_requires_every_quarter_in_that_filing(self):
         doc, f = setup("revenue", [1600, 490, 510, 500, 505])
@@ -222,11 +284,29 @@ class FiscalComparison(unittest.TestCase):
         block = dict(end="2024-12-31", eps=[1, 2, 3], rev=[1, 2, 3], mask=7, latestEpsPair=[1, 2])
         a = {"end": ["2023-12-31"], "yearBasis": [{"revenue": "A-recast-annual"}]}
         gated = growth.screen_mixed(block, a, False)
-        self.assertEqual(gated["eps"], [None, None, 3])
+        self.assertEqual(gated["eps"], [1, 2, 3])
         self.assertEqual(gated["rev"], [None, None, 3])
+        self.assertEqual(gated["mask"], 7)
+        self.assertEqual(gated["latestEpsPair"], [1, 2])
+        a["yearBasis"] = [{"netIncome": "quarter-versions", "epsDiluted": "inconsistent"}]
+        gated = growth.screen_mixed(block, a, False)
+        self.assertEqual(gated["eps"], [None, None, 3])
+        self.assertEqual(gated["rev"], [1, 2, 3])
         self.assertEqual(gated["mask"], 4)
         self.assertIsNone(gated["latestEpsPair"])
         self.assertEqual(block["eps"], [1, 2, 3])
+
+    def test_recent_held_sales_do_not_silence_comparable_older_earnings(self):
+        periods = [dict(day=date(y, 12, 31), end=f"{y}-12-31", fy=y, fq=None, src="sec",
+                        epsD=1 if y < 2020 else None, epsB=None, rev=10, shares=10, mixed=y >= 2021)
+                   for y in range(2018, 2024)]
+        annual = growth.yoy_series(periods, False, 10, [], date(2024, 1, 3), 560)
+        candidate = ("good", None, annual)
+        row = growth.merge_candidates("TEST", [candidate])
+        self.assertEqual(row[7], [None]*4 + [0])
+        self.assertEqual(row[8], [None]*3 + [0, 0])
+        other = (None, None, dict(src="frames", end=annual["end"], eps=[12], rev=[], mask=0))
+        self.assertEqual(growth.merge_candidates("TEST", [candidate, other])[7], [12])
 
     def test_offline_audit_and_wrong_issuer(self):
         d, f = setup("revenue", [12807.5, 2214.6, 2921.7, 2935.2, 2629.5])

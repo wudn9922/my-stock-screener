@@ -241,7 +241,7 @@ def trailing_quarters(document):
     if not ends:
         return None
     columns = [values.get(name) or [None] * len(ends) for name in ("epsDiluted", "epsBasic")]
-    if any((section.get("yearBasis") or [])[-4:]):
+    if any((m or {}).get("epsDiluted") for m in (section.get("yearBasis") or [])[-4:]):
         return None
     newest = datetime.strptime(ends[-1], "%Y-%m-%d")
     known = [finite_number(diluted if diluted is not None else basic)
@@ -285,7 +285,7 @@ def quarters_of_year(document, end):
     if end not in ends or ends.index(end) < 3:
         return []
     last = ends.index(end)
-    if any((block.get("yearBasis") or [])[last - 3:last + 1]):
+    if any((m or {}).get("epsDiluted") for m in (block.get("yearBasis") or [])[last - 3:last + 1]):
         return []
     days = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(ends[last - 3], "%Y-%m-%d")).days
     return [finite_number(value) for value in eps[last - 3:last + 1]] if days < TRAILING_YEAR_DAYS else []

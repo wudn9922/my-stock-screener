@@ -311,6 +311,24 @@ def decide(doc, gap, index):
     return outcome("quarter-definition-unverified")
 
 
+def mark_eps_basis(doc, i, js):
+    """Publish one decision for EPS consumers. Never fall back to basic EPS for this test."""
+    a, q = doc["annual"], doc["quarterly"]
+    annual = at(a["values"], "epsDiluted", i)
+    parts = [at(q["values"], "epsDiluted", j) for j in js]
+    # Include both boundaries despite floating-point noise from summing reported decimals.
+    complete = finite(annual) and all(map(finite, parts))
+    consistent = complete and abs(sum(parts) - annual) <= max(.05, .05 * abs(annual)) + 1e-10
+    for block, index in [(a, i), *((q, j) for j in js)]:
+        mark = at(block, MARK, index)
+        if not mark:
+            continue
+        if mark.get("netIncome") and not consistent:
+            mark["epsDiluted"] = "inconsistent" if complete else "incomplete"
+        else:
+            mark.pop("epsDiluted", None)
+
+
 def reconcile(document, payload, today):
     """All decisions use the immutable input. Only publish a whole reconciled set."""
     import build_financials as fin
@@ -356,6 +374,8 @@ def reconcile(document, payload, today):
                                              "quarter-definition-unverified", "bank-non-SEC"):
                 marks = b.setdefault(MARK, [None] * len(b["end"]))
                 marks[j] = {**(marks[j] or {}), name: reason}
+        if name == "netIncome":
+            mark_eps_basis(doc, i, js)
     return doc, audit
 
 
