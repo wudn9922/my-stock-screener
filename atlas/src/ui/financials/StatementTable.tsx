@@ -16,6 +16,7 @@ import {
   formatNumber,
   moneyScale,
   periodSourceText,
+  q4DifferenceNote,
   unitText,
   type FinancialsView,
 } from './financialsView';
@@ -177,7 +178,7 @@ export function StatementTable({ history, view, gaps, epsBasis = 'restated', sta
                       <td
                         key={series.end[index]}
                         className={classes || undefined}
-                        title={value === null ? (gaps?.why(view.kind, result.reason, series.end, index) ?? result.reason) : derived ? `推算：${result.formula}` : adjustedTitle(result)}
+                        title={value === null ? (gaps?.why(view.kind, result.reason, series.end, index) ?? result.reason) : derived ? `推算：${result.formula}${result.doubtful ? `。${result.notes.join('；')}` : ''}` : adjustedTitle(result)}
                       >
                         <span className="fin-cell-value">
                           {value === null ? '—' : formatNumber(value, digits)}
@@ -185,6 +186,7 @@ export function StatementTable({ history, view, gaps, epsBasis = 'restated', sta
                             <span className="fin-eps-grade" title="低信心，不計入本益比河流與成長率">{grade}</span>
                           )}
                         </span>
+                        {result.doubtful && value !== null && <span className="fin-eps-doubt">可能不準</span>}
                         {showYoy && (
                           <span className={`fin-cell-yoy ${change.tone}`} title={row.changes[index]?.reason ?? undefined}>
                             {change.text}
@@ -215,7 +217,7 @@ export function StatementTable({ history, view, gaps, epsBasis = 'restated', sta
         </FinancialNote>
       )}
       <FinancialNote className="source-note fin-table-note" label="數字表說明"><p>
-        數字表顯示所有已取得期別。最新期在最左側，向右捲動看較早期別。資本支出、股利、庫藏股以正數表示流出。「—」為無資料或不適用，滑鼠移上或長按可看原因。每格下方的小字為年增率（同期比較：季度對去年同季；年度對前一年），可用右上角「顯示年增率」關閉。{addedUpNote(history, view.kind)}
+        數字表顯示所有已取得期別。最新期在最左側，向右捲動看較早期別。資本支出、股利、庫藏股以正數表示流出。「—」為無資料或不適用，滑鼠移上或長按可看原因。每格下方的小字為年增率（同期比較：季度對去年同季；年度對前一年），可用右上角「顯示年增率」關閉。{addedUpNote(history, view.kind)}{q4DifferenceNote(history, view.kind)}
       </p></FinancialNote>
     </div>
   );

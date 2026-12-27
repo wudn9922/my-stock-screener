@@ -160,6 +160,8 @@ export interface KeyTile {
   value: number | null;
   /** How the value was obtained at the latest period (derived shows 「推算」). */
   basis: Basis | null;
+  /** A subtracted EPS that another calculation does not agree with: 「可能不準」. */
+  doubtful?: boolean;
   /** Why it is missing (shown as the tooltip and under the dash). */
   reason: string | null;
   /** YoY at the shared latest period (growth for money and EPS, percentage points for ratios). */
@@ -197,6 +199,7 @@ export function keySummary(view: FinancialsView, index = latestMetricIndex(view,
       unit: data.unit,
       value,
       basis: data.results[index]?.basis ?? null,
+      ...(data.results[index]?.doubtful ? { doubtful: true } : {}),
       reason: value === null ? (data.results[index]?.reason ?? '沒有資料') : null,
       change: data.changes[index] ?? null,
       spark,
@@ -608,6 +611,20 @@ export function addedUpNote(history: FinancialHistory, kind: PeriodKind, index?:
   const note = `${bankRevenueNote(history, kind, index) ?? ''}${eps
     ? `${index === undefined ? '部分期別的 ' : ''}EPS＝持續營業＋停業部門（公司分兩筆申報，由本站相加）。` : ''}`;
   return note || null;
+}
+
+/** The same for the one quarter a card shows. */
+export function q4DifferenceCaption(history: FinancialHistory, index: number): string | null {
+  const mark = history.quarterly.q4EpsDifference?.[index];
+  return mark ? `EPS ${mark === 'doubtful' ? '可能不準：' : ''}由全年減前三季推算，還沒取得公司公布的數字。` : null;
+}
+
+/** What the marks of a subtracted fourth-quarter EPS mean, when the table has any. */
+export function q4DifferenceNote(history: FinancialHistory, kind: PeriodKind): string | null {
+  const marks = history[kind].q4EpsDifference;
+  if (!marks) return null;
+  return `有虛線底線的第四季 EPS 是全年減前三季推算的，取得公司公布的數字後會自動換掉${marks.includes('doubtful')
+    ? '；標「可能不準」的，是和「淨利 ÷ 股數」的結果差距偏大，會最先換' : ''}。`;
 }
 
 /** Honest depth line for the page head: how much history there is now and that it grows each quarter. */

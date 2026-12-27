@@ -32,6 +32,7 @@ from build_valuation_us import read_json, write_atomic
 import foreign_breaks as breaks
 import foreign_corrections as corrections
 import foreign_filing_basis as filing_basis
+import foreign_history_fill as history_fill
 import foreign_older_years as older_years
 import foreign_statements as foreign
 from refresh_financials_us_rotation import MARKET_SEC_GAP, cohort, market_caps
@@ -44,7 +45,7 @@ MAX_FACTS = 180                      # about 0.85 s per company
 ARCHIVE_LIMITS = {"max_facts": 1000, "budget": 360}     # SEC's nightly archive on disk: no request per company
 PENDING_DAYS = 7
 SETTLED_DAYS = 45
-OLDER_RULES = 3                  # raised when the archive pass can find or correct more: every file is searched again
+OLDER_RULES = 4                  # raised when the archive pass can find or correct more: every file is searched again
 EVIDENCE_DAYS = 3                    # SEC frames show a newer annual report
 NEW_REPORT_DAYS = 45
 FRAMES_DAYS = 14                     # the foreign part of us-sec.json is refreshed weekly
@@ -103,6 +104,8 @@ def assess(document, entry, today):
     for name in ("secAt", "failedAt", "olderAt"):
         if fin.parse_day(entry.get(name)):
             result[name] = entry[name]
+    if isinstance(entry.get("historyHolds"), dict):
+        result["historyHolds"] = entry["historyHolds"]
     return result
 
 
@@ -193,16 +196,20 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
     stats = {"listed": len(files), "due": len(queue), "requested": 0, "updated": 0, "rebuilt": 0, "cells": 0,
              "periods": 0, "corrected": 0}
 
+    # Keep this feature's adds separate from older correction passes which can remove cells.
+    history_touched = set()
+    history_stats = stats["historyFill"] = {"issuers": 0, "periods": 0, "cells": 0, "byField": {}}
+
     def save(text):
         index[STATE] = {"version": 1, "checkedOn": today.isoformat(), "status": text, "olderRules": OLDER_RULES,
                         "states": dict(sorted(Counter(entry["state"] for entry in files.values()).items())),
                         "run": stats, "files": dict(sorted(files.items()))}
         write_atomic(str(out / "index.json"), index)
 
-    def store(key, updated, log, rebuilt=False):
+    def store(key, updated, log, rebuilt=False, source="SEC"):
         document = documents[key]
         write_atomic(str(out / f"{key}.json"), updated)
-        print(f"{key}: SEC {log}")
+        print(f"{key}: {source} {log}")
         stats["updated"] += 1
         if rebuilt:
             stats["rebuilt"] += 1
@@ -218,6 +225,38 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
         item = index["items"].get(key) or {}
         item.update(fin.index_item(updated, item.get("checkedAt"), item.get("lastListed") or today.isoformat()))
         index["items"][key] = item
+
+    # Taiwan mirrors are local assets. The SEC archive pass below uses only the
+    # existing archive/ticker map/time budget. Neither path adds network requests.
+    def fill_history(key, lane, facts=None, cik=None, tw=None):
+        updated, done, holds = history_fill.extend(
+            documents[key], tw, facts, cik, now, adr=lane == "adr", q4=lane == "q4")
+        if updated:
+            store(key, updated, described(done), source="TW mirror" if lane == "adr" else "SEC")
+            history_touched.add(key)
+            history_stats["issuers"] = len(history_touched)
+            for _, _, names, new in done:
+                history_stats["periods"] += int(new)
+                history_stats["cells"] += len(names)
+                for name in names:
+                    counts = history_stats["byField"]
+                    counts[name] = counts.get(name, 0) + 1
+        record = dict(files[key].get("historyHolds") or {})
+        if holds:
+            record[lane] = {"counts": dict(sorted(holds.items())), "periods": dict(sorted(holds.periods.items()))}
+        else:
+            record.pop(lane, None)
+        if record:
+            files[key]["historyHolds"] = record
+        else:
+            files[key].pop("historyHolds", None)
+        return updated
+
+    for key in sorted(documents.keys() & history_fill.TWINS.keys()):
+        symbol = history_fill.TWINS[key][0]
+        status, tw = fin.load_document(out / f"{symbol}.json", symbol)
+        fill_history(key, "adr", tw=tw if status == "ok" else None)
+        files[key] = assess(documents[key], files[key], today)
 
     text, unreached, tickers = "checked" if client else "no-contact", 0, {}
     archive = getattr(client, "archive", None)
@@ -261,7 +300,8 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
                 print(f"::notice::{key}: {log} confirmed by SEC and Yahoo; the stored series waits for approval")
             if updated:
                 store(key, updated, log, bool(target))
-            entry = {"freq": files[key]["freq"], "secAt": today.isoformat(), "reason": reason,
+            entry = {**({"historyHolds": files[key]["historyHolds"]} if "historyHolds" in files[key] else {}),
+                     "freq": files[key]["freq"], "secAt": today.isoformat(), "reason": reason,
                      "olderAt": files[key].get("olderAt")}
             files[key] = assess(documents[key], entry, today)
             if stats["requested"] and stats["requested"] % SAVE_EVERY == 0:
@@ -303,6 +343,11 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             checked["generatedAt"] = now.isoformat().replace("+00:00", "Z")
             stats["corrected"] += len(changes)
             store(key, checked, f"filing basis: {len(changes)} monetary cells")
+        try:
+            fill_history(key, "q4", facts, tickers[key])
+        except PAYLOAD_ERRORS as error:
+            print(f"{key}: foreign history evidence unusable ({type(error).__name__}); file remains due")
+            continue
         files[key] = assess(documents[key], {**files[key], "olderAt": today.isoformat()}, today)
     save(text)
     return {"status": text, **stats, "states": index[STATE]["states"]}

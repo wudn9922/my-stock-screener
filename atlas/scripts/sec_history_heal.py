@@ -52,9 +52,10 @@ WINDOW = {"quarterly": 60, "annual": 15}
 AUDITED = {"quarterly": (20, 12), "annual": (10, 10)}   # rows, cells
 HOLE_DAYS = {"quarterly": 125, "annual": 400}
 DUPLICATE_DAYS = 60
+FILING_LIST_FROM = "2025-01-01"      # newer end of the quarterly holes that filed_quarter_recovery works on
 BANK_PARTS = ("InterestAndDividendIncomeOperating", "InterestIncomeExpenseNet", "NoninterestIncome",
               "InterestIncomeExpenseAfterProvisionForLoanLoss")
-CODE_OF = {"filing-unverified": "unproven", "q4-unreconciled": "year-recast", "restated": "year-recast",
+CODE_OF = {"original-needed": "filing-list-pending", "filing-unverified": "unproven", "q4-unreconciled": "year-recast", "restated": "year-recast",
            "concept-changed": "scope-changed", "share-basis": "share-basis", "period-label": "calendar-change"}
 
 # Days until a file whose gaps are all classified is asked again (new SEC quarters bring a check of their own)
@@ -141,9 +142,33 @@ def unpacked(targets, document):
     return found
 
 
+def awaits_filing_list(target):
+    """filed_quarter_recovery reads the filing list of quarterly holes that end here or later; nothing asks for other ones."""
+    return target.startswith("q:") and "/" in target and target.rpartition("/")[2] >= FILING_LIST_FROM
+
+
+def verified_gap_groups(entry, document):
+    """A missing companyfacts point is not evidence the issuer did not file. Sanitize old ledgers on read."""
+    groups = dict((entry or {}).get("gaps") or {})
+    old = groups.pop("no-filed-period", ())
+    proof = (document or {}).get("secAbsentPeriods") or {}
+    for target in old:
+        if not awaits_filing_list(target):
+            groups["no-filed-period"] = [*groups.get("no-filed-period", ()), target]
+            continue
+        note = proof.get(target) or {}
+        code = "no-filed-period" if (note.get("form") == "10-Q" and isinstance(note.get("cik"), int)
+               and fin.parse_day(note.get("from")) and fin.parse_day(note.get("through"))
+               and note["from"] <= (note.get("previousFiledEnd") or note.get("previous") or "")
+               and note["through"] >= (note.get("nextFiledEnd") or note.get("next") or "")
+               and target == f"q:{note.get('previous')}/{note.get('next')}") else "filing-list-pending"
+        groups[code] = [*groups.get(code, ()), target]
+    return groups
+
+
 def codes_of(entry, document):
     """{target: code} of an index entry, with the whole-column targets of the audited cells next to those of the window."""
-    known = {target: code for code, targets in ((entry or {}).get("gaps") or {}).items() for target in unpacked(targets, document)}
+    known = {target: code for code, targets in verified_gap_groups(entry, document).items() for target in unpacked(targets, document)}
     for target in gaps(document, recent=True):
         short, _, rest = target.partition(":")
         if rest.startswith("*:") and target not in known:
@@ -770,7 +795,7 @@ def check_neighbour(view, kind, rows, row, after):
         return view.check_row(kind, rows[j])
 
 
-def missing_periods(view, kind, today):
+def missing_periods(view, kind, today, defer_recent_q4=False):
     """→ ([(row, columns, issues, concepts)], {(end, end) of the stored neighbours: why nothing could be proven})."""
     rows, inserted, reasons = view.rows[kind], [], {}
     for first, last in zip(rows, rows[1:], strict=False):
@@ -784,6 +809,11 @@ def missing_periods(view, kind, today):
             reasons[hole] = held.args[0]
             continue
         for end, (label, before) in sorted(labels.items()):
+            if defer_recent_q4 and kind == "quarterly" and label[1] == 4 and last["end"] >= FILING_LIST_FROM:
+                # The scheduled source lane checks the actual 10-K before any YTD fallback.
+                # Leave the hole intact, particularly its EPS; the filing-index ledger owns the verdict.
+                reasons[hole] = "original-needed"
+                continue
             known = sorted([*rows, *(row for row, *_ in inserted)], key=lambda row: row["end"])
             try:
                 if any((row["fy"], row["fq"]) == label for row in known):
@@ -1011,6 +1041,7 @@ def fill_cells(document, view, today):
                         series.setdefault(bank.COLUMN, [None] * count)[i] = bank.CONCEPT
                 elif not view.unlike_year(kind, i, name) and continues(view, kind, i, name):
                     taken[name] = filed["values"][name]
+            taken = {k:v for k,v in taken.items() if not fin.refuted(document, kind, item["end"], k, v)}
             if not taken:
                 continue
             known = document.setdefault("secConcepts", {})
@@ -1100,7 +1131,7 @@ def gap_codes(document, view, holes, held):
             if any(older < day <= newer for day in transition) or any(a < newer and older < b for a, b in changes):
                 codes[target] = "calendar-change"
             elif reason in (None, "quarter-gap"):
-                codes[target] = "not-filed-yet" if newest <= older else "no-filed-period"
+                codes[target] = "not-filed-yet" if newest <= older else "filing-list-pending" if awaits_filing_list(target) else "no-filed-period"
             else:
                 codes[target] = CODE_OF.get(reason, "conflict")
             continue
@@ -1178,7 +1209,7 @@ def kept(before, after):
     return True
 
 
-def heal(document, key, cik, facts, now, splits=None, *, exhibit=None):
+def heal(document, key, cik, facts, now, splits=None, *, exhibit=None, defer_recent_q4=False):
     """
     → (updated document or None, why it is still not at SEC's newest quarter or None, {gap target: code}).
 
@@ -1239,7 +1270,7 @@ def heal(document, key, cik, facts, now, splits=None, *, exhibit=None):
     document, holes, healed, issues = deepcopy(document), {}, False, set()
     for kind in ("annual", "quarterly"):        # a year first: its Q4 EPS needs it
         view = View(document, parsed, facts, checked)
-        inserted, reasons = missing_periods(view, kind, today.isoformat())
+        inserted, reasons = missing_periods(view, kind, today.isoformat(), defer_recent_q4)
         holes |= {pair if kind == "quarterly" else (kind, *pair): why for pair, why in reasons.items()}
         if kind == "annual":
             inserted += later_years(view, kind, today.isoformat())
