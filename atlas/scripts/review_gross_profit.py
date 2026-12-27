@@ -14,6 +14,7 @@ from pathlib import Path
 from build_valuation_us import write_atomic
 import filing_gross_profit as gp
 import sec_client
+import sec_gross_reconcile as strict
 
 
 def industry_map(universe):
@@ -328,8 +329,21 @@ def main(argv=None):
     parser.add_argument("--market", choices=("TW", "US", "all"), default="all")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--csv", type=Path)
+    parser.add_argument("--snapshot", type=Path, help="save pre-import US row values; no network")
+    parser.add_argument("--previous-snapshot", type=Path, help="pre-import US row snapshot; required by scheduled publication")
     args = parser.parse_args(argv)
     root, folder = args.report, args.statements or args.report/"financials"
+    if args.snapshot:
+        snapshots = {}
+        for path in sorted(folder.glob("*.json")):
+            doc = read(path)
+            if isinstance(doc, dict) and doc.get("market") == "US" and doc.get("symbol") == path.stem:
+                snapshots[path.stem] = strict.snapshot(doc)
+        args.snapshot.write_text(json.dumps(snapshots, separators=(",", ":")))
+        return
+    prior = read(args.previous_snapshot) if args.previous_snapshot else None
+    if args.previous_snapshot and (not args.previous_snapshot.is_file() or not isinstance(prior, dict)):
+        raise ValueError("pre-import gross review snapshot unavailable")
     industries = industry_map(read(args.universe or root/"universe.json"))
     mops = read(args.mops or root/"fundamentals/tw-mops-backfill.json").get("pages", {})
     from_frames = read(root/"fundamentals/us-sec.json")
@@ -355,10 +369,29 @@ def main(argv=None):
             cik = ciks.get(path.stem)
             sic = (sics.get(str(cik).lstrip("0")) or [None, None])[1]
             try:
-                report, changed = review(doc, industries.get(path.stem, ""), cik, archive, mops,
-                                         datetime.now(timezone.utc).date().isoformat(), sic, formats.get(path.stem))
+                industry = industries.get(path.stem, "")
+                seen = datetime.now(timezone.utc).date().isoformat()
+                if doc["market"] == "US":
+                    financial = noncommercial(industry, "US", sic, cik=cik) or (
+                        not industry and not sic and doc.get("grossProfitNotApplicable", False))
+                    if financial:
+                        # Keep the independently established financial-format
+                        # rule from the existing gate (including normal rows).
+                        report, changed = review(doc, industry, cik, archive, mops, seen, sic)
+                        for kind in ("annual", "quarterly"):
+                            if (doc.get(kind) or {}).pop("grossInput", None) is not None:
+                                changed = True
+                    else:
+                        report, changed = strict.review(doc, cik, archive, seen,
+                                                       (prior or {}).get(path.stem), prior is not None)
+                else:
+                    report, changed = review(doc, industry, cik, archive, mops, seen, sic, formats.get(path.stem))
             except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
                 # Publication waits for this step: one unusual file keeps its figures, the other companies go on.
+                if prior is not None and doc.get("market") == "US":
+                    # A candidate may have changed since the snapshot. Failing
+                    # this gate must prevent publication, not publish unchecked.
+                    raise RuntimeError(f"{path.stem}: US gross review failed; publication withheld") from error
                 print(f"::warning::{path.stem}: gross profit not reviewed ({type(error).__name__}); file kept")
                 continue
             rows.extend(report)

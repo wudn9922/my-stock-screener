@@ -730,6 +730,10 @@ def keep_filed_loss_signs(document, seen, previous=None):
                         for r in (source.get("quality") or {}).get("revisions") or []):
         from sec_total_debt import restore
         document = restore(document, previous) or document
+    if document and any(r.get("kind") == "filed-gross-review" and r.get("strictGross")
+                        for r in (document.get("quality") or {}).get("revisions") or []):
+        from sec_gross_reconcile import restore
+        restore(document)
     return document
 
 
@@ -756,7 +760,8 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
         if item.get("kind") == "q4-filing-basis":
             identity += (item.get("old"), item.get("accn"), item.get("nineMonthAccn"), item.get("restatedAccn"))
         if item.get("kind") == "filed-gross-review":
-            identity += (item.get("old"), item.get("reason"), item.get("source"))
+            identity += (item.get("old"), item.get("reason"), item.get("source"), item.get("strictGross"),
+                         item.get("currency") if item.get("strictGross") else None)
         if item.get("kind") == "foreign-statement-attribution":
             identity += (item.get("old"), item.get("currency"), item.get("accn"))
         if item.get("kind") == "foreign-filing-basis":
