@@ -17,7 +17,8 @@ from refresh_sec_eps_gaps import eligible
 from sec_client import FactsArchive, parse_ticker_map
 
 ROOT = Path(__file__).resolve().parents[2]
-LIMIT, SECONDS = 140, 45
+# Local ZIP reads only: the seconds bound a night, so the first whole pass takes a few nights, not weeks.
+LIMIT, SECONDS = 2000, 45
 CURSOR = "cashflowAfterV1"
 
 
