@@ -618,3 +618,211 @@ class FiledLayoutRegression(TestCase):
         self.assertFalse(period(current + " " + previous, t, "2013-03-15"))
         t = {**TARGET, "end": "2019-12-31", "secEnd": "2019-12-31", "fq": 4}
         self.assertTrue(period("Quarter ended 12/31/19", t, "2020-02-12"))
+
+    def test_otex_explicit_cc_and_adjustment_columns_never_prove_eps(self):
+        # OTEX 0001002638-17-000030: $0.60 actual, $0.61 in CC,
+        # 0.43 adjustment bridge; only the actual GAAP/non-GAAP pair counts.
+        t = {**TARGET, "end": "2017-06-30", "fy": 2017, "fq": 4, "epsDiluted": 0.17}
+        a = table(
+            ["", "Q4 FY17", "$ Change", "Q4 FY17 in CC*"],
+            [
+                ["GAAP-based EPS, diluted", ".17", ".18", ".17"],
+                ["Non-GAAP-based EPS, diluted", "0.60", ".15", ".61"],
+            ],
+        )
+        b = table(
+            [
+                "",
+                "Three months ended June 30, 2017 GAAP-basedMeasures",
+                "Three months ended June 30, 2017 Adjustments",
+                "Three months ended June 30, 2017 Non-GAAP-basedMeasures",
+            ],
+            [
+                [
+                    "GAAP-based earnings per share / Non-GAAP-based earnings per share-diluted",
+                    ".17",
+                    ".43",
+                    ".60",
+                ],
+            ],
+        )
+        self.assertEqual(
+            [x["printed"] for x in extract(a + b, t, "2017-08-03")[0]], [0.60]
+        )
+        self.assertEqual([x["printed"] for x in extract(b, t, "2017-08-03")[0]], [])
+
+    def test_avtr_fully_diluted_subtotal_requires_explicit_final_share_definition(self):
+        # AVTR exact Q4 figures (2020/21); no arithmetic is used.
+        for year, gaap, intermediate, adjusted in (
+            (2020, 0.06, 0.08, 0.29),
+            (2021, 0.13, 0.15, 0.36),
+        ):
+            t = {
+                **TARGET,
+                "end": f"{year}-12-31",
+                "fq": 4,
+                "fy": year,
+                "epsDiluted": gaap,
+            }
+            h = table(
+                ["", f"Three months ended December 31, {year}"],
+                [
+                    ["Diluted earnings per share (GAAP)", f"{gaap:.2f}"],
+                    ["Dilutive impact of convertible instruments", "0.02"],
+                    [
+                        "Fully diluted earnings per share (non-GAAP)",
+                        f"{intermediate:.2f}",
+                    ],
+                    ["Amortization", "0.12"],
+                    ["Income tax benefit applicable to pretax adjustments", "(0.02)"],
+                    ["Adjusted EPS (non-GAAP)", f"{adjusted:.2f}"],
+                ],
+            )
+            foot = "<p>Adjusted EPS reflects the share count of 642.7, the proforma fully diluted share count that was determined immediately following our IPO.</p>"
+            day = f"{year + 1}-02-08"
+            self.assertEqual(
+                [v["printed"] for v in extract(h + foot, t, day)[0]], [adjusted]
+            )
+            self.assertEqual(extract(h, t, day)[0], [])
+            another = table(
+                ["", f"Three months ended December 31, {year}"],
+                [["GAAP diluted EPS", f"{gaap:.2f}"], ["Non-GAAP diluted EPS", "0.99"]],
+            )
+            self.assertEqual(
+                set(v["printed"] for v in extract(h + foot + another, t, day)[0]),
+                {adjusted, 0.99},
+            )
+
+    def test_cohn_pre_tax_is_not_diluted_after_tax_earnings(self):
+        for year, gaap, pretax in (
+            (2020, 7.64, 4.64),
+            (2022, -2.10, -1.13),
+            (2023, 2.97, 2.88),
+            (2024, -1.21, -1.32),
+            (2025, 1.48, 2.97),
+        ):
+            t = {
+                **TARGET,
+                "end": f"{year}-12-31",
+                "fy": year,
+                "fq": 4,
+                "epsDiluted": gaap,
+            }
+            h = table(
+                ["", f"Three Months Ended 12/31/{str(year)[-2:]}"],
+                [
+                    ["Fully diluted net income (loss) per share", f"{gaap:.2f}"],
+                    [
+                        "Fully diluted adjusted pre-tax income (loss) per share",
+                        f"{pretax:.2f}",
+                    ],
+                ],
+            )
+            self.assertEqual(extract(h, t, f"{year + 1}-03-01")[0], [])
+        for label in (
+            "Adjusted diluted pretax income per share",
+            "Adjusted income before income taxes per diluted share",
+        ):
+            self.assertEqual(
+                values(
+                    table(
+                        ["", "Q3 2026"], [["GAAP diluted EPS", "0.56"], [label, "0.87"]]
+                    )
+                ),
+                [],
+            )
+
+    def test_cour_htfl_same_quarter_diluted_actual_and_voya_after_tax_section(self):
+        for s, year, gaap, actual, label, net in (
+            (
+                "COUR",
+                2021,
+                -0.34,
+                -0.17,
+                "Net loss per share attributable to common stockholders-basic and diluted",
+                -47738,
+            ),
+            (
+                "HTFL",
+                2025,
+                -0.29,
+                -0.12,
+                "Net loss per share, basic and diluted",
+                -24395,
+            ),
+        ):
+            t = {
+                **TARGET,
+                "end": f"{year}-12-31",
+                "fy": year,
+                "fq": 4,
+                "epsDiluted": gaap,
+                "netIncome": net * 1000,
+            }
+            h = f'<table><tr><th></th><th colspan="3">Three Months Ended December 31, {year}</th></tr><tr><th>(in thousands)</th><th>GAAP</th><th>Adjustments</th><th>Non-GAAP</th></tr><tr><td>Net loss</td><td>{net}</td><td>23</td><td>-24092</td></tr><tr><td>{label}</td><td>{gaap}</td><td>0.23</td><td>{actual}</td></tr></table>'
+            self.assertEqual(
+                [v["printed"] for v in extract(h, t, f"{year + 1}-03-01")[0]],
+                [actual],
+                s,
+            )
+            self.assertEqual(
+                extract(
+                    h.replace("Non-GAAP", "Other adjustments"), t, f"{year + 1}-03-01"
+                )[0],
+                [],
+            )
+        t = {**TARGET, "end": "2022-12-31", "fy": 2022, "fq": 4, "epsDiluted": 1.78}
+        h = table(
+            [
+                "(in millions USD)",
+                "Three Months Ended or As of 12/31/2022",
+                "Year-to-Date or As of 12/31/2022",
+            ],
+            [
+                ["Net income (loss) available to common shareholders", "190", "474"],
+                ["Per common share (diluted)", "1.78", "4.30"],
+                ["Adjusted operating earnings: (1)"],
+                ["Before income taxes", "206", "908"],
+                ["After income taxes", "227", "807"],
+                ["Effective tax rate", "-10.2", "11.2"],
+                ["Per common share (Adjusted diluted)", "2.13", "7.32"],
+            ],
+        )
+        self.assertEqual([v["printed"] for v in extract(h, t, "2023-03-10")[0]], [2.13])
+
+    def test_original_proof_preferred_only_for_equal_printed_values(self):
+        h = table(
+            ["", "3Q26"],
+            [["GAAP diluted EPS", "0.56"], ["Adjusted diluted EPS", "0.87"]],
+        )
+        regular = table(
+            ["", "Third Quarter 2026"],
+            [["GAAP diluted EPS", "0.56"], ["Adjusted diluted EPS", "0.87"]],
+        )
+        self.assertEqual(
+            extract(h + regular, TARGET, FILED)[0][0]["evidence"]["table"], 1
+        )
+        rowspan = h.replace("3Q26", "Third Quarter 2026").replace(
+            "<td></td>", "<td rowspan='2'></td>", 1
+        )
+        self.assertIn(0.87, values(regular + rowspan))
+        self.assertEqual(set(values(h.replace("0.87", "0.89") + regular)), {0.87, 0.89})
+
+    def test_preferred_share_variant_cannot_override_normal_diluted_basis(self):
+        # SBCF Q4 FY2025 prints both ordinary and preferred-as-common 0.44.
+        h = table(
+            ["", "Q4 FY25"],
+            [
+                ["Earnings per common share-diluted-GAAP basis", "0.31"],
+                [
+                    "Adjusted earnings per common share-diluted, treating all preferred shares as common1,6",
+                    "0.44",
+                ],
+            ],
+        )
+        t = {**TARGET, "end": "2025-12-31", "fy": 2025, "fq": 4, "epsDiluted": 0.31}
+        self.assertEqual(extract(h, t, "2026-01-22")[0], [])
+        standard = h.replace(", treating all preferred shares as common1,6", "")
+        self.assertEqual(
+            [v["printed"] for v in extract(h + standard, t, "2026-01-22")[0]], [0.44]
+        )

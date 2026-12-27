@@ -14,11 +14,11 @@ PER_SHARE = re.compile(
 )
 GAAP = re.compile(r"\b(?:gaap|reported|as reported)\b", re.I)
 VARIANT = re.compile(
-    r"\b(?:constant (?:currency|exchange rates?)|currency.neutral|(?:exclud\w*|excluding the)\s+(?:the\s+)?(?:53(?:rd)?|extra|additional)\s*(?:week)?|(?:53(?:rd)?|extra|additional)[ -]week|guidance|outlook|forecast|projected|estimated)\b",
+    r"\b(?:constant (?:currency|exchange rates?)|currency.neutral|in\s+cc(?=\b)|(?:exclud\w*|excluding the)\s+(?:the\s+)?(?:53(?:rd)?|extra|additional)\s*(?:week)?|(?:53(?:rd)?|extra|additional)[ -]week|guidance|outlook|forecast|projected|estimated)\b",
     re.I,
 )
 NOT_TOTAL = re.compile(
-    r"\b(?:weighted.average|shares outstanding|share count|shares used|number of shares|adjustment(?:s)?|impact|effect|bonus|dividend|continuing operations|discontinued operations|dilutive securities|margin|percent|numerator|denominator|a?ffo|nareit|funds from operations|funds available|ebitda\w*|cash flows?|(?:net )?(?:revenues?|sales|gross profit|working capital|operating income) per (?:[a-z]+ ){0,3}share|(?:free )?cash from operations|book values?|net asset values?|used (?:to|in) (?:comput|calculat)\w*)\b",
+    r"\b(?:weighted.average|shares outstanding|share count|shares used|number of shares|adjustment(?:s)?|impact|effect|bonus|dividend|continuing operations|discontinued operations|dilutive securities|margin|percent|numerator|denominator|a?ffo|nareit|funds from operations|funds available|ebitda\w*|cash flows?|(?:net )?(?:revenues?|sales|gross profit|working capital|operating income) per (?:[a-z]+ ){0,3}share|(?:free )?cash from operations|pre[ -]?tax|before (?:income )?tax(?:es)?|treating all preferred shares as common(?:[0-9]+)?|book values?|net asset values?|used (?:to|in) (?:comput|calculat)\w*)\b",
     re.I,
 )
 NET_INCOME = re.compile(r"\bnet\s+(?:income|earnings|profit|loss|\(loss\))\b", re.I)
@@ -71,7 +71,7 @@ def clean(text):
     return " ".join(text.replace("–", "-").replace("—", "-").split())
 
 
-def dates(text):
+def dates(text, *, expanded=True):
     out = []
     for m, d, y in DATE.findall(text):
         month = next(
@@ -81,6 +81,8 @@ def dates(text):
             out.append(date(int(y), month, int(d)))
         except ValueError:
             pass
+    if not expanded:
+        return out
     for m, d, y in NUMERIC_DATE.findall(text):
         year = int(y) + (
             2000 if len(y) == 2 and int(y) < 70 else 1900 if len(y) == 2 else 0
@@ -92,20 +94,20 @@ def dates(text):
     return out
 
 
-def period(header, target, filed):
+def period(header, target, filed, *, expanded=True):
     header = clean(header)
     if VARIANT.search(header) or NOT_QUARTER.search(header) or PERCENT.search(header):
         return False
-    short = SHORT_Q.search(header) or REVERSED_Q.search(header)
+    short = SHORT_Q.search(header) or (REVERSED_Q.search(header) if expanded else None)
     if not QUARTER.search(header) and not short:
         return False
     end = date.fromisoformat(target.get("secEnd") or target["end"])
-    numeric_dates = NUMERIC_DATE.findall(header)
+    numeric_dates = NUMERIC_DATE.findall(header) if expanded else []
     if numeric_dates and len(dates(header)) != len(numeric_dates) + len(
         DATE.findall(header)
     ):
         return False
-    stated = dates(header)
+    stated = dates(header, expanded=expanded)
     if stated:
         # For month-end-normalized fiscal dates, accept only a uniquely stated
         # actual date within 14 days; exact filed dates must agree exactly.
@@ -123,7 +125,7 @@ def period(header, target, filed):
                 for other in target.get("neighbourEnds", [])
             )
         )
-    months = FISCAL_MONTH.findall(header)
+    months = FISCAL_MONTH.findall(header) if expanded else []
     if (
         len(months) == 1
         and not target.get("neighbourEnds")
@@ -226,7 +228,7 @@ def guidance_table(table):
     if len(caption) <= 160 and (
         NOT_USD.search(caption)
         or re.search(
-            r"\b(?:constant (?:currency|exchange rates?)|currency.neutral|exclud\w*\s+(?:the\s+)?(?:53(?:rd)?|extra|additional)\s*(?:week)?)\b",
+            r"\b(?:constant (?:currency|exchange rates?)|currency.neutral|in\s+cc(?=\b)|exclud\w*\s+(?:the\s+)?(?:53(?:rd)?|extra|additional)\s*(?:week)?)\b",
             caption,
             re.I,
         )
@@ -436,6 +438,54 @@ DEFINES_DILUTION = re.compile(
     re.I,
 )
 
+ADJUSTED_SHARE_DEFINITION = re.compile(
+    r"\badjusted (?:eps|earnings per share) reflects the share count of [\d,.]+,? the (?:pro[ -]?forma )?fully diluted share count\b",
+    re.I,
+)
+FULL_DILUTION_SUBTOTAL = re.compile(
+    r"fully diluted earnings per share \(non[ -]?gaap\)", re.I
+)
+FINAL_ADJUSTED_LABEL = re.compile(r"adjusted eps \(non[ -]?gaap\)", re.I)
+PER_SHARE_ADJUSTMENT = re.compile(
+    r"\b(?:amortization|restructuring|acquisition-related|integration-related|extinguishment of debt|income tax benefit|stock-based compensation)\b",
+    re.I,
+)
+
+
+def adjusted_share_definition(prose):
+    return ADJUSTED_SHARE_DEFINITION.search(prose)
+
+
+def is_dilution_subtotal(hit, grids):
+    # A fully diluted intermediate followed by printed adjustments and a final
+    # explicitly labeled adjusted EPS in the SAME reconciliation is not a
+    # second independent result. The final still has to prove its share basis.
+    a = hit["evidence"]
+    if not FULL_DILUTION_SUBTOTAL.fullmatch(hit["label"]):
+        return False
+    grid = grids[a["table"]]
+    source = next(
+        ((c, w) for c, w, _, _ in numeric_cells(grid[a["row"]]) if c == a["column"]),
+        None,
+    )
+    if not source:
+        return False
+    for ri in range(a["row"] + 1, len(grid)):
+        if section_start(grid, a["row"]) != section_start(grid, ri):
+            break
+        if not FINAL_ADJUSTED_LABEL.fullmatch(cell_label(grid[ri])):
+            continue
+        if any(
+            PER_SHARE_ADJUSTMENT.search(cell_label(row))
+            for row in grid[a["row"] + 1 : ri]
+        ) and any(
+            (covers(*source, c) or covers(c, w, source[0]))
+            and header_for(grid, ri, c) == a["header"]
+            for c, w, _, _ in numeric_cells(grid[ri])
+        ):
+            return True
+    return False
+
 
 def field_basis(parts):
     kinds = set()
@@ -525,6 +575,7 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
         ):
             definition = m
             break
+    share_definition = adjusted_share_definition(prose)
     for ti, (table, grid) in enumerate(zip(tables, grids, strict=True)):
         if not grid or guidance_table(table):
             continue
@@ -612,16 +663,49 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                 role = field_basis(parts)
                 if role == "ambiguous" or re.search(r"\bclass [ab]\b", header, re.I):
                     continue
+                if any(
+                    re.fullmatch(
+                        r"(?:adjustments?|difference|change|variance|impact|effect)[:* ]*",
+                        part,
+                        re.I,
+                    )
+                    for part in parts
+                ):
+                    continue
+                # A row comparing GAAP and non-GAAP cannot label all its
+                # numeric cells non-GAAP. Their basis must be named explicitly.
+                mixed_basis = bool(
+                    re.search(
+                        r"^.*?\bgaap\b.*?[/|].*?\b(?:non[ -]?gaap|adjusted)\b",
+                        raw_label,
+                        re.I,
+                    )
+                )
+                if mixed_basis and role != "adjusted":
+                    continue
                 # A repeating column can name a measure (CNMD); an EPS row in
                 # that column is a GAAP EPS, not the income/numerator above it.
                 measure = next((t for t in parts if EPS_HEADING.fullmatch(t)), "")
                 full = label
                 if raw_label.lower() == "eps" and measure:
                     full = measure
+                explicit_share = (
+                    share_definition
+                    if FINAL_ADJUSTED_LABEL.fullmatch(raw_label)
+                    and any(
+                        FULL_DILUTION_SUBTOTAL.fullmatch(cell_label(r))
+                        for r in grid[si:ri]
+                    )
+                    else None
+                )
                 if (
                     not DILUTED.search(full)
                     and PER_SHARE.search(full)
-                    and (title or (definition and ADJUSTED.search(full)))
+                    and (
+                        title
+                        or (definition and ADJUSTED.search(full))
+                        or explicit_share
+                    )
                 ):
                     full = "Diluted - " + full
                 if (
@@ -646,7 +730,11 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                     meta["dilutionEvidence"] = (
                         prior
                         if DILUTED.search(prior)
-                        else (title or (definition[0] if definition else measure))
+                        else (
+                            (explicit_share[0] if explicit_share else None)
+                            or title
+                            or (definition[0] if definition else measure)
+                        )
                     )
                 if is_eps and digits >= 2 and (is_adj or role == "adjusted"):
                     if role != "gaap":
@@ -820,7 +908,7 @@ def extract(html, target, filed, factor=1):
         factor is not None and (not finite(factor) or factor <= 0)
     ):
         return [], "usd-or-split-basis-unverified"
-    hits = {}
+    hits, ranks = {}, {}
     had_basis_conflict = False
     tables = issuer_tables(html)
     grids = [grid_rows(t) for t in tables]
@@ -946,6 +1034,19 @@ def extract(html, target, filed, factor=1):
                     header = header_for(previous, len(previous), col)
                     if not period(header, target, filed):
                         continue
+                if any(
+                    re.fullmatch(
+                        r"(?:adjustments?|difference|change|variance|impact|effect)[:* ]*",
+                        part,
+                        re.I,
+                    )
+                    for part in header_parts(grid, ri, col)
+                ):
+                    continue
+                if re.search(
+                    r"^.*?\bgaap\b.*?[/|].*?\b(?:non[ -]?gaap|adjusted)\b", label, re.I
+                ):
+                    continue
                 if not explicit and value not in diluted_amounts:
                     continue
                 evidence = []
@@ -1028,9 +1129,17 @@ def extract(html, target, filed, factor=1):
                     had_basis_conflict = True
                     continue
                 if evidence:
-                    hits.setdefault(
-                        value,
-                        {
+                    # A new layout may repeat a value previously proved elsewhere.
+                    # Keep the first originally supported proof ahead of a new
+                    # rowspan or new period-token proof; still collect every
+                    # distinct number to detect actual disagreements.
+                    rank = int(
+                        table.rowspan
+                        or not period(header, target, filed, expanded=False)
+                    )
+                    if value not in hits or rank < ranks[value]:
+                        ranks[value] = rank
+                        hits[value] = {
                             "printed": value,
                             "label": label,
                             "evidence": {
@@ -1043,13 +1152,13 @@ def extract(html, target, filed, factor=1):
                                 else None,
                                 "witnesses": evidence,
                             },
-                        },
-                    )
+                        }
     for value, proven in supplemental(
         tables, grids, target, filed, factor, prose, operational_currency
     ):
         hits.setdefault(value, proven)
-    result = list(hits.values())
+    all_hits = list(hits.values())
+    result = [hit for hit in all_hits if not is_dilution_subtotal(hit, grids)]
     return (
         result,
         "conflicting-adjusted-values"
