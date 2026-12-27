@@ -10,7 +10,7 @@ from xml.etree.ElementTree import ParseError
 
 import build_financials as fin
 import filed_quarter_sources as src
-from sec_history_heal import FILING_LIST_FROM as START, insert_row
+from sec_history_heal import FILING_LIST_FROM as START, RECENT_FROM, insert_row
 
 MIN_Q, MAX_Q = 80, 105
 RECEIPT = "filedQuarter"
@@ -28,9 +28,36 @@ def quarters(doc):
     return [(e, a or e, y, q) for e, a, y, q in zip(ends, actual, years, qs, strict=True)]
 
 
-def holes(doc):
+def latest_missing(a, b):
+    """Estimate the final missing fiscal end for queue priority; never date a filed value with it."""
+    n = len(labels(a, b)) + 1
+    step = round(src.days(a[1], b[1]) / n) if n >= 2 else MIN_Q
+    return src.plus(b[1], -step)
+
+
+def gap_era(a, b):
+    """History-bearing intervals use the authenticated historical source provider.
+
+    A mixed gap may include a 2025 quarter, but still needs the older submissions
+    shards to authenticate the earlier dates. The scheduler prioritizes those mixed
+    intervals ahead of all wholly historic intervals.
+    """
+    return "legacy" if src.plus(a[1], MIN_Q) < RECENT_FROM else "recent"
+
+
+def mixed(a, b):
+    return gap_era(a, b) == "legacy" and latest_missing(a, b) >= RECENT_FROM
+
+
+def holes(doc, era=None):
     rows = quarters(doc)
-    return [(a, b) for a, b in pairwise(rows) if b[0] >= START and src.days(a[1], b[1]) > 125]
+    return [
+        (a, b)
+        for a, b in pairwise(rows)
+        if src.days(a[1], b[1]) > 125
+        and latest_missing(a, b) >= START
+        and (era is None or era == gap_era(a, b))
+    ]
 
 
 def labels(a, b):
@@ -279,7 +306,7 @@ def potential_duration(doc):
         for i, r in enumerate(rows)
         if i
         and i < len(col)
-        and r[0] >= START
+        and r[0] >= RECENT_FROM
         and r[3] in (2, 3, 4)
         and isinstance(col[i], (int, float))
         and MIN_Q <= src.days(rows[i - 1][1], r[1]) <= MAX_Q
@@ -469,7 +496,8 @@ def cf_filings(cf, cik, a, b):
     found = {}
     for r in cf:
         if (
-            not a[1] < r.end < b[1]
+            r.tag not in src.TAGS
+            or not a[1] < r.end < b[1]
             or not 0 < src.days(r.end, r.filed) <= 110
             or (r.fy, r.fp) not in {(y, "FY" if q == 4 else f"Q{q}") for y, q in labels(a, b)}
             or r.form not in ("10-Q", "10-K")
@@ -481,11 +509,17 @@ def cf_filings(cf, cik, a, b):
     return list(found.values())
 
 
-def local_complete(doc, cf, cik, multi):
-    """A fully dated, unambiguous original in local companyfacts needs no HTTP at all."""
-    if wrong_scope_candidates(doc):
+def local_complete(doc, cf, cik, multi, era=None):
+    """A fully dated, unambiguous recent original in companyfacts needs no HTTP at all.
+
+    Historic missing periods additionally require the actual submissions list and lifecycle
+    proof (not even a direct companyfacts observation proves it belongs to today's issuer).
+    """
+    if era != "legacy" and wrong_scope_candidates(doc):
         return False
-    for a, b in holes(doc):
+    for a, b in holes(doc, era):
+        if src.plus(a[1], MIN_Q) < RECENT_FROM:
+            return False
         expected, fs = (
             labels(a, b),
             sorted(cf_filings(cf, cik, a, b), key=lambda f: f.end),
@@ -504,25 +538,216 @@ def local_complete(doc, cf, cik, multi):
     return True
 
 
-def recover(doc, cf, listing, read_original, multi=False, cik=None, *, _only=None):
+def historical_cumulative(doc, facts, prev, f, fq):
+    """One accession and one concept, same entity/USD and fiscal-year start on both totals.
+
+    Do not reuse a potentially broader/narrower ASC 606 concept just because its difference
+    happens to be plausible. A stored revenue concept (or a whole-company revenue tag) anchors
+    scope; a non-additive, per-share or member fact can never participate in subtraction.
+    """
+    values, tags = cumulative(facts, prev, f.end, fq, f.accession)
+    for name in tuple(values):
+        offered = set((doc.get("secConcepts") or {}).get(name, ())) & set(src.AMOUNTS[name])
+        if (
+            offered and tags[name] not in offered
+            or name == "revenue" and not offered and tags[name] not in ("Revenues", "SalesRevenueNet")
+            or fin.refuted(doc, "quarterly", f.end, name, values[name])
+        ):
+            del values[name], tags[name]
+    return values, tags
+
+
+def subsequent_shell_transition(listing, end):
+    return any(
+        (event if src.day(event) else filed) > end
+        for form, filed, event, _, items in listing.other_forms
+        if form in ("8-K", "8-K/A") and "5.06" in items.replace(";", " ").replace(",", " ").split()
+    )
+
+
+def historical_lifecycle(listing, f, focus, facts):
+    """Prove a non-shell issuer and contemporary public-security evidence.
+
+    Older forms may lack the newer DEI exchange tags. Do not infer IPO dates merely
+    from 10-K/10-Q filings: a non-shell registrant can be an unlisted REIT, and an
+    earlier positive public float alone can reflect a shell's public securities.
+    """
+    shell = focus.get("EntityShellCompany", "").strip().lower()
+    if shell in ("true", "yes", "1"):
+        return "predecessor", {}
+    if subsequent_shell_transition(listing, f.end):
+        return "predecessor", {}
+    exchange = focus.get("SecurityExchangeName", "").strip().upper()
+    if exchange in ("NONE", "N/A", "NA", "NO EXCHANGE", "NOT APPLICABLE"):
+        return "pre-listing", {}
+    registered = [
+        (filed, acc)
+        for form, filed, _, acc, _ in listing.other_forms
+        if form.startswith(("8-A12B", "8-A12G", "10-12B", "10-12G"))
+    ]
+    withdrawn = [
+        filed
+        for form, filed, _, _, _ in listing.other_forms
+        if form in ("25", "25-NSE", "15-12B", "15-12G")
+    ]
+    prior, prior_acc = max((r for r in registered if r[0] <= f.end), default=("", ""))
+    cancelled = max((d for d in withdrawn if d <= f.end), default="")
+    named_exchange = exchange.startswith(
+        ("NYSE", "NASDAQ", "AMEX", "CBOE", "BATS", "IEX", "NEW YORK STOCK EXCHANGE", "AMERICAN STOCK EXCHANGE")
+    )
+    if prior <= cancelled and (cancelled or any(d > f.end for d, _ in registered)):
+        # A later exchange registration might be an additional security class rather
+        # than an IPO. A cover reporting an exchange as of filing day cannot date
+        # the listing at the earlier quarter end. Hold without claiming known IPO.
+        return "unproven", {}
+    if shell not in ("false", "no", "0"):
+        return "unproven", {}  # missing DEI cannot certify a non-shell
+    proof = {"shellCompany": False}
+    if focus.get("coverSource"):
+        proof["coverSource"] = focus["coverSource"]
+    if named_exchange:
+        return None, {**proof, "exchange": exchange}
+    if prior > cancelled:
+        return None, {**proof, "registration": prior, "registrationAccession": prior_acc}
+    # Historic taxonomies did not always tag the cover exchange. Require a positive
+    # filed public-float amount dated at or before this quarter and attributable to
+    # an actual listed 10-K; an after-the-fact share count says nothing about an IPO.
+    annuals = {r.accession: r for r in listing.rows if r.form == "10-K"}
+    floats = [
+        r for r in facts
+        if r.tag == src.PUBLIC_FLOAT
+        and r.form == "10-K"
+        and not r.member
+        and r.start == r.end
+        and 0 <= src.days(r.end, f.end) <= 380
+        and r.value > 0
+        and r.accession in annuals
+        and annuals[r.accession].filed == r.filed
+        and r.filed <= src.plus(f.end, 380)
+    ]
+    if not floats:
+        return "unproven", {}
+    latest = max(floats, key=lambda r: (r.end, r.filed))
+    return None, {
+        **proof,
+        "publicFloat": latest.value,
+        "floatDate": latest.end,
+        "floatAccession": latest.accession,
+    }
+
+
+def historical_covered(listing, a, b):
+    # An unexamined later submissions shard can hide a reverse merger or change
+    # in shell-company status (8-K item 5.06). Inspect through the latest filing
+    # before assigning an old accounting period to the current issuer.
+    return listing.valid and listing.last >= b[1] and listing.covered(a[1], listing.last)
+
+
+def historical_list_reason(listing, a, b):
+    """Do not queue a period outside the complete available SEC manifest."""
+    if historical_covered(listing, a, b):
+        return None
+    if not listing.valid or listing.missing_pages(a[1], max(b[1], listing.last)):
+        return "filing-list-pending"
+    return "unproven"
+
+
+def historical_neighbours(listing, a, b):
+    """Both bracketing fiscal anchors must have actual listed filings, not dates inferred from stored rows."""
+    for row in (a, b):
+        form = "10-K" if row[3] == 4 else "10-Q"
+        neighbours = [r for r in listing.rows if r.end == row[1]]
+        if any(r.form.startswith(("10-QT", "10-KT")) for r in neighbours):
+            return "calendar-change"
+        if not any(r.form == form for r in neighbours):
+            return "unproven"
+    return None
+
+
+def historical_period(doc, cf, listing, a, b, fy, fq, prev, end, f, multi, read):
+    """One genuinely missing historical fiscal quarter; no comparative-only reconstruction."""
+    if reason := historical_list_reason(listing, a, b):
+        return None, reason
+    if reason := historical_neighbours(listing, a, b):
+        return None, reason
+    if not 0 < src.days(f.end, f.filed) <= 110:
+        return None, "year-recast"
+    if subsequent_shell_transition(listing, f.end):
+        return None, "predecessor"
+    original = read(f)
+    if original is None:
+        return None, "unproven"
+    original_facts, focus, source = original
+    if (
+        focus.get("DocumentFiscalYearFocus") != str(fy)
+        or focus.get("DocumentFiscalPeriodFocus") != ("FY" if fq == 4 else f"Q{fq}")
+    ):
+        return None, "calendar-change"
+    reason, identity = historical_lifecycle(listing, f, focus, [*cf, *original_facts])
+    if reason:
+        return None, reason
+    start = src.plus(prev, 1)
+    # Direct original reporting wins; companyfacts from that same accession may supply
+    # unambiguous missing tags. Split checks may inspect actually filed other versions,
+    # but never manufacture EPS from a denominator or an annual difference.
+    filed = [r for r in cf if r.accession == f.accession and r.form == f.form and r.filed == f.filed]
+    local_values, _ = values_at(doc, filed, start, f, multi)
+    xml_values, _ = values_at(doc, original_facts, start, f, multi)
+    if any(k in local_values and local_values[k] != v for k, v in xml_values.items()):
+        return None, "conflict"
+    combined = [*filed, *original_facts]
+    # Re-run concept conflict checks on the combined facts so an incompatible tag
+    # in one representation cannot be hidden by a partial value in the other.
+    values, chosen = values_at(doc, combined, start, f, multi)
+    if any(k not in values or values[k] != v for k, v in (local_values | xml_values).items()):
+        return None, "conflict"
+    methods = {
+        k: "filed-xbrl" if k in xml_values else "companyfacts"
+        for k in chosen
+    }
+    if "revenue" not in values or "netIncome" not in values:
+        extra, tags = historical_cumulative(doc, combined, prev, f, fq)
+        if any(k in values and values[k] != v for k, v in extra.items()):
+            return None, "conflict"
+        for k in extra.keys() - values.keys():
+            values[k], chosen[k], methods[k] = extra[k], tags[k], "same-filing-ytd-difference"
+    if not {"revenue", "netIncome"} & values.keys():
+        return None, "unproven"
+    method = next(m for m in ("same-filing-ytd-difference", "filed-xbrl", "companyfacts") if m in methods.values())
+    return (values, {
+        "cik": f.cik, "form": f.form, "accession": f.accession, "source": source,
+        "start": start, "end": end, "method": method, "fields": chosen, "fieldMethods": methods,
+        "identity": identity,
+    }), None
+
+
+def recover(doc, cf, listing, read_original, multi=False, cik=None, *, era=None, _only=None):
     """Mutate only after evidence passes. Source skips/errors never become filing-absence confirmations."""
     counts, reasons, absent = Counter(), {}, {}
     cik = cik or (listing.rows[0].cik if listing.valid and listing.rows else None)
     originals = {}
 
     def read(f):
-        if not src.PRIMARY.fullmatch(f.primary):
+        if f.end >= RECENT_FROM and not src.PRIMARY.fullmatch(f.primary):
             return None
         if f.accession not in originals:
-            blob = read_original(f)
+            value = read_original(f)
             try:
-                originals[f.accession] = src.parse_xml(blob, f) if blob else None
+                if isinstance(value, src.ParsedOriginal):
+                    originals[f.accession] = (value.facts, value.focus, f.document_url(value.filename))
+                elif isinstance(value, src.Original):
+                    originals[f.accession] = (*src.parse_xml(value.blob, f), value.url(f))
+                else:
+                    originals[f.accession] = (
+                        (*src.parse_xml(value, f), f.url(True))
+                        if value and f.end >= RECENT_FROM else None
+                    )
             except (ValueError, ParseError):
                 originals[f.accession] = None
         return originals[f.accession]
 
     processed = set()
-    for a, b in holes(doc):
+    for a, b in holes(doc, era):
         target = f"q:{a[0]}/{b[0]}"
         if _only is not None and target not in _only:
             continue
@@ -531,12 +756,20 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None, *, _only=Non
         if not expected:
             reasons[target] = "calendar-change"
             continue
+        historical = gap_era(a, b) == "legacy"
+        if historical and (reason := historical_list_reason(listing, a, b) or historical_neighbours(listing, a, b)):
+            reasons[target] = reason
+            continue
         filings = defaultdict(list)
         entries = listing.rows if listing.valid else cf_filings(cf, cik, a, b) if cik else []
         for f in entries:
             if a[1] < f.end < b[1]:
                 filings[f.end].append(f)
-        later, issuances = comparative_dates(cf, listing, a[1], b[1]) if len(filings) < len(expected) else ({}, {})
+        later, issuances = (
+            comparative_dates(cf, listing, a[1], b[1])
+            if not historical and len(filings) < len(expected)
+            else ({}, {})
+        )
         dates = set(filings) | set(later)
         if len(dates) != len(expected):
             if not dates and all(fq != 4 for _, fq in expected) and listing.no_quarter(a[1], b[1]):
@@ -550,16 +783,20 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None, *, _only=Non
                     "previousFiledEnd": a[1],
                     "nextFiledEnd": b[1],
                     "form": "10-Q",
+                    **({"coverageEvidence": "complete-submissions-v1"} if historical else {}),
                 }
             else:
-                reasons[target] = "filing-list-pending"
+                reasons[target] = "unproven" if historical else "filing-list-pending"
             continue
         ends = [a[1], *sorted(dates), b[1]]
-        if any(not MIN_Q <= src.days(l, r) <= MAX_Q for l, r in pairwise(ends)):
+        if any(not MIN_Q <= src.days(left, right) <= MAX_Q for left, right in pairwise(ends)):
             reasons[target] = "calendar-change"
             continue
         for j, (fy, fq) in enumerate(expected, 1):
             prev, end = ends[j - 1 : j + 1]
+            if end < START:
+                reasons[target] = "unproven"
+                continue
             if end not in filings:
                 start = src.plus(prev, 1)
                 values, chosen, proofs = comparative_row(doc, later[end], issuances, start, end, multi)
@@ -586,12 +823,31 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None, *, _only=Non
                 )
                 counts.update({"companyfacts-comparative": 1, "quarters": 1, "cells": len(values)})
                 continue
+            # An actual later shell transition identifies predecessor periods even
+            # when the predecessor filing also has an amendment. It does not grant
+            # permission to accept that amendment or the shell's reported amounts.
+            if end < RECENT_FROM and subsequent_shell_transition(listing, end):
+                reasons[target] = "predecessor"
+                continue
             # Never use an older 10-Q in place of an amendment or transition report.
             fs = filings[end]
             if len(fs) != 1 or fs[0].form != ("10-K" if fq == 4 else "10-Q"):
                 reasons[target] = "year-recast"
                 continue
             f = fs[0]
+            if end < RECENT_FROM:
+                result, reason = historical_period(doc, cf, listing, a, b, fy, fq, prev, end, f, multi, read)
+                if reason:
+                    reasons[target] = reason
+                    continue
+                values, receipt = result
+                insert_row(
+                    doc, "quarterly",
+                    {"end": end, "values": values, "extra": {RECEIPT: receipt}},
+                    {"fy": fy, "fq": fq},
+                )
+                counts.update({"quarters": 1, "cells": len(values), receipt["method"]: 1})
+                continue
             if not f.primary and not any(
                 (r.fy, r.fp) == (fy, "FY" if fq == 4 else f"Q{fq}")
                 for r in cf
@@ -610,7 +866,7 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None, *, _only=Non
             if "netIncome" not in values or "revenue" not in values:
                 instance = read(f)
                 if instance is not None:
-                    facts, focus = instance
+                    facts, focus, source = instance
                     if focus.get("DocumentFiscalYearFocus") != str(fy) or focus.get("DocumentFiscalPeriodFocus") != (
                         "FY" if fq == 4 else f"Q{fq}"
                     ):
@@ -639,7 +895,7 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None, *, _only=Non
                 "cik": f.cik,
                 "form": f.form,
                 "accession": f.accession,
-                "source": f.url(method == "filed-xbrl"),
+                "source": source if method == "filed-xbrl" else f.url(),
                 "start": start,
                 "end": end,
                 "method": method,
@@ -667,11 +923,14 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None, *, _only=Non
         reasons = {k: v for k, v in reasons.items() if k in remaining}
         absent = {k: v for k, v in absent.items() if k in remaining}
         if shrinking:
-            extra, why, proven_absent = recover(doc, cf, listing, read_original, multi, cik, _only=shrinking)
+            extra, why, proven_absent = recover(
+                doc, cf, listing, read_original, multi, cik, _only=shrinking,
+                era=None if era == "legacy" else era,
+            )
             counts.update(extra)
             reasons.update(why)
             absent.update(proven_absent)
-    pending = wrong_scope_candidates(doc) if _only is None else []
+    pending = wrong_scope_candidates(doc) if _only is None and era != "legacy" else []
     # Only the company's next comparable Q3 can establish which prior-year YTD was subtracted.
     for _, end, _, _ in pending:
         for f in sorted(listing.rows, key=lambda f: (f.end, f.filed), reverse=True):

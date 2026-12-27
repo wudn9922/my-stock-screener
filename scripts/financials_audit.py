@@ -71,6 +71,8 @@ US_GAPS = {
     "no-filed-period": "SEC 資料裡沒有那一期的數字",
     "filing-list-pending": "排隊核對 SEC 申報清單與原件",
     "calendar-change": "公司改過會計年度，期間對不齊",
+    "pre-listing": "該期間尚未上市，不補入上市公司歷史",
+    "predecessor": "該期間屬合併前的殼公司或前身",
     "year-recast": "公司重編過全年數字，拆不出單季",
     "no-company-facts": "SEC 沒有這家公司的財報數據",
     "not-filed-yet": "等公司交出新的報表",

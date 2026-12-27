@@ -125,7 +125,7 @@ SHARE_GAPS_KEY = "usShareGaps"          # {KEY: [day Yahoo was asked, today's sh
 SPLIT_CHECKS_KEY = "usSplitChecks"      # {KEY: day Yahoo was asked about a split-sized share jump} (split_follow.py)
 SEC_GAPS_NONE = (           # SEC has no such figure: settled
     "no-concept", "components-only", "not-reported", "q4-eps-underivable", "not-derivable", "no-filed-period",
-    "calendar-change", "year-recast", "no-company-facts",
+    "calendar-change", "year-recast", "no-company-facts", "pre-listing", "predecessor",
 )
 SEC_GAPS_PENDING = ("filing-list-pending", "not-filed-yet", "short-history")
 SEC_GAPS_HELD = (           # SEC has a figure, or may have one, that no rule can prove: needs a person

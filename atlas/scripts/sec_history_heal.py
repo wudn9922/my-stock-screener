@@ -52,7 +52,8 @@ WINDOW = {"quarterly": 60, "annual": 15}
 AUDITED = {"quarterly": (20, 12), "annual": (10, 10)}   # rows, cells
 HOLE_DAYS = {"quarterly": 125, "annual": 400}
 DUPLICATE_DAYS = 60
-FILING_LIST_FROM = "2025-01-01"      # newer end of the quarterly holes that filed_quarter_recovery works on
+FILING_LIST_FROM = "2011-01-01"      # earliest *missing* quarter eligible for the SEC filing-list lane
+RECENT_FROM = "2025-01-01"           # pre-existing priority lane and duration corrections retain this window
 BANK_PARTS = ("InterestAndDividendIncomeOperating", "InterestIncomeExpenseNet", "NoninterestIncome",
               "InterestIncomeExpenseAfterProvisionForLoanLoss")
 CODE_OF = {"original-needed": "filing-list-pending", "filing-unverified": "unproven", "q4-unreconciled": "year-recast", "restated": "year-recast",
@@ -144,24 +145,55 @@ def unpacked(targets, document):
 
 def awaits_filing_list(target):
     """filed_quarter_recovery reads the filing list of quarterly holes that end here or later; nothing asks for other ones."""
-    return target.startswith("q:") and "/" in target and target.rpartition("/")[2] >= FILING_LIST_FROM
+    if not target.startswith("q:") or target.count("/") != 1:
+        return False
+    lo, hi = (fin.parse_day(d) for d in target[2:].split("/"))
+    return bool(lo and hi and (hi - lo).days > HOLE_DAYS["quarterly"]
+                and (hi - fin.parse_day(FILING_LIST_FROM)).days >= 80)
 
 
 def verified_gap_groups(entry, document):
     """A missing companyfacts point is not evidence the issuer did not file. Sanitize old ledgers on read."""
     groups = dict((entry or {}).get("gaps") or {})
+    # A carried-forward ledger may describe a removed quarter, an ineligible ADR or a fiscal
+    # transition that the old-period queue will never process. Do not display an imaginary queue.
+    pending = groups.pop("filing-list-pending", ())
+    checked = None
+
+    def legacy_targets():
+        nonlocal checked
+        if checked is None:
+            import filed_quarter_recovery as original
+            checked = {f"q:{a[0]}/{b[0]}": bool(original.labels(a, b))
+                       for a, b in original.holes(document or {}, era="legacy")
+                       } if document and eligible(document, document.get("symbol")) else {}
+        return checked
+
+    def historic(target):
+        if not target.startswith("q:") or "/" not in target:
+            return False
+        lo, hi = target[2:].split("/", 1)
+        return hi < RECENT_FROM or (lo < RECENT_FROM and target in legacy_targets())
+
+    for target in pending:
+        code = "unproven" if historic(target) and not legacy_targets().get(target) else "filing-list-pending"
+        groups[code] = [*groups.get(code, ()), target]
     old = groups.pop("no-filed-period", ())
     proof = (document or {}).get("secAbsentPeriods") or {}
     for target in old:
         if not awaits_filing_list(target):
-            groups["no-filed-period"] = [*groups.get("no-filed-period", ()), target]
+            # A window the recovery worker never visits is neither queued nor proof of non-filing.
+            code = "unproven" if target.startswith("q:") and "/" in target else "no-filed-period"
+            groups[code] = [*groups.get(code, ()), target]
             continue
         note = proof.get(target) or {}
         code = "no-filed-period" if (note.get("form") == "10-Q" and isinstance(note.get("cik"), int)
                and fin.parse_day(note.get("from")) and fin.parse_day(note.get("through"))
                and note["from"] <= (note.get("previousFiledEnd") or note.get("previous") or "")
                and note["through"] >= (note.get("nextFiledEnd") or note.get("next") or "")
-               and target == f"q:{note.get('previous')}/{note.get('next')}") else "filing-list-pending"
+               and target == f"q:{note.get('previous')}/{note.get('next')}"
+               and (not historic(target) or note.get("coverageEvidence") == "complete-submissions-v1")) else (
+                   "unproven" if historic(target) else "filing-list-pending")
         groups[code] = [*groups.get(code, ()), target]
     return groups
 
@@ -809,7 +841,7 @@ def missing_periods(view, kind, today, defer_recent_q4=False):
             reasons[hole] = held.args[0]
             continue
         for end, (label, before) in sorted(labels.items()):
-            if defer_recent_q4 and kind == "quarterly" and label[1] == 4 and last["end"] >= FILING_LIST_FROM:
+            if defer_recent_q4 and kind == "quarterly" and end >= FILING_LIST_FROM and (label[1] == 4 or end < RECENT_FROM):
                 # The scheduled source lane checks the actual 10-K before any YTD fallback.
                 # Leave the hole intact, particularly its EPS; the filing-index ledger owns the verdict.
                 reasons[hole] = "original-needed"
@@ -1131,7 +1163,8 @@ def gap_codes(document, view, holes, held):
             if any(older < day <= newer for day in transition) or any(a < newer and older < b for a, b in changes):
                 codes[target] = "calendar-change"
             elif reason in (None, "quarter-gap"):
-                codes[target] = "not-filed-yet" if newest <= older else "filing-list-pending" if awaits_filing_list(target) else "no-filed-period"
+                codes[target] = ("not-filed-yet" if newest <= older else "filing-list-pending" if awaits_filing_list(target)
+                                 else "unproven" if short == "q" else "no-filed-period")
             else:
                 codes[target] = CODE_OF.get(reason, "conflict")
             continue
