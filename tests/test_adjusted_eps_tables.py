@@ -604,3 +604,17 @@ class FiledLayoutRegression(TestCase):
         self.assertEqual(
             check(statement + reconciliation, {**target, "epsDiluted": 0.63}), []
         )
+
+    def test_recorded_q4_exhibit_header_needs_its_own_physical_column(self):
+        # Exact period strings transcribed in the pre-existing SEC corpus
+        # diagnosis (PeriodWordingTests.test_variant_rules_i_to_vi_on_the_recorded_headers).
+        from scripts.adjusted_eps_tables import period
+
+        t = {**TARGET, "end": "2013-02-02", "secEnd": "2013-02-02", "fq": 4}
+        current = "FourteenWeeks EndedFebruary 2,2013"
+        previous = "ThirteenWeeks EndedJanuary 28,2012"
+        self.assertTrue(period(current, t, "2013-03-15"))
+        self.assertFalse(period(previous, t, "2013-03-15"))
+        self.assertFalse(period(current + " " + previous, t, "2013-03-15"))
+        t = {**TARGET, "end": "2019-12-31", "secEnd": "2019-12-31", "fq": 4}
+        self.assertTrue(period("Quarter ended 12/31/19", t, "2020-02-12"))
