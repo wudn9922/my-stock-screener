@@ -391,9 +391,21 @@ class EndToEnd(unittest.TestCase):
         base = Path(__file__).resolve().parents[1]
         config = json.loads((base / ".github/generated-paths.json").read_text())
         self.assertEqual(config["owners"]["analystEpsUs"], [str(job.OUTPUT)])
-        lane = (base / ".github/workflows/analyst-eps-us.yml").read_text()
-        self.assertIn("workflow_run:", lane)
+        pages = (base / ".github/workflows/generated-pages.yml").read_text()
+        lane = pages.split("  analyst-eps:\n", 1)[1].split(
+            "  notify-system-failure:\n", 1
+        )[0]
+        self.assertIn("needs: deploy", lane)
+        self.assertIn("github.event.workflow_run.event == 'schedule'", lane)
+        self.assertIn("github.event.workflow_run.head_branch == 'main'", lane)
+        self.assertIn("github.event_name == 'workflow_run'", lane)
+        self.assertIn("group: analyst-eps-us", lane)
+        self.assertIn("group: assembled-pages", pages.split("  analyst-eps:\n")[0])
         self.assertIn(job.RIGHTS, lane)
+        self.assertIn(
+            "needs.settle.result != 'success' || needs.deploy.result != 'success'",
+            pages,
+        )
         for unwanted in [
             "workflow_dispatch:",
             "pull_request:",
@@ -402,6 +414,18 @@ class EndToEnd(unittest.TestCase):
             "LINE_TOKEN",
         ]:
             self.assertNotIn(unwanted, lane)
+
+    def test_429_without_results_keeps_public_file_and_respects_retry_after_across_natural_runs(
+        self,
+    ):
+        self.run_batch(25, {})
+        before = (self.root / job.OUTPUT).read_bytes()
+        got, calls = self.run_batch(26, {"ACME": job.StopSource("HTTP 429", "172800")})
+        self.assertEqual((got["result"], calls), ("HTTP 429", ["ACME"]))
+        self.assertEqual((self.root / job.OUTPUT).read_bytes(), before)
+        self.assertEqual(self.run_batch(26, {})[1], [])
+        self.assertEqual(self.run_batch(27, {})[1], [])
+        self.assertTrue(self.run_batch(28, {})[1])
 
 
 if __name__ == "__main__":

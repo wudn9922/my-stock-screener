@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import json
 import math
 import os
@@ -26,11 +27,40 @@ HTTP_LIMIT = (
 WALL_SECONDS = 180
 RIGHTS = "automated-collection+permanent-history+public-redistribution"
 OUTPUT = Path("docs/report/analyst-eps/us.json")
+CONTROL = Path(
+    ".cache/analyst-eps-control.json"
+)  # tiny Actions checkpoint; never public data
 URL = "https://query1.finance.yahoo.com/v10/finance/quoteSummary/{}"
 
 
 class StopSource(RuntimeError):
-    pass
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def retry_until(value, now):
+    if not isinstance(value, str):
+        return 0
+    if re.fullmatch(r"[0-9]{1,12}", value):
+        return int(now.timestamp()) + int(value)
+    try:
+        when = parsedate_to_datetime(value)
+        return int(when.timestamp()) if when and when.tzinfo else 0
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
+def due(root, now):
+    f = root / CONTROL
+    if not f.exists():
+        return True
+    marker = read(f)
+    return (
+        marker["runOn"]
+        < now.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+        and marker.get("retryAfter", 0) <= now.timestamp()
+    )
 
 
 class CountedSession:
@@ -55,7 +85,10 @@ class CountedSession:
             },
         )
         if response.status_code in (401, 403, 429):
-            raise StopSource(f"HTTP {response.status_code}")
+            raise StopSource(
+                f"HTTP {response.status_code}",
+                getattr(response, "headers", {}).get("Retry-After"),
+            )
         if 300 <= response.status_code < 400:
             raise StopSource("redirect not followed")
         return response
@@ -221,6 +254,8 @@ def collect(
     today = moment.astimezone(ZoneInfo("America/New_York")).date().isoformat()
     out = root / OUTPUT
     old = load_old(out)
+    if not due(root, moment):
+        return {"result": "already-checked-or-cooling", "attempts": 0}
     if old.get("runOn") == today:
         return {"result": "already-checked", "attempts": 0}
     items = copy.deepcopy(old["items"])
@@ -241,6 +276,7 @@ def collect(
     order = queue(docs, caps, releases, items, today)
     deadline = clock() + WALL_SECONDS
     attempted, failures, result = 0, 0, "complete"
+    wait_until = 0
     try:
         provider = make_client(deadline, clock) if order else None
         for sym in order:
@@ -276,6 +312,7 @@ def collect(
                 break
             pause(0.5)
     except StopSource as error:
+        wait_until = retry_until(error.retry_after, moment)
         result = (
             str(error)
             if str(error) in ("HTTP 429", "HTTP 401", "HTTP 403", "budget")
@@ -284,6 +321,12 @@ def collect(
     except Exception:
         # Bootstrap/connection/JSON issues: return saved work; do not invent zero EPS or retry.
         result = "connection-unavailable"
+    # First-call 429 must leave the public JSON byte-identical, but subsequent naturally
+    # triggered runs today (or before Retry-After) must not hit the source again.
+    if order:
+        jsonio.write_json_atomic(
+            root / CONTROL, {"runOn": today, "retryAfter": wait_until}, compact=True
+        )
     if items != old["items"]:
         doc = {
             "version": 1,
@@ -313,6 +356,13 @@ def main():
         )
         return 0
     try:
+        if len(sys.argv) == 3 and sys.argv[1] == "--due":
+            with Path(sys.argv[2]).open("a", encoding="utf-8") as f:
+                print(
+                    "due=" + str(due(Path.cwd(), datetime.now(timezone.utc))).lower(),
+                    file=f,
+                )
+            return 0
         print(json.dumps(collect(Path.cwd()), sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError):
         print("Analyst EPS inputs invalid; keeping previous output.", file=sys.stderr)

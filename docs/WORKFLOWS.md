@@ -45,6 +45,8 @@ Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financia
 
 在每日報告 → 全市場 → 晚間指標 → 資料狀態這條鏈上，晚間指標完成可先觸發 Pages；狀態快照發布後則直接呼叫同一個可重用的 Pages 工作，不再等待 GitHub 不會派發的第 4 層 `workflow_run`。兩邊沿用同一部署鎖，並在實際部署時讀取最新的 `generated`；不重跑每日報告，也不重送日報通知。
 
+資料授權選配：`generated-pages.yml` 只在既有日報、週六美股日報或資料狀態的自然排程完成，且 Pages 已部署成功後，以另一個作業收集美股法人口徑 EPS；紐約日一天最多一批，不占用部署鎖，也不發送收集失敗通知。預設不連線、不落盤。須先取得涵蓋自動取用、永久儲存與公開再散布的免費書面許可，才設定 `ATLAS_ANALYST_EPS_RIGHTS_SCOPE` 和內部許可參考 `ATLAS_ANALYST_EPS_LICENSE_REF`；已綁定 Yahoo 連線不等於有此權利。本次 Pages 不重發，下次正常組裝才會包含新檔。
+
 ## 定期資料更新
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
