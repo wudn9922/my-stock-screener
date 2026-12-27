@@ -172,6 +172,27 @@ class DebtProofTests(unittest.TestCase):
                 self.assertIsNone(debt.repair_document(doc, debt.Debts(case(facts)), CIK, today))
                 self.assertEqual(doc["quarterly"]["values"][debt.FIELD][-1], old)
 
+    def test_a_filed_gross_total_does_not_refute_a_complete_net_balance_acm(self):
+        # AECOM 2025: gross total 2,743.7M before issuance costs; the
+        # balance sheet's net split is current 66.3M plus noncurrent 2,647.22M.
+        # https://www.sec.gov/Archives/edgar/data/868857/000086885726000008/aecom2025_arx10k.pdf
+        old = 2_713_520_000
+        f = case({debt.TOTAL: 2_743_700_000, debt.CAPITAL_NONCURRENT: 2_647_220_000, debt.CURRENT: 66_300_000,
+                  debt.CAPITAL_CURRENT: 62_217_000, debt.SHORT: 4_069_000, "FinanceLeaseLiabilityCurrent": 31_900_000})
+        doc = stored([Q1, Q2, {**Q3, debt.FIELD: old}], YEARS)
+        self.assertEqual(self.select(f), (None, "incomplete-filing-debt"))
+        self.assertIsNone(debt.repair_document(doc, debt.Debts(f), CIK, NOW.date().isoformat()))
+        self.assertEqual(doc["quarterly"]["values"][debt.FIELD][-1], old)
+
+    def test_even_a_large_ambiguous_face_value_cannot_clear_complete_carrying_balance(self):
+        # The larger number could report principal on different measurement;
+        # the existing balance can already include all current/noncurrent debt.
+        old = 500*M
+        facts = case({debt.NONCURRENT: 450*M, debt.CURRENT: 50*M, debt.LONG: 1_400*M})
+        doc = stored([Q1, Q2, {**Q3, debt.FIELD: old}], YEARS)
+        self.assertIsNone(debt.repair_document(doc, debt.Debts(facts), CIK, NOW.date().isoformat()))
+        self.assertEqual(doc["quarterly"]["values"][debt.FIELD][-1], old)
+
     def test_history_review_does_not_fill_previously_empty_cells_or_rewrite_a_financial_issuer(self):
         today = NOW.date().isoformat()
         facts = {debt.TOTAL: 400*M, debt.NONCURRENT: 30*M}

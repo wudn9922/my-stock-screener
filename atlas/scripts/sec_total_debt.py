@@ -130,7 +130,20 @@ def operating_alias(amount, parts):
 
 
 def lease_difference(old, new, parts):
-    return lease_match(new - old, lease_amounts(parts, (*FINANCE_LEASES, *OPERATING_LEASES)))
+    # Compare both the adjustment and the resulting filed balance at its
+    # reported precision. A rounded gross/net difference is not evidence
+    # that the stored balance omitted a borrowing.
+    amounts = lease_amounts(parts, (*FINANCE_LEASES, *OPERATING_LEASES))
+    return new > old and (lease_match(new - old, amounts) or any(close(old + lease, new) for lease in amounts))
+
+
+def known_carrying_balance(value, parts):
+    """Could the stored figure already be a complete carrying balance?"""
+    current = parts.get(CURRENT)
+    if current is None or any(parts.get(tag, 0) > current and not close(parts[tag], current)
+                              for tag in (MATURITIES, CAPITAL_CURRENT, SHORT, PAPER, *OTHER_CURRENT)):
+        return False
+    return any(tag in parts and value == parts[tag] + current for tag in (NONCURRENT, CAPITAL_NONCURRENT))
 
 
 @dataclass(frozen=True)
@@ -257,8 +270,12 @@ def full_total(filing, cik):
         break
 
     if explicit is not None:
-        if plan and explicit < sum(p[tag] for tag in plan) and not close(explicit, sum(p[tag] for tag in plan)):
-            return None                     # purported total omits part of a proven balance
+        if plan and not close(explicit, sum(p[tag] for tag in plan)):
+            # A total and a complete balance-sheet split on different bases
+            # do not authorize replacing one with the other. For example, ACM
+            # separately reports gross debt before issuance costs and net debt
+            # on the balance sheet under otherwise plausible debt tags.
+            return None
         if not plan and (short > 0 or current_scope_unknown):
             return None                     # short-term amount might be outside the filed total
         return finish((TOTAL,), "reported-debt-total")
@@ -426,7 +443,8 @@ def audit(document, debts, cik, today):
             # prove that the old obligation had a different economic scope.
             incomplete = [Total(f, (), "partial-without-complete-total") for f in primary]
             contradicts = [(total.filing, tag, components) for total in incomplete
-                           if old > 0 and not values and (components := total.legacy_components(old))
+                           if old > 0 and not values and not known_carrying_balance(old, total.filing.parts)
+                           and (components := total.legacy_components(old))
                            for tag in NONCURRENT_BORROWING_TAGS
                            if (larger := total.filing.parts.get(tag, 0)) > 2 * old
                            and known_limit(larger, total.filing.parts)
