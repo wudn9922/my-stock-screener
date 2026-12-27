@@ -83,8 +83,12 @@ class CachedSec:
         self.deadline = clock() + max(0, wall)
         self.marker = self.directory / "retry-until"
         self.opener = opener or request.build_opener(NoRedirect()).open
+        # Same identified-UA fallback as the existing Q4 release collector:
+        # absent/blank optional CI secret means use the repository default,
+        # not an empty User-Agent; malformed nonblank values still fail closed.
+        configured = (os.environ.get("SEC_USER_AGENT") or "").strip()
         self.sec = None if offline else q4.Sec(
-            q4.seed.resolve_user_agent(os.environ),
+            q4.seed.resolve_user_agent({"SEC_USER_AGENT": configured} if configured else {}),
             budget=max(0, min(MAX_HTTP, budget)), opener=self._network,
             sleep=self._wait, clock=clock,
         )

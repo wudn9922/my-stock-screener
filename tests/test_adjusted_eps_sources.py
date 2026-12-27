@@ -1,8 +1,10 @@
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib import error
 
 from scripts import adjusted_eps_sources as sources
@@ -157,6 +159,15 @@ class TestSources(unittest.TestCase):
         self.assertEqual(len(self.calls), 3)
         self.assertEqual(self.get(offline), value)
         self.assertEqual(len(self.calls), 3)
+
+    def test_unconfigured_or_empty_optional_ci_secret_uses_identified_default(self):
+        with patch.dict(os.environ, {"SEC_USER_AGENT": "   "}):
+            c = self.live()
+            self.assertTrue(c.sec.user_agent)
+            self.assertEqual(c.sec.user_agent, sources.q4.seed.resolve_user_agent({}))
+        with patch.dict(os.environ, {"SEC_USER_AGENT": "Test Operator test@example.invalid"}):
+            c = self.live()
+            self.assertEqual(c.sec.user_agent, "Test Operator test@example.invalid")
 
     def test_batch_budget_is_never_above_32(self):
         client = self.live(budget=999)
