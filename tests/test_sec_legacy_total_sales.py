@@ -146,6 +146,44 @@ class LegacyTotalRevenueTests(unittest.TestCase):
             ]
         )
 
+    def test_proceeds_from_selling_a_business_are_cash_flow_not_a_revenue_component(self):
+        for tag in (
+            "ProceedsFromSalesOfBusinessAffiliateAndProductiveAssets",
+            "ProceedsFromSalesOfPropertyPlantAndEquipment",
+        ):
+            p = payload(*evidence(), ("Revenues", point(Q, 100, B)), (tag, point(Q, 3)))
+            self.assertEqual(fill(doc(Q), p)[0][2]["method"], "other-filing")
+
+    def test_DVA_2015Q1_and_NEO_FY2015_filing_values_not_heuristic_proceeds_prefix(self):
+        q1 = ("2015-01-01", "2015-03-31")
+        # DVA, comparative 10-Q 0001564590-16-017688, both income totals
+        # and investing proceeds are reported for the same quarter.
+        d = doc(q1)
+        d["quarterly"]["values"] = {"revenue": [None], "operatingIncome": [-64_156_000]}
+        rows = [
+            ("HealthCareOrganizationRevenue", point(q1, 3_287_965_000)),
+            ("CostsAndExpenses", point(q1, 3_352_121_000)),
+            ("OperatingIncomeLoss", point(q1, -64_156_000)),
+            ("ProceedsFromSalesOfBusinessAffiliateAndProductiveAssets", point(q1, 2_565_000)),
+        ]
+        self.assertEqual(fill(deepcopy(d), payload(*rows))[0][2]["method"], "operating-identity")
+        for unknown in ("ProceedsFromDepositsOnRealEstateSales", "ProceedsFromPossibleSalesRevenue"):
+            self.assertEqual(
+                fill(deepcopy(d), payload(*rows, (unknown, point(q1, 100))))[0][3], "other-revenue-components"
+            )
+        # NEO FY2015 10-K 0001564590-16-014868: goods plus services.
+        # Neither as-reported subline can become total revenue.
+        d = doc(Y)
+        d["annual"]["values"] = {"revenue": [None], "grossProfit": [43_756_000]}
+        neo = payload(
+            (G, point(Y, 5_000_000)),
+            (V, point(Y, 99_802_000)),
+            ("GrossProfit", point(Y, 43_756_000)),
+            ("OperatingIncomeLoss", point(Y, -5_635_000)),
+        )
+        self.assertEqual(fill(d, neo)[0][3], "other-revenue-components")
+        self.assertEqual(d["annual"]["values"]["revenue"], [None])
+
     def test_industry_subtotal_is_not_a_sibling_but_needs_independent_full_company_total(self):
         tag = "HealthCareOrganizationRevenue"
         p = evidence(tag=tag) + [("HealthCareOrganizationOtherRevenue", point(Q, 15))]

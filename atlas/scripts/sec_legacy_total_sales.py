@@ -53,11 +53,19 @@ HEALTH_SUBSETS = {
 }
 BANK = {"NoninterestIncome", "InterestIncomeExpenseNet"}
 ALL = {*LEGACY, *TOTAL, *COST, EXPENSE, OPERATING, GROSS, *INCOME}
+# Standard US-GAAP investing cash-flow lines for disposals, not items on
+# the revenue side of the income statement. Do not exempt an unknown concept
+# merely because its name begins with ProceedsFrom or PaymentsFor.
+DISPOSAL_CASH = {
+    "ProceedsFromSalesOfBusinessAffiliateAndProductiveAssets",
+    "ProceedsFromSalesOfAssetsInvestingActivities",
+    "ProceedsFromSalesOfPropertyPlantAndEquipment",
+}
 EXTENSION_DAYS = 2 * 366
 
 
 def other_sales(tag):
-    return tag not in ALL and SALES.search(tag) and not NOT_SALES.search(tag)
+    return tag not in ALL and tag not in DISPOSAL_CASH and SALES.search(tag) and not NOT_SALES.search(tag)
 
 
 def date_value(value):
