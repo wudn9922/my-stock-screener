@@ -34,7 +34,7 @@ class ApplyTests(unittest.TestCase):
             "files": {"SPOT": {"freq": freq, "state": "none"}}}}))
 
     def book(self, filled=None, refused=None):
-        found = {"checkedOn": "2026-12-27", "filled": {"SPOT": filled or {}}, "refused": {"SPOT": refused or {}}}
+        found = {"checkedOn": "2026-12-27", "eps": {}, "filled": {"SPOT": filled or {}}, "refused": {"SPOT": refused or {}}}
         patch.object(receipts, "book", lambda: found).start()
 
     def apply(self):
