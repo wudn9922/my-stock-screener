@@ -208,6 +208,22 @@ def still_proven(record, doc, target, source, factor):
         digits, printed = w.get("digits"), w.get("printed")
         if not isinstance(digits, int) or not 0 <= digits <= 18 or not finite(printed):
             continue
+        if w.get("kind") == "diluted-reconciliation":
+            from scripts.adjusted_eps_tables import period, same_stated_period
+
+            primary = source["evidence"]
+            if (
+                printed != source["printed"]
+                or w["table"] == primary["table"]
+                or not all(
+                    period(h, target, source["filed"])
+                    for h in (w["header"], primary["header"])
+                )
+                or not same_stated_period(w["header"], primary["header"], target)
+            ):
+                return False
+            matched = True
+            continue
         if w.get("kind") == "gaap-diluted-eps":
             truth = target["epsDiluted"]
             scale = 1 / factor
@@ -228,32 +244,85 @@ def still_proven(record, doc, target, source, factor):
     return matched
 
 
+def comparative_reprints(sources, end, doc, values):
+    """Only a later reporting cycle can reprint a prior quarter.
+    Conflicts within one release or amendments in the same cycle stay hidden.
+    """
+    subsequent = [
+        e for e in doc["quarterly"]["end"] if day(e) and 70 <= distance(e, end) <= 110
+    ]
+    if not subsequent or sources[0]["filed"] >= min(subsequent):
+        return None
+    # A different share basis can masquerade as a revised definition.
+    # Net income alone does not establish a comparable per-share basis.
+    if not all(
+        any(
+            w.get("kind") == "gaap-diluted-eps" and w.get("printed")
+            for w in source["evidence"]["witnesses"]
+        )
+        for source in sources
+    ):
+        return None
+    revisions = []
+    by_date = {}
+    for source, value in zip(sources, values, strict=True):
+        filed = source["filed"]
+        if by_date.setdefault(filed, value) != value:
+            return None
+        if value == values[0]:
+            continue
+        if (
+            filed < min(subsequent)
+            or source["accession"] == sources[0]["accession"]
+            or source["label"].casefold() != sources[0]["label"].casefold()
+        ):
+            return None
+        revisions.append({k: source[k] for k in ("filed", "accession", "printed")})
+    return revisions
+
+
 def project(record, doc, today):
-    s = record["sources"]
-    unique = {v["printed"] for v in s}
+    from scripts.adjusted_eps_tables import SECONDARY
+
+    # Re-evaluate archived records too, without losing the original exhibits.
+    s = [v for v in record["sources"] if not SECONDARY.search(v["label"])]
     factors = [split_factor(doc, v["filed"], today) for v in s]
-    if len(unique) != 1:
-        value, why = None, "conflicting-printed-answers"
-    elif None in factors or len(set(factors)) != 1:
-        value, why = None, "unverified-share-basis"
+    value, why, revisions = None, None, []
+    if not s:
+        why = "secondary-measure"
+    elif None in factors:
+        why = "unverified-share-basis"
     elif not eligible(doc.get("symbol", ""), doc):
-        value, why = None, "unverified-USD-security"
+        why = "unverified-USD-security"
     elif not all(
         still_proven(record, doc, target_for(doc, record["end"]), source, factor)
         for source, factor in zip(s, factors, strict=True)
     ):
-        value, why = None, "filed-GAAP-anchor-changed"
+        why = "filed-GAAP-anchor-changed"
     else:
-        value = round(s[0]["printed"] / factors[0], 8)
-        value, why = (
-            (value, None) if finite(value) else (None, "unverified-share-basis")
-        )
+        values = [round(v["printed"] / f, 8) for v, f in zip(s, factors, strict=True)]
+        if not all(map(finite, values)):
+            why = "unverified-share-basis"
+        elif len(set(values)) == 1:
+            value = values[0]
+        elif len(set(factors)) != 1:
+            why = "unverified-share-basis"
+        else:
+            revisions = comparative_reprints(s, record["end"], doc, values)
+            if revisions:
+                value = values[0]
+            else:
+                why = "conflicting-printed-answers"
+    primary = (s or record["sources"])[0]
     out = {
         **record,
         "adjusted": value,
-        **{k: s[0][k] for k in ("label", "accession", "url")},
+        **{k: primary[k] for k in ("label", "accession", "url")},
     }
     out.pop("basisStatus", None)
+    out.pop("revisions", None)
+    if revisions:
+        out["revisions"] = revisions
     if why:
         out["basisStatus"] = why
     return out
