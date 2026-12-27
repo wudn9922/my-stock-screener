@@ -575,16 +575,28 @@ class FilterCoverageTest(unittest.TestCase):
         first = build(client=source, as_of=target, **self.args)
         self.assertEqual(first["asOf"], DAY.isoformat())
         self.assertEqual(first["filterCoverage"]["reason"], "index-gap")
-        self.assertEqual(first["filterCoverage"]["missingIndexDates"], [gap.isoformat(), target.isoformat()])
+        self.assertEqual(first["filterCoverage"]["missingIndexDates"], [gap.isoformat()])
         source.omit.remove(gap)
         source.requests.clear()
-        partial = build(client=source, as_of=target, **self.args)
-        self.assertEqual(partial["asOf"], DAY.isoformat())
-        self.assertEqual(partial["filterCoverage"]["missingIndexDates"], [target.isoformat()])
+        # The newest index is still late: the older asOf says so, and the screen works again.
+        recovered = build(client=source, as_of=target, **self.args)
+        self.assertEqual(recovered["asOf"], DAY.isoformat())
+        self.assertEqual(recovered["filterCoverage"]["status"], "complete")
         self.assertEqual([url.rsplit("/", 1)[-1] for url in source.requests if url.endswith(".idx")], ["form.20261125.idx"])
         source.omit.clear()
         fixed = build(client=source, as_of=target, **self.args)
-        self.assertEqual(fixed["filterCoverage"]["status"], "complete")
+        self.assertEqual((fixed["asOf"], fixed["filterCoverage"]["status"]), (target.isoformat(), "complete"))
+
+    def test_unannounced_closure_stops_blocking_after_a_week_of_later_indexes(self):
+        source = self.CalendarSec()
+        # 11/19 has five later indexes up to 11/27 (11/26 is a holiday); 11/20 only four.
+        source.omit = {date(2026, 11, 19)}
+        report = build(client=source, as_of=DAY, **self.args)
+        self.assertEqual((report["filterCoverage"]["status"], report["filterCoverage"]["missingIndexDates"]), ("complete", []))
+        self.args["cache"].unlink()
+        source.omit = {date(2026, 11, 20)}
+        report = build(client=source, as_of=DAY, **self.args)
+        self.assertEqual(report["filterCoverage"]["missingIndexDates"], ["2026-11-20"])
 
     def test_high_unattributed_rate_is_blocked_even_when_ingestion_allows_one_small_sample_failure(self):
         source = self.CalendarSec()

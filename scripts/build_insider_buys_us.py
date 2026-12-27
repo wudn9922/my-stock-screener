@@ -67,6 +67,7 @@ MAX_BAD_FILING_RATE = 0.01
 # never more than the existing 1% rate. Issuer-attributed files are quarantined
 # per ticker instead. Neither rule changes the hard ingestion limits below.
 MAX_UNATTRIBUTED_SCREEN_FILINGS = 5
+CLOSED_AFTER_INDEXES = 5  # one week of later indexes without the missing date
 MAX_PENDING_FILINGS = 5  # Sixth unresolved transport failure signals a wider outage.
 
 
@@ -492,6 +493,21 @@ def _issuer_symbols(universe, symbols, valid):
     return result, by_symbol
 
 
+def required_index_days(start, as_of, listed):
+    """Business dates whose index has to be read before the screen may be used.
+
+    A newest index that is simply late leaves an older `asOf`, which the page shows; it
+    is not a hole. EDGAR also closes at short notice (a day of mourning, a storm): such a
+    date never gets an index, so once this many later ones are listed it was not a filing
+    day. An unreadable inventory lists every business date, so it can never excuse one.
+    """
+    required = expected_index_days(start, as_of)
+    closed = {day for day in required - listed if sum(later > day for later in listed) >= CLOSED_AFTER_INDEXES}
+    for day in sorted(closed):
+        print(f"EDGAR published no index for {day}; {CLOSED_AFTER_INDEXES} later ones exist, treated as closed")
+    return required - closed
+
+
 def classify_filter_coverage(*, expected_days, read_days, indexed_count, defect_symbols,
                              other_unconfirmed=(), unresolved=False):
     """Classification is an independent, fail-closed certificate for the screen."""
@@ -704,7 +720,7 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
                   for issuers, issuer_symbol in defects.values()]
     amend_symbols = set().union(*(issuer_symbols[cik] for cik, _ in audit.uncertain_amendments))
     filter_coverage = classify_filter_coverage(
-        expected_days=expected_index_days(start, expected), read_days=read_days,
+        expected_days=required_index_days(start, as_of, index_days), read_days=read_days,
         indexed_count=len(filings), defect_symbols=attributed, other_unconfirmed=amend_symbols,
         unresolved=bool(audit.skipped or pending),
     )

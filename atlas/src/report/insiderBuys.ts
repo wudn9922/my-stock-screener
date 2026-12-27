@@ -79,11 +79,11 @@ export function insiderBuysUnconfirmed(file: InsiderBuys, ticker: string): boole
   return file.filterCoverage?.unconfirmedSymbols.some(symbol => symbol.replaceAll('-', '.') === key) ?? false;
 }
 
+/** null: this company's own filings are in doubt. A handful of filings that name no known company
+ *  put no single stock in doubt, so they never turn every other answer into "unknown". */
 export function insiderClusterStatus(file: InsiderBuys | null | undefined, ticker: string): boolean | null {
   if (!file || !canFilterInsiderBuys(file) || insiderBuysUnconfirmed(file, ticker)) return null;
-  const row = insiderBuysFor(file, ticker);
-  if (row?.clusterBuy) return true;
-  return file.filterCoverage?.unattributedFilings ? null : false;
+  return insiderBuysFor(file, ticker)?.clusterBuy === true;
 }
 
 export function insiderCoverageNotice(file: InsiderBuys | null | undefined): string | null {

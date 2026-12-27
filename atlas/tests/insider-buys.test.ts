@@ -66,7 +66,7 @@ describe('SEC index coverage and bounded filing exceptions', () => {
     expect(filterAvailability(candidates, context).insiderCluster).toBeNull();
     expect(applyFilters(candidates, cluster, context).map(row => row.symbol)).toEqual(['BRK.B']);
     expect(insiderClusterStatus(partial, 'AAPL')).toBeNull();
-    expect(insiderClusterStatus(partial, 'NVDA')).toBeNull(); // unattributed originals are not verified negatives
+    expect(insiderClusterStatus(partial, 'NVDA')).toBe(false); // nothing of its own is in doubt
     expect(insiderClusterStatus(partial, 'BRK.B')).toBe(true);
     expect(insiderClusterStatus(withCoverage({ ...coverage, unconfirmedSymbols: ['BRK.B'] }), 'BRK-B')).toBeNull();
   });
@@ -94,13 +94,18 @@ describe('SEC index coverage and bounded filing exceptions', () => {
     expect(insiderClusterStatus(parseInsiderBuys(report), 'NVDA')).toBe(false);
   });
 
-  it('does not write an unverified exit into a saved list baseline', () => {
+  it('keeps a member with an unreadable filing while the rest of a saved list still moves', () => {
     const list = createWatchlist({ name: 'SEC', market: 'US', group: 'us_all', filters: 'ib:1' });
     const partial = withCoverage(coverage);
-    expect(evaluateWatchlist(list, candidates, null, undefined, undefined, undefined, undefined, partial))
-      .toEqual([{ symbol: 'BRK.B', name: 'BRK.B' }]);
-    const lastViewed = { date: day, members: [{ symbol: 'AAPL', name: 'AAPL' }] };
-    expect(() => evaluateWatchlist({ ...list, lastViewed }, candidates, null, undefined, undefined, undefined, undefined, partial))
-      .toThrow('暫不判定出榜');
+    const ranked = ['AAPL', 'BRK.B', 'NVDA'].map(symbol => groupItemSchema.parse({
+      symbol, name: symbol, status: 'matched', close: 10, changePct: 0, metrics: { rsRank: symbol === 'AAPL' ? 50 : 90 },
+    }));
+    const members = (previous: string[], filters = 'ib:1') => evaluateWatchlist(
+      { ...list, filters, lastViewed: { date: day, members: previous.map(symbol => ({ symbol, name: symbol })) } },
+      ranked, null, undefined, undefined, undefined, undefined, partial).map(member => member.symbol);
+    expect(members([])).toEqual(['BRK.B']);
+    expect(members(['AAPL'])).toEqual(['AAPL', 'BRK.B']); // no exit is invented for the doubtful company
+    expect(members(['AAPL', 'NVDA'])).toEqual(['AAPL', 'BRK.B']); // an ordinary exit still happens
+    expect(members(['AAPL'], 'ib:1;rs:80')).toEqual(['BRK.B']); // and every other condition still applies
   });
 });

@@ -81,26 +81,22 @@ export function evaluateWatchlist(
   const availability = filterAvailability(items, { market: list.market, growth, growthLoading: false, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys });
   const blocked = activeChips(filters, availability, list.market, !!fixedMAs && Object.keys(fixedMAs).length > 0).find((chip) => chip.unavailable);
   if (blocked) throw new Error(`${blocked.label}：${blocked.unavailable}。保留上次清單，待資料恢復後再比較。`);
-  if (filters.insiderCluster && insiderBuys?.filterCoverage?.status === 'limited') {
-    const previous = list.lastViewed ?? (list.lastOpenedAt !== null ? list.history.at(-1) : undefined);
-    if (previous?.members.some(({ symbol }) => insiderClusterStatus(insiderBuys, symbol) === null)) {
-      throw new Error('部分上次入選股票的 SEC 申報未確認，保留上次清單，暫不判定出榜。');
-    }
-  }
   const source = items.filter((item) => item.status !== 'failed');
   if (list.kind === 'manual') {
     const found = new Set(source.map((item) => item.symbol));
     if (list.symbols.some((ticker) => !found.has(ticker))) throw new Error('部分手動自選股缺少行情，保留上次結果，暫不判定出榜。');
   }
-  return applyFilters(list.kind === 'manual' ? source.filter((item) => list.symbols.includes(item.symbol)) : source, filters, {
-    market: list.market,
-    growth,
-    fixedMAs,
-    pe,
-    peRiver,
-    monthlyRevenue,
-    insiderBuys,
-  }).map(({ symbol, name }) => ({ symbol, name }));
+  const candidates = list.kind === 'manual' ? source.filter((item) => list.symbols.includes(item.symbol)) : source;
+  const context = { market: list.market, growth, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys };
+  const passed = new Set(applyFilters(candidates, filters, context));
+  if (filters.insiderCluster) {
+    // A member whose own SEC filing cannot be read neither leaves nor freezes the list: a filing can stay
+    // unreadable for the whole 90-day window. It stays while every other condition still holds.
+    const before = new Set((list.lastViewed ?? (list.lastOpenedAt !== null ? list.history.at(-1) : undefined))?.members.map((member) => member.symbol));
+    const doubtful = candidates.filter((item) => before.has(item.symbol) && insiderClusterStatus(insiderBuys, item.symbol) === null);
+    for (const item of applyFilters(doubtful, { ...filters, insiderCluster: undefined }, context)) passed.add(item);
+  }
+  return candidates.filter((item) => passed.has(item)).map(({ symbol, name }) => ({ symbol, name }));
 }
 
 export function nextWeekday(day: string): string {
