@@ -448,17 +448,42 @@ def field_basis(parts):
     return next(iter(kinds)) if len(kinds) == 1 else "ambiguous" if kinds else None
 
 
-def anchor_relation(coordinates, t, c, w, r, header, named):
-    ti, col, width, role, h = coordinates
-    # Two explicit ends must agree, even if each separately lies within the normalized date tolerance.
+def same_stated_period(left, right, target):
+    """Both columns separately passed period(); no fuzzy-date joins between tables."""
+    a, b = set(dates(left)), set(dates(right))
+    if a and b:
+        return len(a) == len(b) == 1 and a == b
+
+    # Two explicit fiscal Q/year captions name the same target. Mixing a fiscal
+    # caption with a date additionally requires the *exact* target end.
+    def explicit_quarter(h):
+        return bool(
+            SHORT_Q.search(h)
+            or REVERSED_Q.search(h)
+            or (Q_ORDINAL.search(h) and len(set(YEAR.findall(h))) == 1)
+        )
+
+    if a or b:
+        day, named = (a, right) if a else (b, left)
+        return day == {
+            date.fromisoformat(target.get("secEnd") or target["end"])
+        } and explicit_quarter(named)
+    return explicit_quarter(left) and explicit_quarter(right)
+
+
+def anchor_relation(coords, t, section, c, w, r, header, named, target):
+    ti, si, col, width, role, h = coords
+    # Two explicit ends must agree even if each separately passes date normalization.
     if dates(header) and dates(h) and set(dates(header)) != set(dates(h)):
         return None
     if t == ti:
+        if section != si:
+            return None
         if role == "adjusted":
             return "named-basis-columns" if r == "gaap" else None
         if covers(c, w, col) or covers(col, width, c):
             return "same-quarter-column"
-    elif role != "adjusted" and named:
+    elif role != "adjusted" and named and same_stated_period(h, header, target):
         return "named-quarter-other-table"
     return None
 
@@ -496,26 +521,33 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
             for m in UNITS.findall(text)
         }
         scale = q4.UNIT_FACTOR[next(iter(units))] if len(units) == 1 else None
-        title = next(
-            (
-                t
-                for t in top[:4]
-                if TITLE_EPS.search(clean(t)) and not VARIANT.search(t)
-            ),
-            None,
-        )
-        prior, subbasis = "", None
+        title, prior, subbasis, section = None, "", None, None
         for ri, row in enumerate(grid):
             label, vals = cell_label(row), list(numeric_cells(row))
+            # Repeated quarter captions begin a new financial statement/section;
+            # its dilution or GAAP/non-GAAP headings may not leak from the last one.
+            si = section_start(grid, ri)
+            if section != si:
+                title, prior, subbasis, section = None, "", None, si
             if not vals:
                 if label:
                     prior = label
+                    if TITLE_EPS.search(label) and not VARIANT.search(label):
+                        title = label
+                    # Scope a horizontal sub-statement to its own heading. Rows
+                    # that introduce some other group do not inherit its basis.
                     if re.fullmatch(
                         r"(?:u\.?s\.? )?gaap financial results:?", label, re.I
                     ):
                         subbasis = "gaap"
                     elif re.fullmatch(r"non[ -]?gaap financial results:?", label, re.I):
                         subbasis = "adjusted"
+                    elif not (
+                        QUARTER.search(label)
+                        or dates(label)
+                        or UNIT_HEADING.match(label)
+                    ):
+                        subbasis = None
                 continue
             if not label or (
                 not PER_SHARE.search(label)
@@ -566,6 +598,12 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                     and (title or (definition and ADJUSTED.search(full)))
                 ):
                     full = "Diluted - " + full
+                if (
+                    (subbasis == "adjusted" or role == "adjusted")
+                    and GAAP.search(full)
+                    and not ADJUSTED.search(full)
+                ):
+                    continue  # explicitly GAAP row inside an adjusted group is ambiguous
                 if subbasis == "adjusted" and not ADJUSTED.search(full):
                     full = "Non-GAAP - " + full
                 is_eps = bool(
@@ -586,7 +624,7 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                     )
                 if is_eps and digits >= 2 and (is_adj or role == "adjusted"):
                     if role != "gaap":
-                        candidates.append((value, meta, role, raw_label, width))
+                        candidates.append((value, meta, role, raw_label, width, si))
                     continue
                 if (
                     role == "adjusted"
@@ -604,7 +642,7 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                     if factor is None or not finite(target.get("epsDiluted")):
                         continue
                     if not agrees(value, digits, target["epsDiluted"], 1 / factor):
-                        mismatches.append((ti, col, width, role, header, cross_ok))
+                        mismatches.append((ti, si, col, width, role, header, cross_ok))
                         continue
                     kind = "gaap-diluted-eps"
                 elif (
@@ -625,21 +663,26 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                 }
                 if kind == "gaap-net-income":
                     witness["scale"] = scale
-                witnesses.append((ti, col, width, role, cross_ok, witness))
+                witnesses.append((ti, si, col, width, role, cross_ok, witness))
 
-    for value, meta, role, raw, width in candidates:
+    for value, meta, role, raw, width, si in candidates:
         ti, ri, col = (meta[k] for k in ("table", "row", "column"))
         h = meta["header"]
-        coords = ti, col, width, role, h
+        coords = ti, si, col, width, role, h
 
         if any(
-            anchor_relation(coords, t, c, w, r, header, named)
-            for t, c, w, r, header, named in mismatches
+            anchor_relation(coords, t, section, c, w, r, header, named, target)
+            for t, section, c, w, r, header, named in mismatches
         ):
             continue
         anchors = [
-            (anchor_relation(coords, t, c, w, r, z["header"], named), z)
-            for t, c, w, r, named, z in witnesses
+            (
+                anchor_relation(
+                    coords, t, section, c, w, r, z["header"], named, target
+                ),
+                z,
+            )
+            for t, section, c, w, r, named, z in witnesses
         ]
         anchors = [(method, z) for method, z in anchors if method]
         if not anchors:

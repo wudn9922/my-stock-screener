@@ -492,3 +492,58 @@ class FiledLayoutRegression(TestCase):
         self.assertEqual(
             values("<p>(in millions, except per share amounts)</p>" + h), [0.87]
         )
+
+    def test_same_quarter_non_gaap_group_expires_at_repeated_period_or_new_section(
+        self,
+    ):
+        proof = table(["", "Q3 2026"], [["GAAP diluted EPS", "0.56"]])
+
+        def block(separator, label="Diluted EPS"):
+            return table(
+                ["", "Q3 2026"],
+                [
+                    ["Non-GAAP Financial Results:", ""],
+                    ["Revenue", "500"],
+                    separator,
+                    [label, "9.88"],
+                ],
+            )
+
+        for heading in (["", "Q3 2026"], ["Consolidated statements of income", ""]):
+            self.assertEqual(values(proof + block(heading)), [])
+        self.assertEqual(values(proof + block(["Revenue", "500"])), [9.88])
+        self.assertEqual(
+            values(proof + block(["Revenue", "500"], "GAAP diluted EPS")), []
+        )
+        # A dilution-only title applies to its own statement, not a later
+        # adjusted *basic* EPS table that omits the denominator.
+        h = table(
+            ["", "Q3 2026"],
+            [
+                ["GAAP diluted EPS", "0.56"],
+                ["", "Q3 2026"],
+                ["GAAP diluted EPS", "0.56"],
+                ["Adjusted EPS", "9.88"],
+            ],
+        )
+        title = "<tr><td>Reconciliation between GAAP and Non-GAAP - Diluted Earnings Per Share</td></tr>"
+        self.assertEqual(values(h.replace("<table>", "<table>" + title)), [])
+
+    def test_cross_table_quarters_require_an_unambiguous_date_or_fiscal_period_join(
+        self,
+    ):
+        gaap = lambda hdr: table(["", hdr], [["GAAP diluted EPS", "0.56"]])
+        adjusted = lambda hdr: table(["", hdr], [["Adjusted diluted EPS", "0.87"]])
+        d1 = "Three months ended September 26, 2026"
+        d2 = "Three months ended September 27, 2026"
+        self.assertEqual(values(gaap(d1) + adjusted(d2)), [])
+        self.assertEqual(values(gaap(d1) + adjusted("Q3 FY26")), [])
+        self.assertEqual(values(gaap("Q3 FY26") + adjusted(d1)), [])
+        self.assertEqual(values(gaap(d1) + adjusted(d1)), [0.87])
+        self.assertEqual(
+            values(gaap(d1) + adjusted("Q3 FY26"), {**TARGET, "secEnd": "2026-09-26"}),
+            [0.87],
+        )
+        self.assertEqual(
+            values(gaap("Third quarter 2026") + adjusted("Q3 FY26")), [0.87]
+        )
