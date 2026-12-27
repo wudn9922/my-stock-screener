@@ -112,6 +112,24 @@ class TwRevenueTests(unittest.TestCase):
         self.assertEqual(sum(doc["quarterly"]["values"]["revenue"]), doc["annual"]["values"]["revenue"][0])
         self.assertFalse(rev.review(ds, m, proofs, DAY)[0])
 
+    def test_discontinued_operations_are_not_errors_in_both_reviewed_statements(self):
+        receipts = rev.load_receipts()
+        cases = [
+            ("3049.TW", "2026", "2026-03-31", [(99_550_000, 60_133_000, 39_417_000)], 1),
+            ("3708.TW", "2025", "2025-06-30", [(1_961_330_000, 1_549_717_000, 411_613_000),
+                                               (1_980_747_000, 1_617_144_000, 363_603_000)], 4),
+        ]
+        for symbol, year, end, rows, start in cases:
+            with self.subTest(symbol=symbol):
+                proof = receipts[symbol][end]
+                doc = fixture(rows, [1] * len(rows), [0.1] * len(rows), year=year, symbol=symbol)
+                previous = deepcopy(doc["quarterly"])
+                m = monthly(proof["reportedMonths"], year=year, start=start, symbol=symbol)
+                rev.review({symbol: (symbol, doc)}, m, receipts, DAY)
+                self.assertEqual(doc["quarterly"], previous)
+                self.assertIn("discontinued-operations", doc["quality"][rev.REVIEW][end]["reason"])
+                self.assertNotIn("revisions", doc["quality"])
+
     def test_same_scope_anchors_and_current_column_are_required(self):
         doc = fixture([(105_000_000, 65_000_000, 40_000_000),
                        (600_000_000, 480_000_000, 120_000_000)],
