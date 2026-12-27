@@ -112,6 +112,7 @@ SEC_MARKET_OUTCOMES = ("advanced", "no-verified-new-quarter")
 SEC_MARKET_HELD_REASONS = (
     "no-sec-ticker", "no-company-facts", "no-newer-quarter", "unsupported-basis", "short-history",
     "identity-mismatch", "anchor-not-sec", "anchor-unverified", "anchor-conflict", "quarter-gap", "period-label",
+    "quarter-not-filed", "no-direct-quarter", "filing-conflict", "parent-unverified", "diluted-eps-unverified", "reviewed-row",
     "filing-unverified", "concept-changed", "share-basis", "restated", "q4-unreconciled", "invalid-facts",
 )
 # Gaps inside a file that SEC's data could not close (sec_history_heal.py), and what each code means for the reader:
@@ -124,9 +125,9 @@ SHARE_GAPS_KEY = "usShareGaps"          # {KEY: [day Yahoo was asked, today's sh
 SPLIT_CHECKS_KEY = "usSplitChecks"      # {KEY: day Yahoo was asked about a split-sized share jump} (split_follow.py)
 SEC_GAPS_NONE = (           # SEC has no such figure: settled
     "no-concept", "components-only", "not-reported", "q4-eps-underivable", "not-derivable", "no-filed-period",
-    "calendar-change", "year-recast", "no-company-facts",
+    "calendar-change", "year-recast", "no-company-facts", "pre-listing", "predecessor",
 )
-SEC_GAPS_PENDING = ("not-filed-yet", "short-history")
+SEC_GAPS_PENDING = ("filing-list-pending", "not-filed-yet", "short-history")
 SEC_GAPS_HELD = (           # SEC has a figure, or may have one, that no rule can prove: needs a person
     "conflict", "unproven", "scope-changed", "share-basis", "reviewed-row", "duplicate-quarter", "no-sec-ticker",
     "identity-mismatch", "unsupported-basis", "invalid-facts",
@@ -144,7 +145,7 @@ SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
 ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
-PROVEN_KINDS = ("foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
+PROVEN_KINDS = ("filed-debt-total", "foreign-statement-attribution", "sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -722,6 +723,13 @@ def keep_filed_loss_signs(document, seen, previous=None):
     if document and any(r.get("kind") == "filed-share-unit" for r in (document.get("quality") or {}).get("revisions") or []):
         from filed_share_units import restore
         document = restore(document, seen) or document
+    if document and any(r.get("kind") in ("filed-quarter-scope", "filed-quarter-duration") for r in (document.get("quality") or {}).get("revisions") or []):
+        from filed_quarter_recovery import restore_refuted
+        restore_refuted(document)
+    if document and any(r.get("kind") == "filed-debt-total" for source in (document, previous or {})
+                        for r in (source.get("quality") or {}).get("revisions") or []):
+        from sec_total_debt import restore
+        document = restore(document, previous) or document
     return document
 
 
@@ -743,8 +751,14 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
         if item["end"] not in ends.get(frequency, ()) and item.get("kind") != ROW_KIND:
             continue
         identity = (item.get("kind"), frequency, item["end"], item.get("field"), item.get("new"))
+        if item.get("kind") == "filed-debt-total":
+            identity += (item.get("old"), item.get("accn"))
+        if item.get("kind") == "q4-filing-basis":
+            identity += (item.get("old"), item.get("accn"), item.get("nineMonthAccn"), item.get("restatedAccn"))
         if item.get("kind") == "filed-gross-review":
             identity += (item.get("old"), item.get("reason"), item.get("source"))
+        if item.get("kind") == "foreign-statement-attribution":
+            identity += (item.get("old"), item.get("currency"), item.get("accn"))
         if item.get("kind") == "foreign-filing-basis":
             identity += (item.get("old"), item.get("currency"))
         if item.get("kind") in ("restated", "basis-unrestated") and item.get("accn") and item.get("originalAccn"):
@@ -1218,6 +1232,8 @@ def fill_q4_eps(annual, quarterly):
         if item.get("src") == Q4_EPS_SOURCE:
             years.setdefault(item.get("fy"), []).append(item)
     for item in quarterly:
+        if item.get("fq") == 4 and (item.get("extra") or {}).get("filedQuarter"):
+            continue  # A newly recovered 10-Q/10-K row may only acquire directly disclosed EPS.
         if item.get("src") == Q4_EPS_SOURCE and item.get("fq") in (1, 2, 3, 4):
             quarters.setdefault((item.get("fy"), item["fq"]), []).append(item)
     filled = []
@@ -1227,6 +1243,9 @@ def fill_q4_eps(annual, quarterly):
         pieces = [_single(quarters.get((fy, number), [])) for number in (1, 2, 3)]
         if item is None or year is None:
             continue
+        extra = item.get("extra") or {}
+        if extra.get("foreignHistoryFill") or (extra.get("secFilingBasis") or {}).get("nineMonthAccn"):
+            continue  # neither proved monetary Q4 history nor a recast nine-month basis proves EPS
         from sec_restatements import BLOCKED, REASON, same_basis
         if any(piece is None for piece in pieces):
             if (year.get("extra", {}).get("secFilingBasis") or {}).get("restated"):
@@ -1242,6 +1261,8 @@ def fill_q4_eps(annual, quarterly):
             continue
         for field in Q4_EPS_FIELDS:
             if item["values"].get(field) is not None:
+                continue
+            if any((period.get("extra", {}).get("filedUnitEps") or {}).get(field) for period in (year, *pieces)):
                 continue
             if field == "epsBasic" and any(period.get("extra", {}).get(EPS_BASIC_CONCEPT)
                                            for period in (year, *pieces)):
@@ -1284,12 +1305,18 @@ def repair_q4_document(document):
         items = [
             {
                 "end": end, "fy": fys[index], "fq": fqs[index], "src": sources[index],
-                "extra": {key: block[key][index] for key in ("secFilingBasis", "secQ4EpsBlockedReason", EPS_BASIC_CONCEPT)
+                "extra": {key: block[key][index] for key in ("secFilingBasis", "secQ4EpsBlockedReason", EPS_BASIC_CONCEPT, "foreignHistoryFill")
                           if isinstance(block.get(key), list) and len(block[key]) == count},
                 "values": {field: column[index] for field, column in columns.items()},
             }
             for index, end in enumerate(ends)
         ]
+        for column in ("filedQuarter", "filedUnitEps"):
+            cells = block.get(column)
+            if isinstance(cells, list) and len(cells) == count:
+                for item, cell in zip(items, cells, strict=True):
+                    if cell:
+                        item["extra"][column] = cell
         sections[name] = (block, items)
     filled = fill_q4_eps(sections["annual"][1], sections["quarterly"][1])
     if not filled:
@@ -1499,13 +1526,20 @@ def reconcile(annual, quarterly):
         if item["fq"] is None or item["values"].get("revenue") is None:
             continue
         quarters = by_year.setdefault(item["fy"], {})
-        quarters[item["fq"]] = None if item["fq"] in quarters else item["values"]["revenue"]
+        quarters[item["fq"]] = None if item["fq"] in quarters else item
     for item in annual:
         total = item["values"].get("revenue")
         quarters = by_year.get(item["fy"]) or {}
-        values = [quarters.get(q) for q in (1, 2, 3, 4)]
-        if not total or any(value is None for value in values):
+        rows = [quarters.get(q) for q in (1, 2, 3, 4)]
+        if not total or None in rows:
             continue
+        values = [row["values"]["revenue"] for row in rows]
+        marker = rows[-1].get("extra", {}).get("secFilingBasis") or {}
+        if marker.get("q4Evidence"):
+            from sec_q4_repair import explained
+            ends = [r.get("extra", {}).get("secEnd") or r["end"] for r in rows]
+            if explained(marker, "revenue", total, values, ends, item.get("extra", {}).get("secEnd") or item["end"]):
+                continue
         if abs(sum(values) - total) > MISMATCH_TOLERANCE * abs(total):
             issues.add("quarter-annual-mismatch")
             # Compare adjacent quarters, not the unpaired final quarter.
@@ -1842,7 +1876,7 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
         print(f"::warning::{key}: Yahoo now reports in {parsed['detected']}, file kept in {currency}")
     if foreign_filer(document):
         from foreign_filing_basis import retain as retain_filing_basis
-        retain_filing_basis(document)
+        retain_filing_basis(document, previous)
     return keep_filed_loss_signs(document, today_iso, previous), info
 
 
@@ -2499,6 +2533,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         "failures": dict(sorted(failed.items())),
         **({SEC_MARKET_ROTATION_KEY: market_rotation} if market_rotation else {}),
         **({SEC_NEW_FILES_KEY: coverage} if isinstance(coverage, dict) else {}),
+        **({"usQuarterRecovery": index["usQuarterRecovery"]} if isinstance(index.get("usQuarterRecovery"), dict) else {}),
         **({SEC_GAPS_KEY: index[SEC_GAPS_KEY]} if isinstance(index.get(SEC_GAPS_KEY), dict) else {}),
         **({SPLIT_CHECKS_KEY: index[SPLIT_CHECKS_KEY]} if isinstance(index.get(SPLIT_CHECKS_KEY), dict) else {}),
         **({SHARE_GAPS_KEY: index[SHARE_GAPS_KEY]} if isinstance(index.get(SHARE_GAPS_KEY), dict) else {}),

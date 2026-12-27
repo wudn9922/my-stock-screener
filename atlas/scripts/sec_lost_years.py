@@ -13,6 +13,7 @@ import re
 
 import build_financials as fin
 import sec_parse
+from sec_legacy_total_sales import LEGACY, TOTAL, date_value, frequency, other_sales
 
 INCOME, PROFIT, COMMON = "NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"
 # What lies between net income and the common shareholders' part
@@ -115,6 +116,19 @@ def with_lost_years(facts):
     return with_common_income(with_domestic_forms(facts))
 
 
+def legacy_as_filed(point):
+    """The old period-appending lane may expose an annual amount to a downstream Q4 derivation.
+    Never relabel an amendment, a later-year comparative, a YTD line, or a second fiscal version as its input.
+    The standalone blank-cell pass can verify comparatives directly, without ever manufacturing Q4.
+    """
+    a, b = period(point)
+    filed, end = date_value(point.get("filed")), date_value(b)
+    f = frequency(a, b)
+    return bool(f and filed and end and point.get("form") == ("10-K" if f == "annual" else "10-Q")
+                and 0 <= (filed - end).days <= 180 and point.get("accn")
+                and not any(point.get(k) for k in ("segment", "dimensions", "axis", "dimh", "coreg")))
+
+
 def with_retired_revenue(facts, parsed):
     """→ (the payload with the sales a company tagged by kind as its revenue, those tags), or (facts, [])."""
     gaap = facts["facts"]["us-gaap"]
@@ -129,29 +143,50 @@ def with_retired_revenue(facts, parsed):
     if not used:
         return facts, []
     sales = [tag for tag in gaap if SALES.search(tag) and not NOT_SALES.search(tag)]
-    largest = {}
-    for tag in sales:
+    largest, named_parts = {}, {}
+    for tag in set(sales) | {t for t in gaap if other_sales(t)}:
         for p in points(gaap, tag):
             at = (p.get("accn"), *period(p))
             largest[at] = max(largest.get(at, 0), p.get("val") or 0)
+            if (tag in LEGACY or other_sales(tag)) and p.get("val"):
+                named_parts.setdefault(at, set()).add(tag)
     covered = {period(p) for tag in listed for p in points(gaap, tag)}
+    exact_totals = {}
+    for tag in TOTAL:
+        for p in points(gaap, tag):
+            if p.get("accn") and p.get("form") in sec_parse.ANNUAL_FORMS | sec_parse.QUARTERLY_FORMS:
+                exact_totals.setdefault((*period(p), p.get("val")), set()).add(p["accn"])
     proven = {}
     for tag in sales:
-        if tag in listed:
+        if tag in listed or "interest" in tag.lower():
             continue
         agree = differ = 0
+        distinct, versions = set(), {}
         for p in points(gaap, tag):
             if not p.get("start") or not p.get("end") or p.get("form") not in sec_parse.ANNUAL_FORMS | sec_parse.QUARTERLY_FORMS:
                 continue
+            versions.setdefault(period(p), set()).add(p["val"])
             length = fin.days_between(p["start"], p["end"]) + 1
             value = next((value for days in (sec_parse.ANNUAL_DAYS, sec_parse.QUARTER_DAYS) if days[0] <= length <= days[1]
                           and (value := ours.get((p["end"], days)))), None)
             if value:
-                same = abs(p["val"] - value) <= SAME * abs(value)
-                agree, differ = agree + same, differ + (not same)
+                if tag in LEGACY:
+                    # Comparatives repeated by three filings are not three independently proven periods.
+                    differ += p["val"] != value
+                    if value == p["val"] and exact_totals.get((*period(p), value), set()) - {p.get("accn")}:
+                        distinct.add(period(p))
+                else:
+                    same = abs(p["val"] - value) <= SAME * abs(value)
+                    agree, differ = agree + same, differ + (not same)
+        if tag in LEGACY:
+            agree = len(distinct)
         if agree >= MIN_SAME and not differ:
             proven[tag] = [p for p in points(gaap, tag) if p.get("start") and period(p) not in covered
-                           and p.get("val", 0) >= largest[p.get("accn"), *period(p)]]
+                           and p.get("val", 0) >= largest[p.get("accn"), *period(p)]
+                           and (tag not in LEGACY or (
+                               not named_parts.get((p.get("accn"), *period(p)), set()) - {tag}
+                               and len(versions.get(period(p), ())) == 1
+                               and legacy_as_filed(p)))]
     added = [p for rows in proven.values() for p in rows]
     if not added:
         return facts, []

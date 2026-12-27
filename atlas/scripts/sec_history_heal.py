@@ -4,7 +4,9 @@ Close the gaps inside a stored domestic US statement from the companyfacts paylo
 heal() moves stored per-share figures onto a proven split basis, appends the newest quarters (sec_quarter_append),
 inserts missing interior quarters and years, fills empty cells, and names every gap that is left (gap_codes). Stored
 values change only through the repository's own rules: split adjustment (build_financials.adjust_splits), the audited
-restatement of a recast year (sec_restatements), the shareholders' part of a stored total profit (sec_parent_income) and the curated duplicate quarters (sec_quarter_aliases).
+restatement of a recast year (sec_restatements), the shareholders' part of a stored total profit (sec_parent_income),
+a mixed-version fourth quarter (sec_q4_repair) and the curated duplicate quarters (sec_quarter_aliases).
+A provisional Yahoo tail may be replaced as one verified 10-Q before the append-only history pass.
 
 A period or a cell is taken only when the stored rows next to it are the ones SEC reports, on the same concept and
 share basis; quarters are single quarters, and a fourth quarter is the year minus nine months of one version.
@@ -26,6 +28,8 @@ import sec_merge
 import sec_older_periods as earlier
 import sec_parent_income
 import sec_restatements
+import sec_q4_repair
+import sec_total_debt
 import sec_parse
 import sec_quarter_append as append
 from sec_quarter_append import CORE, SUPPORT, Held, actual_end
@@ -49,9 +53,11 @@ WINDOW = {"quarterly": 60, "annual": 15}
 AUDITED = {"quarterly": (20, 12), "annual": (10, 10)}   # rows, cells
 HOLE_DAYS = {"quarterly": 125, "annual": 400}
 DUPLICATE_DAYS = 60
+FILING_LIST_FROM = "2011-01-01"      # earliest *missing* quarter eligible for the SEC filing-list lane
+RECENT_FROM = "2025-01-01"           # pre-existing priority lane and duration corrections retain this window
 BANK_PARTS = ("InterestAndDividendIncomeOperating", "InterestIncomeExpenseNet", "NoninterestIncome",
               "InterestIncomeExpenseAfterProvisionForLoanLoss")
-CODE_OF = {"filing-unverified": "unproven", "q4-unreconciled": "year-recast", "restated": "year-recast",
+CODE_OF = {"original-needed": "filing-list-pending", "filing-unverified": "unproven", "q4-unreconciled": "year-recast", "restated": "year-recast",
            "concept-changed": "scope-changed", "share-basis": "share-basis", "period-label": "calendar-change"}
 
 # Days until a file whose gaps are all classified is asked again (new SEC quarters bring a check of their own)
@@ -138,9 +144,65 @@ def unpacked(targets, document):
     return found
 
 
+def awaits_filing_list(target):
+    """filed_quarter_recovery reads the filing list of quarterly holes that end here or later; nothing asks for other ones."""
+    if not target.startswith("q:") or target.count("/") != 1:
+        return False
+    lo, hi = (fin.parse_day(d) for d in target[2:].split("/"))
+    return bool(lo and hi and (hi - lo).days > HOLE_DAYS["quarterly"]
+                and (hi - fin.parse_day(FILING_LIST_FROM)).days >= 80)
+
+
+def verified_gap_groups(entry, document):
+    """A missing companyfacts point is not evidence the issuer did not file. Sanitize old ledgers on read."""
+    groups = dict((entry or {}).get("gaps") or {})
+    # A carried-forward ledger may describe a removed quarter, an ineligible ADR or a fiscal
+    # transition that the old-period queue will never process. Do not display an imaginary queue.
+    pending = groups.pop("filing-list-pending", ())
+    checked = None
+
+    def legacy_targets():
+        nonlocal checked
+        if checked is None:
+            import filed_quarter_recovery as original
+            checked = {f"q:{a[0]}/{b[0]}": bool(original.labels(a, b))
+                       for a, b in original.holes(document or {}, era="legacy")
+                       } if document and eligible(document, document.get("symbol")) else {}
+        return checked
+
+    def historic(target):
+        if not target.startswith("q:") or "/" not in target:
+            return False
+        lo, hi = target[2:].split("/", 1)
+        return hi < RECENT_FROM or (lo < RECENT_FROM and target in legacy_targets())
+
+    for target in pending:
+        code = "unproven" if historic(target) and not legacy_targets().get(target) else "filing-list-pending"
+        groups[code] = [*groups.get(code, ()), target]
+    old = groups.pop("no-filed-period", ())
+    proof = (document or {}).get("secAbsentPeriods") or {}
+    for target in old:
+        if not awaits_filing_list(target):
+            # A window the recovery worker never visits is neither queued nor proof of non-filing.
+            code = "unproven" if target.startswith("q:") and "/" in target else "no-filed-period"
+            groups[code] = [*groups.get(code, ()), target]
+            continue
+        note = proof.get(target) or {}
+        code = "no-filed-period" if (note.get("form") == "10-Q" and isinstance(note.get("cik"), int)
+               and fin.parse_day(note.get("from")) and fin.parse_day(note.get("through"))
+               and note["from"] <= (note.get("previousFiledEnd") or note.get("previous") or "")
+               and note["through"] >= (note.get("nextFiledEnd") or note.get("next") or "")
+               and target == f"q:{note.get('previous')}/{note.get('next')}"
+               and (not historic(target) or note.get("coverageEvidence") == "complete-submissions-v1")) else (
+                   # The recovery worker asks for every hole it can label, whatever this older ledger said.
+                   "unproven" if historic(target) and not legacy_targets().get(target) else "filing-list-pending")
+        groups[code] = [*groups.get(code, ()), target]
+    return groups
+
+
 def codes_of(entry, document):
     """{target: code} of an index entry, with the whole-column targets of the audited cells next to those of the window."""
-    known = {target: code for code, targets in ((entry or {}).get("gaps") or {}).items() for target in unpacked(targets, document)}
+    known = {target: code for code, targets in verified_gap_groups(entry, document).items() for target in unpacked(targets, document)}
     for target in gaps(document, recent=True):
         short, _, rest = target.partition(":")
         if rest.startswith("*:") and target not in known:
@@ -767,7 +829,7 @@ def check_neighbour(view, kind, rows, row, after):
         return view.check_row(kind, rows[j])
 
 
-def missing_periods(view, kind, today):
+def missing_periods(view, kind, today, defer_recent_q4=False):
     """→ ([(row, columns, issues, concepts)], {(end, end) of the stored neighbours: why nothing could be proven})."""
     rows, inserted, reasons = view.rows[kind], [], {}
     for first, last in zip(rows, rows[1:], strict=False):
@@ -781,6 +843,11 @@ def missing_periods(view, kind, today):
             reasons[hole] = held.args[0]
             continue
         for end, (label, before) in sorted(labels.items()):
+            if defer_recent_q4 and kind == "quarterly" and end >= FILING_LIST_FROM and (label[1] == 4 or end < RECENT_FROM):
+                # The scheduled source lane checks the actual 10-K before any YTD fallback.
+                # Leave the hole intact, particularly its EPS; the filing-index ledger owns the verdict.
+                reasons[hole] = "original-needed"
+                continue
             known = sorted([*rows, *(row for row, *_ in inserted)], key=lambda row: row["end"])
             try:
                 if any((row["fy"], row["fq"]) == label for row in known):
@@ -1008,6 +1075,7 @@ def fill_cells(document, view, today):
                         series.setdefault(bank.COLUMN, [None] * count)[i] = bank.CONCEPT
                 elif not view.unlike_year(kind, i, name) and continues(view, kind, i, name):
                     taken[name] = filed["values"][name]
+            taken = {k:v for k,v in taken.items() if not fin.refuted(document, kind, item["end"], k, v)}
             if not taken:
                 continue
             known = document.setdefault("secConcepts", {})
@@ -1097,7 +1165,8 @@ def gap_codes(document, view, holes, held):
             if any(older < day <= newer for day in transition) or any(a < newer and older < b for a, b in changes):
                 codes[target] = "calendar-change"
             elif reason in (None, "quarter-gap"):
-                codes[target] = "not-filed-yet" if newest <= older else "no-filed-period"
+                codes[target] = ("not-filed-yet" if newest <= older else "filing-list-pending" if awaits_filing_list(target)
+                                 else "unproven" if short == "q" else "no-filed-period")
             else:
                 codes[target] = CODE_OF.get(reason, "conflict")
             continue
@@ -1175,7 +1244,7 @@ def kept(before, after):
     return True
 
 
-def heal(document, key, cik, facts, now, splits=None, *, exhibit=None):
+def heal(document, key, cik, facts, now, splits=None, *, exhibit=None, defer_recent_q4=False):
     """
     → (updated document or None, why it is still not at SEC's newest quarter or None, {gap target: code}).
 
@@ -1204,6 +1273,11 @@ def heal(document, key, cik, facts, now, splits=None, *, exhibit=None):
     if parsed.cik != cik:
         return result("identity-mismatch", whole("identity-mismatch"))
     facts, parsed = earlier.on_stored_definition(document, facts, parsed, reference)
+    if "foreign-filer" not in parsed.issues:
+        debt = sec_total_debt.Debts(filed)
+        if corrected := sec_total_debt.repair_document(document, debt, cik, now.date().isoformat()):
+            document = corrected
+            coverage().regrade(document, set())
     if parsed.skip or "foreign-filer" in parsed.issues:
         reason = "short-history" if parsed.skip == "short-history" else "unsupported-basis"
         return result(reason, whole(reason))
@@ -1227,11 +1301,16 @@ def heal(document, key, cik, facts, now, splits=None, *, exhibit=None):
     document = updated or document
     if "restated" in view.left_out:
         document = restated(document, view, now) or document
+    # Check the stored quarters before gap filling can supply a missing input. Only the current
+    # issuer's filings may establish the two original accessions, never stitched predecessors.
+    if corrected := sec_q4_repair.repair_document(document, filed, today.isoformat()):
+        document = corrected
+        coverage().regrade(document, {fin.Q4_ISSUE})
     base, checked = document, view.split_checked
     document, holes, healed, issues = deepcopy(document), {}, False, set()
     for kind in ("annual", "quarterly"):        # a year first: its Q4 EPS needs it
         view = View(document, parsed, facts, checked)
-        inserted, reasons = missing_periods(view, kind, today.isoformat())
+        inserted, reasons = missing_periods(view, kind, today.isoformat(), defer_recent_q4)
         holes |= {pair if kind == "quarterly" else (kind, *pair): why for pair, why in reasons.items()}
         if kind == "annual":
             inserted += later_years(view, kind, today.isoformat())
@@ -1245,15 +1324,24 @@ def heal(document, key, cik, facts, now, splits=None, *, exhibit=None):
         healed = healed or bool(inserted)
     history = earlier_periods(document, View(document, parsed, facts, checked), key, splits)
     issues |= history or set()
+    # A rejected Yahoo quarter must not be partially upgraded by the later cell passes.
+    hold_tail = bool(reason and (document["quarterly"].get("src") or [None])[-1] == "yahoo")
+
+    def cell_view():
+        candidate = View(document, parsed, facts, checked)
+        if hold_tail:
+            candidate.rows["quarterly"][-1] = candidate.stored["quarterly"][-1]
+        return candidate
+
     filled, step = False, True
     while step:             # a filled cell is the proven neighbour of the next one
-        step, found, held = fill_cells(document, View(document, parsed, facts, checked), today)
+        step, found, held = fill_cells(document, cell_view(), today)
         filled, issues = filled or bool(step), issues | found
-    lone, _ = eps_gaps.fill(document, key, cik, facts, now, parsed)
+    lone, _ = eps_gaps.fill(document, key, cik, facts, now, parsed, hold_tail=hold_tail)
     document = lone or document
     totals, step = False, True
     while step:             # a quarter of the cash flow needs the ones before it
-        step = line_totals.fill(document, View(document, parsed, facts, checked), today, coverage().PROTECTED)
+        step = line_totals.fill(document, cell_view(), today, coverage().PROTECTED)
         totals = totals or bool(step)
     fourth = fill_fourth_eps(document, View(document, parsed, facts, checked))
     if fourth:

@@ -36,6 +36,7 @@ import { eligibleLegacySymbol, TwLegacyIncome } from '../ui/financials/TwLegacyI
 import { EarlierYearsSections } from '../ui/financials/EarlierYearsSections';
 import type { StatementId } from '../fundamentals/financialStatements';
 import { PeRiverCard } from '../ui/financials/PeRiverCard';
+import { AnalystEpsCard } from '../ui/financials/AnalystEpsCard';
 import { ConservativePeCard } from '../ui/financials/ConservativePeCard';
 import { SummaryChips } from '../ui/financials/SummaryChips';
 import { StockDigestBanner } from '../ui/research/StockDigestBanner';
@@ -399,6 +400,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {effectiveKind === 'annual' && <EarlierYearsSections history={displayHistory} mode={mode} statement={routeStatement} onStatement={onStatement} />}
         {displayHistory.market === 'TW' && !displayHistory.foreignReporter && eligibleLegacySymbol(displayHistory.symbol, name) &&
           <TwLegacyIncome key={displayHistory.symbol} symbol={displayHistory.symbol} />}
+        <AnalystEpsCard key={`analyst-${displayHistory.symbol}`} history={displayHistory} />
         <div className="fin-folds">
           <ConservativePeCard history={displayHistory} />
           <KeyMetrics history={displayHistory} view={view} />

@@ -2347,3 +2347,5 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 台股全年比對請複核累計值修訂鏈、次年比較欄與四季 EPS 的一致性。尚未獨立審查。
 
 美股年季核對請複核歸母淨利、第四季附件及同份申報的年度與四季營收。尚未獨立審查。
+
+美股 Q4 請複核同版 10-K 與九個月數、完整重編的優先順序及每日比對的例外範圍。尚未獨立審查。

@@ -79,6 +79,7 @@ docs/report/**/*.tmp
 /docs/report/data-status-history.jsonl
 /docs/report/tw-cash-dividends.json
 /docs/report/market-calendar.json
+/docs/report/adjusted-eps/us.json
 /docs/report/insider-buys-us.json
 /docs/report/insider-buys-us-progress.json
 /docs/report/industry-rotation.json

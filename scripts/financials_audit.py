@@ -7,6 +7,7 @@ in exactly one group of one lane, the first that applies of
   stuck     a rule refused the figure or sources contradict each other: nothing fills it by itself
   queued    the system still asks for it, or waits for a report that is not due yet
   none      the sources were asked and have no such figure (asked again slowly)
+  short     quarterly foreign filer without three years (12 usable quarters and 3 usable annuals)
   complete  no gap
 A lane whose ledger does not exist yet is "unchecked" and has no numbers, never zero gaps.
 
@@ -52,6 +53,7 @@ class Verdict:
     group: str
     text: str
     work: bool = False
+    depth: tuple[int, int] | None = None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -66,8 +68,11 @@ US_GAPS = {
     "not-reported": "那一期的報表沒有列這個數字",
     "q4-eps-underivable": "年報沒有單獨的第四季每股盈餘",
     "not-derivable": "只有累計數字，算不出單季",
-    "no-filed-period": "SEC 沒有那一期的報表",
+    "no-filed-period": "SEC 資料裡沒有那一期的數字",
+    "filing-list-pending": "排隊核對 SEC 申報清單與原件",
     "calendar-change": "公司改過會計年度，期間對不齊",
+    "pre-listing": "該期間尚未上市，不補入上市公司歷史",
+    "predecessor": "該期間屬合併前的殼公司或前身",
     "year-recast": "公司重編過全年數字，拆不出單季",
     "no-company-facts": "SEC 沒有這家公司的財報數據",
     "not-filed-yet": "等公司交出新的報表",
@@ -89,6 +94,12 @@ US_GAP_GROUPS = {**dict.fromkeys(fin.SEC_GAPS_NONE, NONE), **dict.fromkeys(fin.S
 US_QUARTERS = {
     **{code: US_GAPS[code] for code in ("no-sec-ticker", "no-company-facts", "unsupported-basis", "short-history",
                                         "identity-mismatch", "share-basis", "invalid-facts")},
+    "quarter-not-filed": "SEC 尚無可對應的同季財報",
+    "no-direct-quarter": "第四季沒有獨立季報，需另核對年報",
+    "filing-conflict": "申報數字有衝突或不是同一份季報",
+    "parent-unverified": "無法確認歸屬母公司的淨利",
+    "diluted-eps-unverified": "同一份季報未能證明稀釋每股盈餘",
+    "reviewed-row": "股別或股數基準待確認，保留原季報",
     "no-newer-quarter": "SEC 上也沒有更新的季報",
     "anchor-not-sec": "已存的季報不是來自 SEC，新季報接不上",
     "anchor-unverified": "無法確認已存的季報和 SEC 是同一份",
@@ -100,7 +111,7 @@ US_QUARTERS = {
     "restated": "公司重編過舊數字，新舊接不起來",
     "q4-unreconciled": "第四季和全年數字加不起來",
 }
-US_QUARTER_GROUPS = {"no-company-facts": NONE, "no-newer-quarter": NONE, "short-history": QUEUED}   # the others: stuck
+US_QUARTER_GROUPS = {"quarter-not-filed": QUEUED, "no-company-facts": NONE, "no-newer-quarter": NONE, "short-history": QUEUED}   # the others: stuck
 SAME_COMPANY = "無法確認 SEC 上是不是同一家公司"
 NO_USABLE = "SEC 的資料格式無法使用"
 # A listed stock without a file (fill_us_sec_coverage.py's outcomes; other texts are errors of one payload)
@@ -232,7 +243,16 @@ def foreign_stock(document, entry, today):
     state, reason = entry.get("state"), entry.get("reason")
     if state == "person":
         return [Verdict(STUCK, FOREIGN.get(reason, UNKNOWN))]
-    gaps, _ = foreign.find_gaps(fin.read_sections(document), entry.get("freq"), today)
+    sections = fin.read_sections(document)
+    freq = entry.get("freq") or foreign.frequency(sections, today)
+    if freq == "quarterly":
+        # A balance-only placeholder or a trailing EPS point is not an income statement.
+        def usable(rows):
+            return len({r["end"] for r in rows if all(r["values"].get(k) is not None for k in ("revenue", "netIncome"))})
+        quarters, years = usable(sections["quarterly"]), usable(sections["annual"])
+        if quarters < 12 or years < 3:
+            return [Verdict("short", "歷史太短", depth=(quarters, years))]
+    gaps, _ = foreign.find_gaps(sections, freq, today)
     if not gaps:
         return []
     if state == "none":
@@ -279,7 +299,7 @@ def tw_stock(code, document, rows, evidence):
 
 def chosen(verdicts):
     """The one verdict that places the stock."""
-    for group in GROUPS[:-1]:
+    for group in (*GROUPS[:-1], "short"):
         matching = [verdict for verdict in verdicts if verdict.group == group]
         if matching:
             return next((verdict for verdict in matching if verdict.work), matching[0])
@@ -315,9 +335,12 @@ def lane(lane_id, day, stocks, warnings):
     reasons = {group: Counter(verdict.text for _, verdict in stocks.values() if verdict.group == group)
                for group in GROUPS[:-1]}
     stuck = sorted((-cap, key, verdict.text) for key, (cap, verdict) in stocks.items() if verdict.group == STUCK)
+    short = sorted((-cap, key, *verdict.depth) for key, (cap, verdict) in stocks.items() if verdict.depth)
     return {
         "id": lane_id, "checkedOn": day.isoformat(), "total": len(stocks),
-        "groups": {group: groups[group] for group in GROUPS},
+        "groups": {**{group: groups[group] for group in GROUPS}, **({"short": groups["short"]} if groups["short"] else {})},
+        **({"shortHistory": [[key, quarters, years] for _, key, quarters, years in short[:MAX_STUCK]]}
+           if groups["short"] else {}),
         "reasons": {group: [[text, count] for text, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
                     for group, counts in reasons.items()},
         "stuck": [[key.rsplit(".", 1)[0] if lane_id == "tw" else key, text] for _, key, text in stuck[:MAX_STUCK]],

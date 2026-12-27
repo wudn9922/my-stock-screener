@@ -60,6 +60,9 @@ test('C4 visible sidebar TW/US rows share one batch and update once a minute', a
   expect(offscreen).toContain('S29');
   const quote = us.locator('.watch-quote');
   await expect(quote).toBeVisible();
+  // A visible archive quote and an intercepted request do not prove that the
+  // first live batch has finished. Wait for MSFT's second mock batch price.
+  await expect(quote).toHaveText(/^1,448\.21/);
   const old = await quote.textContent();
   expect(old).toBeTruthy();
   const beforeMinute = batches.length;

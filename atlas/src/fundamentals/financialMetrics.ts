@@ -49,6 +49,8 @@ export interface MetricResult {
   reported?: number | null;
   /** Source of the directly used diluted EPS (of the original input when this metric is adjusted). */
   epsDisclosure?: EpsDisclosure;
+  /** EPS only: the year minus three quarters, and another calculation says something clearly different. */
+  doubtful?: boolean;
 }
 
 export interface MetricContext {
@@ -271,6 +273,7 @@ function result(
     notes: extra.notes ?? [],
     ...(extra.reason ? { reason: extra.reason } : {}),
     ...(extra.abnormal ? { abnormal: true } : {}),
+    ...(extra.doubtful ? { doubtful: true } : {}),
     ...(extra.oiField ? { oiField: extra.oiField } : {}),
     ...(extra.comparable !== undefined ? { comparable: extra.comparable } : {}),
     ...(extra.reported !== undefined ? { reported: extra.reported } : {}),
@@ -313,7 +316,6 @@ export const raw = (field: RawField) => (ctx: MetricContext, index: number) => {
 export const revenue = raw('revenue');
 export const netIncome = raw('netIncome');
 export const operatingCashFlow = raw('operatingCashFlow');
-export const capex = raw('capex');
 export const cash = raw('cash');
 
 /** Reasons a gross profit cannot be shown; the UI prints them under the dash. */
@@ -421,6 +423,7 @@ export function eps(ctx: MetricContext, index: number): MetricResult {
     comparable: restated,
     reported: reported.value,
     epsDisclosure: reported.epsDisclosure,
+    doubtful: reported.doubtful,
   });
 }
 
@@ -429,6 +432,9 @@ export function epsReported(ctx: MetricContext, index: number): MetricResult {
   return reportedEps(ctx, index);
 }
 
+const DIFFERENCE_Q4_NOTE = '還沒取得公司公布的第四季 EPS，先用全年減前三季推算，可能差一兩美分';
+const DOUBTFUL_Q4_NOTE = '這格可能不準：還沒取得公司公布的第四季 EPS，先用全年減前三季推算，但和「淨利 ÷ 股數」的結果差距偏大。會優先改用公司公布的數字';
+
 function reportedEps(ctx: MetricContext, index: number): MetricResult {
   const diluted = at(ctx, 'epsDiluted', index);
   if (diluted !== null) {
@@ -436,6 +442,13 @@ function reportedEps(ctx: MetricContext, index: number): MetricResult {
     const epsDisclosure = quality?.epsDilutedSource
       ? { source: quality.epsDilutedSource, end: quality.epsDilutedEnd ?? null }
       : undefined;
+    const difference = ctx.kind === 'quarterly' ? ctx.series.q4EpsDifference?.[index] : null;
+    if (difference)
+      return result(diluted, '全年稀釋 EPS − 前三季稀釋 EPS', [input(FIELD_LABELS.epsDiluted, diluted, 'eps')], {
+        basis: 'derived',
+        notes: [difference === 'doubtful' ? DOUBTFUL_Q4_NOTE : DIFFERENCE_Q4_NOTE],
+        doubtful: difference === 'doubtful',
+      });
     return result(diluted, '稀釋 EPS', [input(FIELD_LABELS.epsDiluted, diluted, 'eps')], { epsDisclosure });
   }
   const basic = at(ctx, 'epsBasic', index);
@@ -555,13 +568,32 @@ export function effectiveTaxRate(ctx: MetricContext, index: number): MetricResul
 
 // ------------------------------------------------------------------ cash flow
 
-/** Operating cash flow − capex (capex stored as a positive outflow). */
+export const CAPEX_YTD_DECLINED = '累計數下降，單季無法拆分';
+const reportedCapex = raw('capex');
+
+/** A negative Taiwan YTD delta is useful for aggregate reconciliation, not standalone spending. */
+export function capex(ctx: MetricContext, index: number): MetricResult {
+  const value = at(ctx, 'capex', index);
+  if (value !== null && value < 0) {
+    const end = ctx.series.end[index]!;
+    const source = ctx.series.fieldSrc?.[index]?.capex ?? ctx.series.src[index];
+    const ytdDifference = ctx.market === 'TW' && ctx.kind === 'quarterly' &&
+      (source === 'finmind' || source === 'mops') && (ctx.series.fq[index] ?? fiscalQuarterOf(end, 12)) > 1;
+    const reason = ytdDifference ? CAPEX_YTD_DECLINED : '資本支出正負號未確認';
+    return missing(FIELD_LABELS.capex, [], reason);
+  }
+  return reportedCapex(ctx, index);
+}
+
+/** Operating cash flow − interpretable standalone spending (quarter or full fiscal year). */
 export function freeCashFlow(ctx: MetricContext, index: number): MetricResult {
   const ocf = at(ctx, 'operatingCashFlow', index);
-  const spend = at(ctx, 'capex', index);
+  const capexResult = capex(ctx, index);
+  const spend = capexResult.value;
   const yahoo = at(ctx, 'fcfYahoo', index);
   const formula = '營業現金流 − 資本支出';
   const inputs = [input('營業現金流', ocf), input('資本支出', spend)];
+  if (spend === null && capexResult.reason && at(ctx, 'capex', index) !== null) return missing(formula, inputs, capexResult.reason);
   if (ocf === null || spend === null) return missing(formula, inputs, ocf === null ? '缺營業現金流' : '缺資本支出');
   const value = ocf - spend;
   const notes: string[] = [];

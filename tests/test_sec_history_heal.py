@@ -78,6 +78,22 @@ class HealTests(unittest.TestCase):
         self.assertEqual(result, document)
         self.assertEqual(codes.get(target), code)
 
+    def test_xlab_and_nva_annual_only_do_not_use_a_nonexistent_quarter_anchor(self):
+        # Both issuers have two annual records and zero stored quarters.
+        # A 10-Q candidate must not establish an unproved fiscal/share anchor.
+        for symbol, c, has_debt in (("XLAB", "0002109869", False), ("NVA", "0001852551", True)):
+            with self.subTest(symbol=symbol):
+                years = [*YEARS]
+                if has_debt:
+                    years[-1] = {**years[-1], "totalDebt": 1_281_668}
+                d = stored([], years, symbol)
+                facts = {**company(FILED, years), "cik": int(c)}
+                before = deepcopy(d)
+                self.assertEqual(history.heal(d, symbol, c, facts, NOW), (None, "anchor-not-sec", {}))
+                self.assertEqual(d, before)
+                self.assertEqual(history.append.append_quarters(d, symbol, c, facts, NOW),
+                                 (None, "anchor-not-sec"))
+
     # --- missing periods ---------------------------------------------------------------------
     def test_missing_quarters_and_years_come_back_exactly_with_their_filing(self):
         years = [year(2023), *YEARS]
@@ -98,6 +114,23 @@ class HealTests(unittest.TestCase):
                 again, _, _ = history.heal(result, "TEST", CIK, facts, NOW)
                 self.assertIsNone(again)
 
+    def test_scheduled_rotation_defers_missing_recent_fourth_to_original_source_lane(self):
+        full, facts = stored(WITH_Q4, YEARS), company(FILED, YEARS)
+        cut = without(full, "quarterly", "2025-12-31")
+        updated, reason, codes = history.heal(cut, "TEST", CIK, facts, NOW, defer_recent_q4=True)
+        self.assertNotIn("2025-12-31",(updated or cut)["quarterly"]["end"])
+        self.assertEqual(codes["q:2025-09-30/2026-03-31"], "filing-list-pending")
+        # An explicitly recovered fourth quarter without a filed per-share amount cannot
+        # acquire an estimate in either the generic repair path or its next Yahoo/SEC rotation.
+        q = full["quarterly"]
+        i = q["end"].index("2025-12-31")
+        q["filedQuarter"] = [None] * len(q["end"])
+        q["filedQuarter"][i] = {"method":"same-filing-ytd-difference"}
+        for name in ("epsBasic","epsDiluted"):
+            q["values"][name][i] = None
+        self.assertEqual(fin.repair_q4_document(full), [])
+        self.assertEqual((q["values"]["epsBasic"][i],q["values"]["epsDiluted"][i]),(None,None))
+
     def test_two_missing_quarters_in_a_row(self):
         full = stored(WITH_Q4, YEARS)
         cut = without(without(full, "quarterly", "2025-06-30"), "quarterly", "2025-09-30")
@@ -108,10 +141,18 @@ class HealTests(unittest.TestCase):
         cut["quarterly"]["values"]["revenue"][cut["quarterly"]["end"].index("2025-03-31")] *= 1.01
         self.untouched(cut, company(FILED, YEARS), "q:2025-03-31/2025-09-30", "conflict")
 
-    def test_a_quarter_sec_never_got_is_settled_not_guessed(self):
+    def test_a_quarter_absent_from_companyfacts_awaits_the_filing_list(self):
         cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
         facts = company([row for row in FILED if row["end"] != "2025-06-30"], YEARS)
-        self.untouched(cut, facts, "q:2025-03-31/2025-09-30", "no-filed-period")
+        self.untouched(cut, facts, "q:2025-03-31/2025-09-30", "filing-list-pending")
+
+    def test_only_holes_the_filing_list_lane_works_on_are_shown_as_queued(self):
+        """Historical gaps need a scheduled issuer check; a date alone cannot promise a slot."""
+        old, cell, new = "q:2020-09-30/2021-03-31", "q:2026-03-31:epsDiluted", "q:2024-09-30/2025-03-31"
+        groups = history.verified_gap_groups({"gaps": {"no-filed-period": [old, cell, new]}}, {})
+        self.assertEqual(groups, {"unproven": [old], "no-filed-period": [cell], "filing-list-pending": [new]})
+        self.assertTrue(history.awaits_filing_list(old))
+        self.assertFalse(history.awaits_filing_list("q:2010-03-31/2010-09-30"))
 
     def test_half_year_minus_first_quarter_is_not_a_filed_quarter(self):
         cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
@@ -352,7 +393,7 @@ class HealTests(unittest.TestCase):
         result, reason, codes = self.heal(doc, facts)
         self.assertIsNone(reason)
         self.assertEqual([result["quarterly"][name][-2:] for name in ("end", "fq")], [["2026-03-31", "2026-09-30"], [1, 3]])
-        self.assertEqual(codes["q:2026-03-31/2026-09-30"], "no-filed-period")
+        self.assertEqual(codes["q:2026-03-31/2026-09-30"], "filing-list-pending")
         for name in ("revenue", "netIncome"):       # a half year is not the quarter behind the gap
             next(r for r in records(facts, name) if r["end"] == "2026-09-30")["start"] = "2026-04-01"
         self.assertEqual(self.heal(doc, facts)[0], doc)
@@ -589,6 +630,8 @@ class HealTests(unittest.TestCase):
         self.assertTrue(history.due(cut, None, today))
         for code, days in (("no-filed-period", 180), ("not-filed-yet", 14), ("conflict", 30), (None, 7)):
             with self.subTest(code=code):
+                cut["secAbsentPeriods"] = {target: {"cik": 123, "previous": "2025-03-31", "next":"2025-09-30",
+                    "from":"2025-01-01", "through":"2025-12-31", "form":"10-Q"}} if code == "no-filed-period" else {}
                 entry = history.gap_entry(cut, {target: code} if code else {}, today)
                 self.assertFalse(history.due(cut, entry, today + timedelta(days=days - 1)))
                 self.assertTrue(history.due(cut, entry, today + timedelta(days=days)))

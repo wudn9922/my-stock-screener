@@ -14,6 +14,7 @@ import eps_sign
 import revenue_consistency
 import sec_bank_correction
 import sec_bank_revenue as bank
+import sec_total_debt
 
 # Yahoo labels 52/53-week year ends with month-end dates (AAPL: SEC 2022-09-24, Yahoo 2022-09-30), up to
 # ~7 days away from the SEC period end. Stored periods within this window of a SEC period are the same
@@ -94,7 +95,7 @@ OVERLAP_DAYS = {"annual": 340, "quarterly": 80}
 
 # field → [(us-gaap concept, kind)], in FIELDS order. kind is the concept's role in the field's rule:
 # "value": candidates of one field; a series-level primary is chosen (_concept_orders), the others fill
-# the periods it lacks in this order; totalDebt / cash are composites (see _total_debt / _cash) whose
+# the periods it lacks in this order; totalDebt / cash are composites (see sec_total_debt / _cash) whose
 # roles name the parts.
 CONCEPTS = {
     "revenue": [
@@ -156,6 +157,8 @@ CONCEPTS = {
         # the long-term debt lines of filers that tag them with finance leases (ACN, FE, CINF, TMO)
         ("LongTermDebtAndCapitalLeaseObligations", "noncurrent-with-leases"),
         ("LongTermDebtAndCapitalLeaseObligationsCurrent", "current-part-with-leases"),
+        ("DebtAndCapitalLeaseObligations", "reported-total"),
+        ("CommercialPaper", "current-part"),
     ],
     "cash": [
         ("CashAndCashEquivalentsAtCarryingValue", "base"),
@@ -529,6 +532,7 @@ class _Facts:
         facts = companyfacts.get("facts") if isinstance(companyfacts, dict) else None
         facts = facts if isinstance(facts, dict) else {}
         gaap = facts.get("us-gaap") if isinstance(facts.get("us-gaap"), dict) else {}
+        self.debt = sec_total_debt.Debts(companyfacts)
         self.has_gaap = bool(gaap)
         self.has_ifrs = bool(facts.get("ifrs-full"))
         self.foreign_forms = False
@@ -997,55 +1001,6 @@ class _Facts:
 # ---------------------------------------------------------------------------------------------
 # Composite balance-sheet fields
 # ---------------------------------------------------------------------------------------------
-def _total_debt(facts, end, pools):
-    """
-    → (value, concepts, approximate) or None. Judgement call (us-gaap: LongTermDebt is the total
-    INCLUDING current maturities = LongTermDebtCurrent + LongTermDebtNoncurrent; DebtCurrent =
-    current maturities + short-term borrowings), so no part is ever counted twice:
-    1. LongTermDebtNoncurrent + current part, where the current part is DebtCurrent, else
-       LongTermDebtCurrent + ShortTermBorrowings (whichever exist; disjoint by definition), all at
-       the identical date. No current part at all → noncurrent alone, "debt-approx".
-    2. Else LongTermDebt (+ ShortTermBorrowings at the identical date). DebtCurrent is NOT added (it
-       would count current maturities twice). Always "debt-approx": some filers tag only the
-       noncurrent balance-sheet line as LongTermDebt, so its scope cannot be verified.
-    3. Else LongTermDebtAndCapitalLeaseObligations (the noncurrent line including finance leases) +
-       the current part as in 1 (LongTermDebtAndCapitalLeaseObligationsCurrent standing in for
-       LongTermDebtCurrent); "debt-approx" without a current part.
-    4. Else None: a current part alone (DebtCurrent / LongTermDebtCurrent / ShortTermBorrowings) is not
-       the total debt (ACN 10-Q: 113M of current debt next to 8.4B in all, ABBV: 0), so the field stays
-       null (a later Yahoo run may fill it). Annual, Q4 and other quarters follow the same rules; a
-       quarter that is still a partial balance next to its neighbours is nulled by _suspect_debt.
-    """
-    def current_part(day, maturities=("LongTermDebtCurrent",)):
-        fact = facts.instant_at("DebtCurrent", day, pools)
-        if fact is not None:
-            return [("DebtCurrent", fact)]
-        found = next(((concept, fact) for concept in maturities
-                      for fact in [facts.instant_at(concept, day, pools)] if fact is not None), None)
-        short = facts.instant_at("ShortTermBorrowings", day, pools)
-        return [part for part in (found, ("ShortTermBorrowings", short) if short is not None else None) if part]
-
-    base = facts.instant("LongTermDebtNoncurrent", end, pools)
-    if base is not None:
-        parts = [("LongTermDebtNoncurrent", base)] + current_part(base.end)
-        approximate = len(parts) == 1
-    elif facts.instant("LongTermDebt", end, pools) is not None:
-        base = facts.instant("LongTermDebt", end, pools)
-        parts = [("LongTermDebt", base)]
-        short = facts.instant_at("ShortTermBorrowings", base.end, pools)
-        if short is not None:
-            parts.append(("ShortTermBorrowings", short))
-        approximate = True
-    elif facts.instant("LongTermDebtAndCapitalLeaseObligations", end, pools) is not None:
-        base = facts.instant("LongTermDebtAndCapitalLeaseObligations", end, pools)
-        parts = [("LongTermDebtAndCapitalLeaseObligations", base)] + current_part(
-            base.end, ("LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent"))
-        approximate = len(parts) == 1
-    else:
-        return None
-    return sum(fact.value for _, fact in parts), [concept for concept, _ in parts], approximate
-
-
 def _suspect_debt(series):
     """
     [(end, totalDebt value, concepts)] of one section, ascending → ends whose value is a partial balance:
@@ -1082,7 +1037,7 @@ def _cash(facts, end, pools):
     return None
 
 
-def _instant_fields(facts, end, pools, values, used, issues, orders):
+def _instant_fields(facts, end, pools, values, used, issues, orders, extra):
     for name in ("equity", "totalAssets"):
         for concept in orders[name]:
             fact = facts.instant(concept, end, pools)
@@ -1090,11 +1045,15 @@ def _instant_fields(facts, end, pools, values, used, issues, orders):
                 values[name] = clean_value(fact.value)
                 used[name] = [concept]
                 break
-    debt = _total_debt(facts, end, pools)
+    debt, reason = facts.debt.select(end, pools, _OFFSETS)
+    if debt is None and reason in ("incomplete-filing-debt", "financial-funding-basis"):
+        debt = facts.debt.approximate(end, pools, _OFFSETS)
     if debt is not None:
-        values["totalDebt"], used["totalDebt"] = clean_value(debt[0]), debt[1]
-        if debt[2]:
+        values["totalDebt"], used["totalDebt"] = debt.value, list(debt.tags)
+        if debt.method in ("reported-long-term-explicit-zero-current", "filed-lines-approximate"):
             issues.add("debt-approx")
+    elif reason:
+        extra[sec_total_debt.NOTE] = reason
     cash = _cash(facts, end, pools)
     if cash is not None:
         values["cash"], used["cash"] = clean_value(cash[0]), cash[1]
@@ -1389,7 +1348,7 @@ def _cross_check(facts, order, annual_of, quarter_of):
 
 
 def _annual_period(facts, end, orders):
-    values, used, issues = {}, {}, set()
+    values, used, issues, extra = {}, {}, set(), {"secEnd": end.isoformat()}
     for name in _FLOW_ORDER:
         for concept in orders[name]:
             fact = _annual_flow(facts, concept, end)
@@ -1397,10 +1356,10 @@ def _annual_period(facts, end, orders):
                 _store(name, fact.value, values, issues)
                 used[name] = [concept]
                 break
-    _instant_fields(facts, end, ("annual", "quarterly"), values, used, issues, orders)
+    _instant_fields(facts, end, ("annual", "quarterly"), values, used, issues, orders, extra)
     if eps_inconsistent(values):
         issues.add("eps-inconsistent")
-    return period(end.isoformat(), values, SRC, {"secEnd": end.isoformat()}), used, issues
+    return period(end.isoformat(), values, SRC, extra), used, issues
 
 
 def _quarter_period(facts, end, orders):
@@ -1432,10 +1391,10 @@ def _quarter_period(facts, end, orders):
             derived.discard(name)
             facts.dropped[name] += 1
     pools = ("annual", "quarterly") if is_q4 else ("quarterly",)
-    _instant_fields(facts, end, pools, values, used, issues, orders)
+    extra = {DERIVED: 1 if derived else None, "secEnd": end.isoformat()}
+    _instant_fields(facts, end, pools, values, used, issues, orders, extra)
     if derived and is_q4:
         issues.add("q4-derived")
-    extra = {DERIVED: 1 if derived else None, "secEnd": end.isoformat()}
     return period(end.isoformat(), values, SRC, extra), used, issues, filed
 
 

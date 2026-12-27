@@ -119,8 +119,13 @@ for (const [device, width, height] of sizes) {
     if (width < 1100) return;
     await page.setViewportSize({ width, height });
     await page.goto('./?page=console&view=parameters');
-    const [search, count] = [await box(page.getByRole('searchbox', { name: '搜尋已有參數股票' })), await box(page.locator('.parameter-filters > .muted'))];
-    expect(Math.abs((search.top + search.bottom) / 2 - (count.top + count.bottom) / 2)).toBeLessThanOrEqual(2);
+    await expect(page.getByRole('searchbox', { name: '搜尋已有參數股票' })).toBeVisible();
+    // Both in one frame: the page slides in by 4px while it opens.
+    const apart = await page.locator('.parameter-filters').evaluate(row => {
+      const [search, count] = ['input[type="search"]', ':scope > .muted'].map(selector => row.querySelector(selector)!.getBoundingClientRect());
+      return Math.abs((search!.top + search!.bottom) / 2 - (count!.top + count!.bottom) / 2);
+    });
+    expect(apart).toBeLessThanOrEqual(2);
     await picturePage(page, info.outputPath(`parameters-layout-${device}.png`));
   });
 }

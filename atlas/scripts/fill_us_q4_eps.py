@@ -14,7 +14,9 @@ those stored figures or the rules change, or while the release may still come. N
 
 Last in the queue are the fourth quarters that hold the year minus the first three quarters. That is not what the company
 filed (its share counts differ, every quarter is rounded): the filed value replaces it, under the same rules, and the old
-one stays in quality.revisions.
+one stays in quality.revisions. First among them are those that a second calculation does not agree with (doubtful).
+
+The quarters up to 2026 were read in one pass; us_q4_eps_receipts holds what it found and is applied before SEC is asked.
 """
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -30,6 +32,7 @@ import build_financials as fin
 from build_valuation_us import write_atomic
 from refresh_sec_eps_gaps import eligible
 import sec_client
+import us_q4_eps_receipts as receipts
 
 RULES = 1                       # raise it when a change of the parser can answer cells it refused
 LEDGER = "../.cache/us-q4-eps.json"
@@ -42,6 +45,7 @@ JOB_SECONDS = 60 * 60           # of the job's 75 minutes: the steps after this 
 SAVE_EVERY = 25
 WAIT_DAYS, RETRY_DAYS = 3, 30
 COARSE = 0.1                    # a smaller full-year EPS cannot show that the file has the right split basis
+DOUBT, DOUBT_SHARE = 0.02, 0.05  # what two ways to compute the quarter may differ by (also in FinancialHistory.ts)
 MAX_FAILURES = 3                # companies in a row: SEC is not reachable, or answers something else
 RELEASED_DAYS = releases.FILING_DAYS[1] + 10
 NO_YEAR, NO_RELEASE, NO_TICKER, UNREADABLE = "no-year-eps", "no-release", "no-sec-ticker", "exhibit-unavailable"
@@ -111,6 +115,25 @@ def derived_eps(document, index, name):
     return None not in (year, *first) and len(first) == 3 and abs(year - sum(first) - column[index]) < .0006
 
 
+def doubtful(document, index):
+    """
+    Whether a derived Q4 EPS is far from the quarter's net income over its own shares (four times the year's average less
+    the first three quarters'). Next to 3,063 fourth quarters that 10-Ks printed, one in seven differs this much, and
+    these are three quarters of the derived values that were wrong. Neither figure is ever a filed one: this only says
+    which quarters to ask for first.
+    """
+    quarterly, annual = document["quarterly"], document["annual"]
+    fiscal, name = quarterly["fy"][index], "dilutedShares"
+    first = [shares for shares, of, number in zip(quarterly["values"].get(name) or [], quarterly["fy"], quarterly["fq"], strict=False)
+             if of == fiscal and number in (1, 2, 3)]
+    year = ((annual.get("values") or {}).get(name) or [None] * len(annual["fy"]))[annual["fy"].index(fiscal)]
+    if len(first) != 3 or None in (year, *first) or 4 * year - sum(first) <= 0:
+        return False
+    eps = quarterly["values"]["epsDiluted"][index]
+    other = quarterly["values"]["netIncome"][index] / (4 * year - sum(first))
+    return abs(other - eps) > max(DOUBT, DOUBT_SHARE * abs(eps))
+
+
 def cells(document):
     """
     The fourth quarters with net income that no release was the source of yet: with an empty EPS, or ("filled") with a
@@ -127,6 +150,7 @@ def cells(document):
         cell = {**quarter, "eps": None if "epsDiluted" in old else held["epsDiluted"],
                 "basic": None if "epsBasic" in old else held["epsBasic"],
                 "year": year_of(document, index), "old": old, "filled": None not in held.values()}
+        cell["doubt"] = cell["filled"] and "epsDiluted" in old and cell["year"] is not None and doubtful(document, index)
         if not cell["filled"] or "epsDiluted" in old and cell["year"]:
             yield cell
 
@@ -198,6 +222,20 @@ def take_out(document, cell, found, today):
                               "why": "derived", "accn": found["accession"], "filed": found["filingDate"]})
 
 
+def fill(document, cell, found, today):
+    """Writes an accepted answer → the names of the fields it filled."""
+    fields = [name for name, known in zip(EPS, (cell["eps"], cell["basic"]), strict=True) if known is None and found[name] is not None]
+    take_out(document, cell, found, today)
+    releases.apply_fill(document, {cell["end"]: found})
+    return fields
+
+
+def store(path, document, now):
+    fin.read_sections(document)
+    document["generatedAt"] = now.isoformat().replace("+00:00", "Z")
+    write_atomic(str(path), document)
+
+
 def ask_company(sec, cik, document, asked, note, today=None):
     """Fills document in place; note(cell, why, fields) after each answered quarter: a later failure keeps the answers."""
     filings = releases.filing_rows(sec, cik, windows=windows(cell["end"] for cell in asked))
@@ -207,19 +245,37 @@ def ask_company(sec, cik, document, asked, note, today=None):
             return (year[0], *(None if eps is None else eps * factor for eps in year[1:]))
         found, why = releases.find_quarter(sec, cik, filings, cell["end"], cell["target"], annual=cell["year"][0], year_of=basis)
         found, why = answer(document, cell, found) if found else (None, CODES.get(why, "table-refused"))
-        fields = []
-        if found:
-            fields = [name for name, known in zip(EPS, (cell["eps"], cell["basic"]), strict=True)
-                      if known is None and found[name] is not None]
-            take_out(document, cell, found, today or datetime.now(timezone.utc).date().isoformat())
-            releases.apply_fill(document, {cell["end"]: found})
-        note(cell, why, fields)
+        note(cell, why, fill(document, cell, found, today or datetime.now(timezone.utc).date().isoformat()) if found else [])
+
+
+def apply_receipts(out, ledger, now):
+    """Fills what the one-time pass read → [(symbol, end, fields)], and notes in the ledger what it could not prove."""
+    done, book = [], receipts.book()
+    for symbol in sorted({*book["filled"], *book["refused"]}):
+        path = out / f"{symbol}.json"
+        state, document = fin.load_document(path, symbol)
+        if state != "ok" or not eligible(document, symbol) or not (document.get("quarterly") or {}).get("end"):
+            continue
+        items, answers = ledger["items"].setdefault(symbol, {}), []
+        for cell in list(cells(document)):
+            end, mark = cell["end"], compared_with(document, cell)
+            found, why = receipts.filled(symbol, end, mark), receipts.refused(symbol, end, mark)
+            if found and not any(fin.refuted(document, "quarterly", end, name, found[name]) for name in EPS):
+                answers.append((cell, found))
+            elif why and (items.get(end) or {}).get("of") != mark:
+                items[end] = why
+        for cell, found in answers:
+            done.append((symbol, cell["end"], fill(document, cell, found, now.date().isoformat())))
+            items.pop(cell["end"], None)
+        if answers:
+            store(path, document, now)
+    return done
 
 
 def queue(out, ledger, today):
     """
-    [(symbol, quarters to ask)]: the empty ones, then the derived ones, each with the newest quarter first. Drops what is
-    neither from the ledger.
+    [(symbol, quarters to ask)]: the empty ones, then the derived ones a second calculation disagrees with, then the other
+    derived ones, each with the newest quarter first. Drops what is none of these from the ledger.
     """
     waiting, items = [], ledger["items"]
     present = set()
@@ -240,20 +296,25 @@ def queue(out, ledger, today):
                 if due(old.get(end), mark, end, today):
                     asked.append(cell)
         items[symbol] = kept
-        for part in ([cell for cell in asked if not cell["filled"]], [cell for cell in asked if cell["filled"]]):
+        for part in ([cell for cell in asked if not cell["filled"]], [cell for cell in asked if cell["doubt"]],
+                     [cell for cell in asked if cell["filled"] and not cell["doubt"]]):
             if part:
                 waiting.append((symbol, sorted(part, key=lambda cell: cell["end"], reverse=True)))
     ledger["items"] = {symbol: found for symbol, found in items.items() if found and symbol in present}
-    return sorted(waiting, key=lambda item: (not item[1][0]["filled"], item[1][0]["end"]), reverse=True)
+    return sorted(waiting, key=lambda item: (not item[1][0]["filled"], item[1][0]["doubt"], item[1][0]["end"]), reverse=True)
 
 
 def run(sec, out, ledger, save, now):
     """→ ([(symbol, end, fields)], reasons of this run, quarters left, why it stopped early or None)."""
-    today, done, reasons, failures = now.date(), [], Counter(), 0
+    today, reasons, failures = now.date(), Counter(), 0
+    done = apply_receipts(out, ledger, now)
+    if done:
+        print(f"US Q4 EPS from the releases read on {receipts.book()['checkedOn']}: {len(done)} quarters filled")
     waiting = queue(out, ledger, today)
     left = sum(len(asked) for _, asked in waiting)
     derived = sum(len(asked) for _, asked in waiting if asked[0]["filled"])
-    print(f"US Q4 EPS from earnings releases: {left - derived} empty quarters to ask, then {derived} derived ones")
+    print(f"US Q4 EPS from earnings releases: {left - derived} empty quarters to ask, then {derived} derived ones, "
+          f"{sum(len(asked) for _, asked in waiting if asked[0]['doubt'])} of them doubtful and first")
     ciks = releases.seed.parse_ticker_map(sec.get_json(releases.TICKERS_URL) or {}) if waiting else {}
     if waiting and not ciks:
         return done, reasons, left, "no ticker list"
@@ -289,9 +350,7 @@ def run(sec, out, ledger, save, now):
                 if cell["end"] not in answered:
                     note(cell, UNREADABLE)
         if filled:
-            fin.read_sections(document)
-            document["generatedAt"] = now.isoformat().replace("+00:00", "Z")
-            write_atomic(str(path), document)
+            store(path, document, now)
             done += filled
         left -= len(answered)
         failures = failures + 1 if failed else 0
