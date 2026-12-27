@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseFinancials, type FinancialHistory, type RawField } from '../src/fundamentals/FinancialHistory';
+import { parseFinancials, type FinancialHistory, type PeriodSource, type RawField } from '../src/fundamentals/FinancialHistory';
 import {
   METRICS,
   METRIC_GROUPS,
   cagr,
+  capex,
   consecutiveQuarters,
   contextOf,
   costOfRevenue,
@@ -40,12 +41,12 @@ import {
 type Row = { end: string } & Partial<Record<RawField, number | null>>;
 
 /** Small hand-checkable histories built through the real parser. */
-function history(annual: Row[], quarterly: Row[] = [], extra: Record<string, unknown> = {}): FinancialHistory {
+function history(annual: Row[], quarterly: Row[] = [], extra: Record<string, unknown> = {}, source?: PeriodSource): FinancialHistory {
   const block = (rows: Row[]) => {
     const values: Record<string, (number | null)[]> = {};
     for (const row of rows)
       for (const key of Object.keys(row)) if (key !== 'end') values[key] = rows.map((r) => (r as unknown as Record<string, number | null>)[key] ?? null);
-    return { end: rows.map((row) => row.end), values };
+    return { end: rows.map((row) => row.end), values, ...(source ? { src: rows.map(() => source) } : {}) };
   };
   const result = parseFinancials({ version: 1, symbol: 'TEST', annual: block(annual), quarterly: block(quarterly), ...extra });
   if (result.status !== 'ok') throw new Error(result.message);
@@ -179,6 +180,54 @@ describe('EPS and cash flow', () => {
     expect(eps(ctx, 0)).toMatchObject({ value: 1.9, basis: 'reported' });
     expect(eps(ctx, 1)).toMatchObject({ value: 2.1, basis: 'basic' });
     expect(eps(ctx, 2).value).toBeNull();
+  });
+
+  it('keeps signed Taiwan CapEx for sums but suppresses standalone calculations after a YTD drop', () => {
+    const q = [
+      { end: '2020-03-31', capex: 15_000_000, operatingCashFlow: 21_000_000 },
+      { end: '2020-06-30', capex: 28_000_000, operatingCashFlow: 29_000_000 },
+      { end: '2020-09-30', capex: 58_198_000, operatingCashFlow: 70_000_000 },
+      { end: '2020-12-31', capex: -4_442_000, operatingCashFlow: 40_000_000, revenue: 75_000_000,
+        netIncome: 10_000_000, fcfYahoo: 99_000_000 },
+      { end: '2021-03-31', capex: 14_000_000, operatingCashFlow: 50_000_000 },
+    ];
+    const data = history([{ end: '2020-12-31', capex: 96_756_000, operatingCashFlow: 160_000_000, revenue: 300_000_000 }],
+      q, { symbol: '9999.TW', market: 'TW', currency: 'TWD' }, 'finmind');
+    const ctx = contextOf(data, 'quarterly');
+    const reason = '累計數下降，單季無法拆分';
+    expect(ctx.series.values.capex).toEqual([15_000_000, 28_000_000, 58_198_000, -4_442_000, 14_000_000]);
+    expect(capex(ctx, 2).value).toBe(58_198_000);
+    expect(freeCashFlow(ctx, 2).value).toBe(11_802_000);
+    for (const metric of [capex, freeCashFlow, fcfMargin, fcfToNetIncome]) {
+      expect(metric(ctx, 3)).toMatchObject({ value: null, reason });
+    }
+    expect(freeCashFlow(ctx, 3).inputs[1]!.value).toBeNull();
+    const a = contextOf(data, 'annual');
+    expect(capex(a, 0).value).toBe(96_756_000);
+    expect(freeCashFlow(a, 0).value).toBe(63_244_000);
+    const trailingSpend = (i: number) => ttm(ctx.series.end, i, j => ctx.series.values.capex[j] ?? null);
+    const trailingCash = (i: number) => ttm(ctx.series.end, i, j => ctx.series.values.operatingCashFlow[j] ?? null);
+    expect(trailingSpend(3)?.value).toBe(capex(a, 0).value);
+    expect(trailingCash(3)!.value - trailingSpend(3)!.value).toBe(freeCashFlow(a, 0).value);
+    // Rolling 4Q across a fiscal-year boundary uses the underlying signed delta too.
+    expect(trailingSpend(4)?.value).toBe(95_756_000);
+    expect(trailingCash(4)!.value - trailingSpend(4)!.value).toBe(93_244_000);
+    expect(ttm(ctx.series.end, 4, i => i === 3 ? null : ctx.series.values.capex[i] ?? null)).toBeNull();
+  });
+
+  it('does not guess at a negative imported US amount, while positive and zero outflows still work', () => {
+    const ctx = annualCtx([
+      { end: '2022-12-31', capex: -10, operatingCashFlow: 100, revenue: 200 },
+      { end: '2023-12-31', capex: 10, operatingCashFlow: 100, revenue: 200 },
+      { end: '2024-12-31', capex: 0, operatingCashFlow: 100, revenue: 200 },
+    ]);
+    expect(capex(ctx, 0)).toMatchObject({ value: null, reason: '資本支出正負號未確認' });
+    expect(freeCashFlow(ctx, 0).value).toBeNull();
+    expect(freeCashFlow(ctx, 1).value).toBe(90);
+    expect(freeCashFlow(ctx, 2).value).toBe(100);
+    expect(fcfMargin(ctx, 2).value).toBe(50);
+    const unknown = quarterlyCtx([{ end: '2026-03-31', capex: -5 }], { market: 'TW' });
+    expect(capex(unknown, 0)).toMatchObject({ value: null, reason: '資本支出正負號未確認' });
   });
 
   it('free cash flow, its margin and FCF ÷ net income (net income > 0 only)', () => {

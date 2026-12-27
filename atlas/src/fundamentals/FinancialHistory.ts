@@ -14,7 +14,9 @@ import { onAdsBasis } from './usAds';
  * YoY…) are not in the file: financialMetrics.ts computes them in one place.
  */
 
-/** Canonical raw fields (amounts in the statement currency, EPS per share, capex as a positive outflow). */
+/** Canonical raw fields (amounts in statement currency; EPS per share).
+ * CapEx outflows are positive at the source; Taiwan single-quarter YTD differences can be negative.
+ */
 export const RAW_FIELDS = [
   'revenue',
   'costOfRevenue',
@@ -438,12 +440,8 @@ export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false): Fi
         && raw.form === '10-Q' && actual && filed && filed === raw.filed && filed >= actual && cik && accession;
       (out.secIncomeFiling ??= []).push(verified ? { cik, accession, filed, filedAt } : null);
     }
-    RAW_FIELDS.forEach((field, column) => {
-      let value = finiteOrNull(columns[column]![index]);
-      // Capex is stored as a positive outflow; a stray sign must not inflate free cash flow.
-      if (field === 'capex' && value !== null) value = Math.abs(value);
-      out.values[field].push(value);
-    });
+    // Preserve signed cash-flow differences for aggregation. Period metrics decide applicability.
+    RAW_FIELDS.forEach((field, column) => out.values[field].push(finiteOrNull(columns[column]![index])));
   }
   return out;
 }

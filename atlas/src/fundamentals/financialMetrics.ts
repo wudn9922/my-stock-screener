@@ -316,7 +316,6 @@ export const raw = (field: RawField) => (ctx: MetricContext, index: number) => {
 export const revenue = raw('revenue');
 export const netIncome = raw('netIncome');
 export const operatingCashFlow = raw('operatingCashFlow');
-export const capex = raw('capex');
 export const cash = raw('cash');
 
 /** Reasons a gross profit cannot be shown; the UI prints them under the dash. */
@@ -569,13 +568,32 @@ export function effectiveTaxRate(ctx: MetricContext, index: number): MetricResul
 
 // ------------------------------------------------------------------ cash flow
 
-/** Operating cash flow − capex (capex stored as a positive outflow). */
+export const CAPEX_YTD_DECLINED = '累計數下降，單季無法拆分';
+const reportedCapex = raw('capex');
+
+/** A negative Taiwan YTD delta is useful for aggregate reconciliation, not standalone spending. */
+export function capex(ctx: MetricContext, index: number): MetricResult {
+  const value = at(ctx, 'capex', index);
+  if (value !== null && value < 0) {
+    const end = ctx.series.end[index]!;
+    const source = ctx.series.fieldSrc?.[index]?.capex ?? ctx.series.src[index];
+    const ytdDifference = ctx.market === 'TW' && ctx.kind === 'quarterly' &&
+      (source === 'finmind' || source === 'mops') && (ctx.series.fq[index] ?? fiscalQuarterOf(end, 12)) > 1;
+    const reason = ytdDifference ? CAPEX_YTD_DECLINED : '資本支出正負號未確認';
+    return missing(FIELD_LABELS.capex, [], reason);
+  }
+  return reportedCapex(ctx, index);
+}
+
+/** Operating cash flow − interpretable standalone spending (quarter or full fiscal year). */
 export function freeCashFlow(ctx: MetricContext, index: number): MetricResult {
   const ocf = at(ctx, 'operatingCashFlow', index);
-  const spend = at(ctx, 'capex', index);
+  const capexResult = capex(ctx, index);
+  const spend = capexResult.value;
   const yahoo = at(ctx, 'fcfYahoo', index);
   const formula = '營業現金流 − 資本支出';
   const inputs = [input('營業現金流', ocf), input('資本支出', spend)];
+  if (spend === null && capexResult.reason && at(ctx, 'capex', index) !== null) return missing(formula, inputs, capexResult.reason);
   if (ocf === null || spend === null) return missing(formula, inputs, ocf === null ? '缺營業現金流' : '缺資本支出');
   const value = ocf - spend;
   const notes: string[] = [];
