@@ -125,7 +125,10 @@ export function statementRows(
     .map((def) => (def.id === 'eps' || def.id === 'epsAdjusted' ? epsRowDef(def, history, epsBasis, restating) : def));
   return defs.map((def): StatementRow => {
     const results = ends.map((_, index): MetricResult => {
-      if (def.compute) return def.compute(ctx, index);
+      if (def.compute) {
+        const result = def.compute(ctx, index);
+        return ctx.series.yearBasis?.[index] ? { ...result, comparable: null } : result;
+      }
       return { value: null, basis: 'reported', formula: def.label, inputs: [], notes: [], reason: NOT_PROVIDED };
     });
     const values = results.map((result) => result.value);

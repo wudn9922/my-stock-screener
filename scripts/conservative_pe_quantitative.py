@@ -104,6 +104,25 @@ def source_row(kind, source, url, day, quote, number, cap, *, period=None, corro
             "corroborates": corroborates}
 
 
+def comparable_statement(data):
+    """Private calculation view. Preserve dates and positions so a gap cannot shorten a TTM window."""
+    if not isinstance(data, dict):
+        return data
+    result = dict(data)
+    for kind in ("annual", "quarterly"):
+        block = data.get(kind)
+        if not isinstance(block, dict) or not isinstance(block.get("yearBasis"), list):
+            continue
+        marks = block["yearBasis"]
+        values = block.get("values")
+        if isinstance(values, dict):
+            result[kind] = dict(block, values={
+                name: [None if i < len(marks) and marks[i] else x for i, x in enumerate(col)]
+                if isinstance(col, list) else col for name, col in values.items()
+            })
+    return result
+
+
 def read_json(path):
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -239,8 +258,8 @@ def earnings_trend_receipts(public, today, *, financials=None, releases=()):
     if url is None or baseline.get("basis") != "ttm" or not isinstance(baseline.get("end"), str):
         return []
     try:
-        data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
-                          .read_text(encoding="utf-8"))
+        data = comparable_statement(json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
+                          .read_text(encoding="utf-8")))
         ends, values = data["quarterly"]["end"], data["quarterly"]["values"]
     except (OSError, ValueError, KeyError, TypeError):
         return []
@@ -493,8 +512,8 @@ def earnings_history_receipts(public, today, *, financials=None):
     if url is None or not isinstance(baseline.get("end"), str):
         return []
     try:
-        data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
-                          .read_text(encoding="utf-8"))
+        data = comparable_statement(json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
+                          .read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return []
 
@@ -682,8 +701,8 @@ def quarter_columns(public, names, financials=None):
     """(quarter ends, one list per name) of the last five quarters when they fit the report's baseline, else None."""
     baseline = public.get("baseline") or {}
     try:
-        data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
-                          .read_text(encoding="utf-8"))
+        data = comparable_statement(json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
+                          .read_text(encoding="utf-8")))
         ends, values = data["quarterly"]["end"], data["quarterly"]["values"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -781,7 +800,7 @@ def demand_receipts(public, today, *, financials=None, months=None, divested=Fal
     if (sum(gross) >= .9 * sum(revenue) and sum(pretax) < DEMAND_LICENSOR_MARGIN * sum(revenue)
             or not 1 <= leverage <= DEMAND_LEVERAGE_MAX):
         return []
-    data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json").read_text(encoding="utf-8"))
+    data = comparable_statement(json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json").read_text(encoding="utf-8")))
     ends, sales = data["quarterly"]["end"], data["quarterly"]["values"]["revenue"]
     days = [iso_day(v) if isinstance(v, str) else None for v in ends]
     yearly = trailing_sums(days, [v if type(v) in (int, float) and math.isfinite(v) else None for v in sales])
@@ -848,7 +867,7 @@ OTHER_INCOME_MIN = 0.15
 
 def quarter_history(public, names, financials=None):
     """(all quarter ends, trailing four-quarter sums per name) of the project's own statements."""
-    data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json").read_text(encoding="utf-8"))
+    data = comparable_statement(json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json").read_text(encoding="utf-8")))
     ends, values = data["quarterly"]["end"], data["quarterly"]["values"]
     days = [iso_day(v) if isinstance(v, str) else None for v in ends]
 
@@ -981,7 +1000,7 @@ def margin_year_receipts(public, today, *, financials=None):
 
 def unusual_receipts(public, end, url, outside, quarters, financials=None):
     """One computed row for a company without gross profit whose newest year holds income far above its usual level."""
-    data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json").read_text(encoding="utf-8"))
+    data = comparable_statement(json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json").read_text(encoding="utf-8")))
     ends, values = data["quarterly"]["end"], data["quarterly"]["values"]
     days = [iso_day(v) if isinstance(v, str) else None for v in ends]
     net, pretax, operating = (
@@ -1157,8 +1176,8 @@ def gain_quarter_aliases(public, ends, financials):
     """Exact stored quarter ends, including the same row's verified SEC end if present."""
     mapping = {d: d for d in ends}
     try:
-        data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
-                          .read_text(encoding="utf-8"))
+        data = comparable_statement(json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
+                          .read_text(encoding="utf-8")))
         quarter = data["quarterly"]
         dates, actual = quarter["end"], quarter.get("secEnd")
     except (OSError, ValueError, KeyError, TypeError):

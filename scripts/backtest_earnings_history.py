@@ -22,7 +22,7 @@ from scripts import conservative_pe_quantitative as q
 
 def rows(path):
     try:
-        quarters = json.loads(Path(path).read_text(encoding="utf-8"))["quarterly"]
+        quarters = q.comparable_statement(json.loads(Path(path).read_text(encoding="utf-8")))["quarterly"]
         ends, values = quarters["end"], quarters["values"]
         def column(name):
             raw = values.get(name)

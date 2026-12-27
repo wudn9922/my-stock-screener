@@ -442,7 +442,7 @@ function withDerivedQ4(history: FinancialHistory, quarterly: (EpsAdjustment | nu
   const q = history.quarterly;
   const a = history.annual;
   return quarterly.map((adjustment, index) => {
-    if (!adjustment || q.fq[index] !== 4) return adjustment;
+    if (!adjustment || q.fq[index] !== 4 || q.yearBasis?.[index]) return adjustment;
     const end = q.end[index]!;
     const endMs = parse(end);
     const yearIndex = a.end.indexOf(end);

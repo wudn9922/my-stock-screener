@@ -264,7 +264,7 @@ def _changes(q, js, plan):
 def _groups(document):
     a, q = document.get("annual") or {}, document.get("quarterly") or {}
     for i, fy in enumerate(a.get("fy") or []):
-        if not fy or a["fy"].count(fy) != 1 or _at(a, "src", i) != "sec":
+        if _at(a, "yearBasis", i) or not fy or a["fy"].count(fy) != 1 or _at(a, "src", i) != "sec":
             continue
         js = [j for j, year in enumerate(q.get("fy") or []) if year == fy]
         if len(js) != 4 or [_at(q, "fq", j) for j in js] != [1, 2, 3, 4]:

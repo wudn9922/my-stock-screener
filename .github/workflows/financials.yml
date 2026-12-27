@@ -206,6 +206,10 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'workflow_run' && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
         run: python atlas/scripts/fill_us_legacy_revenue.py --apply
 
+      - name: Reconcile complete fiscal years with local SEC filings
+        if: ${{ !cancelled() && github.event_name == 'workflow_run' && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
+        run: python atlas/scripts/review_fiscal_years.py --apply
+
       - name: Verify gross profit after all US imports and rotations (offline)
         id: gross_review
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}

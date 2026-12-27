@@ -52,6 +52,8 @@ def repair_scale(quarterly, annual):
     """Put quarters filed in another scale (and the Q4 derived from them) on the statement's scale, in place."""
     repaired = set()
     for period in quarterly:
+        if period.get("mixed"):
+            continue
         if (total := scaled_revenue(period)) is not None:
             period["rev"] = total
             repaired.add(period["fy"])
@@ -66,10 +68,12 @@ def repair_scale(quarterly, annual):
 
 def four_quarters(year, quarterly):
     """The year's Q1..Q4 when each occurs once and Q4 ends with the year, else None."""
+    if year.get("mixed"):
+        return None
     found = {}
     for period in quarterly:
         if period["fy"] == year["fy"]:
-            if period["fq"] in found:
+            if period.get("mixed") or period["fq"] in found:
                 return None
             found[period["fq"]] = period
     if set(found) != {1, 2, 3, 4} or abs((found[4]["day"] - year["day"]).days) > SAME_END_DAYS:
@@ -222,6 +226,7 @@ def _rows(section):
         return column[i] if isinstance(column, list) and i < len(column) else None
 
     return [{"i": i, "end": end, "day": date.fromisoformat(end), "fy": cell(section.get("fy"), i),
+             "mixed": bool(cell(section.get("yearBasis"), i)),
              "fq": cell(section.get("fq"), i), "rev": number(cell(values.get("revenue"), i)),
              "cost": number(cell(values.get("costOfRevenue"), i)), "gross": number(cell(values.get("grossProfit"), i))}
             for i, end in enumerate(ends) if type(cell(section.get("fy"), i)) is int]
@@ -247,6 +252,9 @@ def provable_years(document, annual, quarterly):
     newest year: when it is the official figure recorded next to the stored one)."""
     newer = None
     for year in sorted(annual, key=lambda row: row["day"], reverse=True):
+        if year.get("mixed"):
+            newer = None
+            continue
         versions = versions_of(document, year["day"])
         facts = assess(year, quarterly, versions)
         proven = facts["proven"] if suspect(facts) else None

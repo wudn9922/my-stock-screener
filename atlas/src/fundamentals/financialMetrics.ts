@@ -642,7 +642,7 @@ export function roe(ctx: MetricContext, index: number): MetricResult {
   let profit: number | null;
   const inputs: MetricInput[] = [];
   if (quarterly) {
-    const sum = ttm(ends, index, (i) => at(ctx, 'netIncome', i));
+    const sum = ttm(ends, index, (i) => ctx.series.yearBasis?.[i] ? null : at(ctx, 'netIncome', i));
     if (!sum) return missing(formula, [], '需要連續 4 季淨利（TTM）');
     profit = sum.value;
     inputs.push(input('近 4 季淨利', profit));
@@ -696,6 +696,7 @@ export function roic(ctx: MetricContext, index: number): MetricResult {
   if (quarterly) {
     const fields: ('operatingIncomeReported' | 'operatingIncome')[] = [];
     const sum = ttm(ends, index, (i) => {
+      if (ctx.series.yearBasis?.[i]) return null;
       const found = operatingIncomeAt(ctx, i);
       if (found) fields.push(found.field);
       return found?.value ?? null;
@@ -943,5 +944,8 @@ export const METRIC_GROUPS: { id: MetricGroupId; title: string; metrics: MetricI
 
 /** One metric over every period of a block (index-aligned with `series.end`). */
 export function metricSeries(ctx: MetricContext, id: MetricId): MetricResult[] {
-  return ctx.series.end.map((_, index) => METRICS[id].compute(ctx, index));
+  return ctx.series.end.map((_, index) => {
+    const result = METRICS[id].compute(ctx, index);
+    return ctx.series.yearBasis?.[index] ? { ...result, comparable: null } : result;
+  });
 }

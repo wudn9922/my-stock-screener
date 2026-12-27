@@ -140,6 +140,7 @@ export interface FinancialSeries {
   /** Per-period EPS grade and filing dates; absent in files written before grading. */
   epsQuality?: (EpsQuality | null)[];
   /** The fourth quarter's EPS is the year minus the first three quarters, not a figure of the company (markQ4Difference). */
+  yearBasis?: (Partial<Record<'revenue' | 'netIncome', string>> | null)[];
   q4EpsDifference?: (Q4EpsDifference | null)[];
   values: Record<RawField, (number | null)[]>;
 }
@@ -404,6 +405,15 @@ export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false): Fi
       const added = recordOf(lineTotals[index]);
       (out.addedEps ??= []).push([added.epsBasic, added.epsDiluted].some((tags) => typeof tags === 'string' && tags.includes('+')));
     }
+    if (Array.isArray(block.yearBasis) && block.yearBasis.length === ends.length) {
+      const mark = recordOf(block.yearBasis[index]);
+      const fields: Partial<Record<'revenue' | 'netIncome', string>> = {};
+      for (const key of ['revenue', 'netIncome'] as const) {
+        const reason = mark[key];
+        if (typeof reason === 'string' && reason) fields[key] = reason;
+      }
+      (out.yearBasis ??= []).push(fields.revenue || fields.netIncome ? fields : null);
+    }
     const year = finiteOrNull(fy[index]);
     out.fy.push(year !== null && Number.isInteger(year) ? year : null);
     const quarter = finiteOrNull(fq[index]);
@@ -547,7 +557,7 @@ function markQ4Difference(history: FinancialHistory, file: { quarterly: unknown;
     .flatMap((item) => (item.period === 'quarterly' && item.field === 'epsDiluted' ? [item.end] : [])));
   const marks = quarterly.end.map((end, index): Q4EpsDifference | null => {
     const at = stored.get(end), eps = quarterly.values.epsDiluted[index] ?? null, fiscal = quarterly.fy[index] ?? null;
-    if (at === undefined || eps === null || fiscal === null || quarterly.fq[index] !== 4) return null;
+    if (quarterly.yearBasis?.[index] || at === undefined || eps === null || fiscal === null || quarterly.fq[index] !== 4) return null;
     const noted = (name: string) => arrayOf(block[name])[at];
     if (noted('derived') !== 1 || recordOf(noted('epsQuality')).epsDiluted !== 'Y' || corrected.has(end) ||
         ['epsFiling', 'epsClass', 'fieldSrc'].some((name) => Object.keys(recordOf(noted(name))).length > 0) ||

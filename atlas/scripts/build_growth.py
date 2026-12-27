@@ -166,6 +166,7 @@ def read_periods(section, quarterly, market=None):
     fqs = section.get("fq") if isinstance(section.get("fq"), list) else []
     srcs = section.get("src") if isinstance(section.get("src"), list) else []
     eps_d, eps_b = column(values, "epsDiluted", count), column(values, "epsBasic", count)
+    marks = section.get("yearBasis") or []
     eps_quality = section.get("epsQuality") if isinstance(section.get("epsQuality"), list) else []
     revenue, shares = column(values, "revenue", count), column(values, "dilutedShares", count)
     income = column(values, "netIncome", count)
@@ -192,6 +193,7 @@ def read_periods(section, quarterly, market=None):
             eps_b[i] = None
         src = srcs[i] if i < len(srcs) and isinstance(srcs[i], str) else "yahoo"
         periods.append({
+            **({"mixed": True} if i < len(marks) and marks[i] else {}),
             "end": end, "day": day, "fy": fy, "fq": fq,
             "epsD": eps_d[i], "epsB": eps_b[i], "rev": revenue[i], "shares": shares[i], "ni": income[i],
             "cost": cost[i], "gross": gross[i],
@@ -332,7 +334,7 @@ def yoy_series(periods, quarterly, slots, events, today, stale_days, pair=None):
     latest_eps_pair = None
     for slot in range(slots):
         current, base = by_number.get(top - slot), by_number.get(top - slot - step)
-        if current is None or base is None or not same_period(current, base):
+        if current is None or base is None or current.get("mixed") or base.get("mixed") or not same_period(current, base):
             eps.append(None)
             rev.append(None)
             continue
@@ -610,7 +612,7 @@ def recompute_derived_q4(document, quarterly, annual, splits=None):
         pieces = {period["fq"]: period for period in quarterly
                   if period.get("fy") == q4["fy"] and period.get("fq") in (1, 2, 3) and period["day"] < q4["day"]}
         q3 = pieces.get(3)
-        if year is None or q3 is None:
+        if year is None or q3 is None or any(p.get("mixed") for p in (year, q4, *pieces.values())):
             continue
         crossing = abs(factor(q3) / factor(year) - 1) > 1e-6 or abs(factor(q4) / factor(year) - 1) > 1e-6
         if not crossing:
@@ -846,6 +848,30 @@ def coverage(rows, files):
     return stats
 
 
+def screen_mixed(block, section, quarterly):
+    """Gate both endpoints of packed alternatives without losing unrelated historical slots."""
+    marks = (section or {}).get("yearBasis") or []
+    if not block or not any(marks):
+        return block
+    stop = parse_day(block.get("end"))
+    if not stop:
+        return None
+    blocked = set()
+    for end, mark in zip(section["end"], marks, strict=False):
+        if mark and (d := parse_day(end)):
+            offset = round((stop - d).days / (91.31 if quarterly else 365.25))
+            blocked.update((offset, offset - (4 if quarterly else 1)))
+    result = dict(block)
+    for name in ("eps", "rev"):
+        result[name] = [None if i in blocked else value for i, value in enumerate(block[name])]
+    for key in ("mask", "derived", "excluded"):
+        if key in block:
+            result[key] = block[key] & ~sum(1 << i for i in blocked if i >= 0)
+    if 0 in blocked:
+        result["latestEpsPair"] = None
+    return result
+
+
 def build_document(files, now, extra=None, *, universe=None):
     """files: [(key, financials document)]; extra: {key: [(level, q block, y block)]} of the other sources."""
     today = now.date()
@@ -867,6 +893,9 @@ def build_document(files, now, extra=None, *, universe=None):
                     for level, q, y in candidates.get(key, [])
                 ]
         if isinstance(document, dict) and candidates.get(key):
+            candidates[key] = [(level, screen_mixed(q, document.get("quarterly"), True),
+                                screen_mixed(y, document.get("annual"), False))
+                               for level, q, y in candidates[key]]
             blocked = {
                 side: [(end, field) for _, end, _, field, _, _, hold in
                        basis_checks(document.get(kind) or {}, financial_issuer=finance, symbol=key) if hold]

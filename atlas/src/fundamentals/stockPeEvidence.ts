@@ -22,7 +22,7 @@ export function verifiedStockPeEps(history: FinancialHistory, priceDay: string, 
     return end <= priceDay && inTime(filed, priceDay) ? [i] : [];
   });
   const indices = posted.slice(-4);
-  if (indices.length !== 4) return null;
+  if (indices.length !== 4 || indices.some(i => series.yearBasis?.[i])) return null;
   const positions = indices.map(i => ({ i, year: series.fy[i], q: series.fq[i], end: periodDay(series, i) }));
   if (positions.some((p, j) => p.year == null || p.q == null || p.q < 1 || p.q > 4 || (j > 0 &&
       p.year * 4 + p.q !== positions[j - 1]!.year! * 4 + positions[j - 1]!.q! + 1))) return null;
