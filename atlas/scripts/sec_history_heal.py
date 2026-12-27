@@ -193,7 +193,8 @@ def verified_gap_groups(entry, document):
                and note["through"] >= (note.get("nextFiledEnd") or note.get("next") or "")
                and target == f"q:{note.get('previous')}/{note.get('next')}"
                and (not historic(target) or note.get("coverageEvidence") == "complete-submissions-v1")) else (
-                   "unproven" if historic(target) else "filing-list-pending")
+                   # The recovery worker asks for every hole it can label, whatever this older ledger said.
+                   "unproven" if historic(target) and not legacy_targets().get(target) else "filing-list-pending")
         groups[code] = [*groups.get(code, ()), target]
     return groups
 

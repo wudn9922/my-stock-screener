@@ -13,8 +13,11 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "atlas/scripts"), str(ROOT / "tests")]
 import filed_quarter_progress as progress
+import filed_quarter_queue as queue
+import filed_quarter_recovery as recovery
 import refresh_filed_quarters as job
 import sec_client
+import sec_history_heal as history
 from test_filed_quarter_recovery import CIK, F, doc, listing, xml
 
 
@@ -120,6 +123,15 @@ class Rotation(unittest.TestCase):
             got = json.loads((root / "index.json").read_bytes())["usSecGaps"]["items"]["LOST"]
             self.assertEqual(got["gaps"], {"unproven": [target]})
             self.assertEqual(src.n, 0)
+
+    def test_old_unproved_absence_is_shown_as_queued_while_the_worker_will_ask_for_it(self):
+        d = json.loads(json.dumps(doc()).replace("2025", "2016").replace("2026", "2017"))
+        d["symbol"] = "TEST"
+        target = next(queue.interval(a, b) for a, b in recovery.holes(d, era="legacy") if recovery.labels(a, b))
+        groups = history.verified_gap_groups({"gaps": {"no-filed-period": [target]}}, d)
+        self.assertEqual(groups, {"filing-list-pending": [target]})
+        d["currency"] = "CNY"      # nobody will ask for it: do not advertise a queue
+        self.assertEqual(history.verified_gap_groups({"gaps": {"no-filed-period": [target]}}, d), {"unproven": [target]})
 
     def test_invalid_cache_never_proves_a_missing_filing(self):
         self.assertEqual(progress.unpack("not a compressed object"), {})
