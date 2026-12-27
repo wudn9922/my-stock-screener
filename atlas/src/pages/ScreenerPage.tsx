@@ -105,7 +105,7 @@ function ScreenerView({
   const { groupItems, groupDates, activeView, activeSort, items, viewItems, showStatusViews, hasFixedMAs,
     insiderBlocked, insiderBuys, insiderSourceStatus, monthlyRevenueBlocked, monthlyRevenue, growthBlocked,
     growth, growthLoading, valuationStatus, valuationStatusFor, availability, countFor, coverage,
-    resultsBlocked, ambushUnavailable, peFigures, peRiver, retryPe, retryPeRiver } = results;
+    resultsBlocked, ambushUnavailable, peFigures, peRiver, retryPe, retryPeRiver, chartPatterns, patternsBlocked } = results;
 
   const columns = useColumns();
   const viewport = useScreenerViewport(pageActive, items.length,
@@ -197,7 +197,7 @@ function ScreenerView({
   const scopedResults = fixedDailyGroup || !!universeMarket;
   // A fixed group can be empty, so its report date cannot depend on the rows' data dates.
   const reportDay = report.reportDate ? formatDateTime(report.reportDate, false) : '未提供';
-  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? (insiderBlocked ? insiderSourceStatus : null) ?? ambushUnavailable ??
+  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? (insiderBlocked ? insiderSourceStatus : null) ?? patternsBlocked ?? ambushUnavailable ??
     (universeMarket && universePending ? '全市場名單尚未取得' : resultCountText(items, viewItems.length, activeView, showStatusViews));
   const switchMarket = (next: UniverseMarketKey) => {
     if (next === market) return;
@@ -258,6 +258,7 @@ function ScreenerView({
         countFor={countFor}
         valuationStatusFor={valuationStatusFor}
         insiderAsOf={insiderBuys?.asOf}
+        patternsAsOf={chartPatterns?.[market]?.asOf}
         retryPe={peFigures === null ? retryPe : undefined}
         retryPeRiver={peRiver === null ? retryPeRiver : undefined}
         growth={growth}

@@ -322,6 +322,13 @@ jobs:
           fi
           python -u scripts/build_breakout_warning.py --archive-dir .cache/kline-archive --cache-dir .cache/universe-full "${args[@]}"
 
+      - id: notice_soft_08
+        name: Build chart pattern list
+        if: always() && !cancelled() && steps.universe_collect.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python -u scripts/build_chart_patterns.py --cache-dir .cache/universe-full --archive-dir .cache/kline-archive
+
       - name: Publish owned outputs to generated and durable records to main
         id: publish_generated
         if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
@@ -345,6 +352,7 @@ jobs:
           if [ -f docs/report/breadth-us-publication.json ]; then git add -f -- docs/report/breadth-us-publication.json; fi
           if [ -f docs/report/market-warnings.json ]; then git add -f -- docs/report/market-warnings.json; fi
           if [ -f docs/report/breakout-warning.json ]; then git add -f -- docs/report/breakout-warning.json; fi
+          if [ -f docs/report/chart-patterns.json ]; then git add -f -- docs/report/chart-patterns.json; fi
           if [ -f docs/report/market-closures.json ]; then git add -f -- docs/report/market-closures.json; fi
           if [ -f docs/report/tw-split-factors.json ]; then git add -f -- docs/report/tw-split-factors.json; fi
           if [ -f docs/report/market-warnings-log.csv ]; then git add -f -- docs/report/market-warnings-log.csv; fi
@@ -371,6 +379,19 @@ jobs:
             sleep $((attempt * 15))
           done
           exit 1
+
+      # One message per day; the notification service ignores a repeated event.
+      - id: notice_soft_09
+        name: Send the after-close near-breakout notification
+        if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.notice_soft_08.outcome == 'success' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_USER_ID: ${{ secrets.SUPABASE_USER_ID }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+        run: python -u scripts/notify_chart_patterns.py
 
       # The pair cannot leak into either primary publisher on failed/timed-out
       # serialization, or on a concurrent calibration change.
@@ -422,7 +443,7 @@ jobs:
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"blocked_snapshot_before": "Capture initial blocked-state audit", "blocked_snapshot_after": "Capture final blocked-state audit", "blocked_snapshot_upload": "Upload blocked-state audit", "archive_closure_scan": "Build market closure evidence from read-only archive", "archive_closure_publish": "Publish derived closure evidence including the daily cohort", "archive_checkout": "Shallow checkout permanent K-line archive", "archive_bootstrap": "Seed missing rolling bars from permanent archive", "archive_split_scan": "Confirm Taiwan splits against published exchange actions", "archive_instruments": "Refresh archive-only ETFs and indices through the existing Yahoo batch reader", "archive_instrument_stage": "Combine archive-only instruments with the accepted stock payload", "breadth_us_receipt": "Stamp the successful same-attempt US breadth publication", "notice_soft_05": "Build breadth trading signals", "breadth_daily_publish": "Publish paired daily US breadth history and signals", "notice_soft_06": "Build market risk warnings", "notice_soft_07": "Build breakout achievement-rate warning", "nightly_inputs": "Pin the public nightly Taiwan inputs to this universe attempt", "nightly_inputs_transfer": "Transfer the exact nightly market inputs"}'
+          NOTIFY_STEP_NAMES: '{"blocked_snapshot_before": "Capture initial blocked-state audit", "blocked_snapshot_after": "Capture final blocked-state audit", "blocked_snapshot_upload": "Upload blocked-state audit", "archive_closure_scan": "Build market closure evidence from read-only archive", "archive_closure_publish": "Publish derived closure evidence including the daily cohort", "archive_checkout": "Shallow checkout permanent K-line archive", "archive_bootstrap": "Seed missing rolling bars from permanent archive", "archive_split_scan": "Confirm Taiwan splits against published exchange actions", "archive_instruments": "Refresh archive-only ETFs and indices through the existing Yahoo batch reader", "archive_instrument_stage": "Combine archive-only instruments with the accepted stock payload", "breadth_us_receipt": "Stamp the successful same-attempt US breadth publication", "notice_soft_05": "Build breadth trading signals", "breadth_daily_publish": "Publish paired daily US breadth history and signals", "notice_soft_06": "Build market risk warnings", "notice_soft_07": "Build breakout achievement-rate warning", "notice_soft_08": "Build chart pattern list", "notice_soft_09": "Send the after-close near-breakout notification", "nightly_inputs": "Pin the public nightly Taiwan inputs to this universe attempt", "nightly_inputs_transfer": "Transfer the exact nightly market inputs"}'
         run: |
           python - <<'PY'
           import json, os

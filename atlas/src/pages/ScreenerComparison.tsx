@@ -33,7 +33,7 @@ export function ScreenerComparison({
       <button type="button" className="ghost-button" onClick={() => setExplainSymbol('')}>關閉</button>
     </ConsoleDialog>
   );
-  const changes = !isHot && !manualList && !resultsBlocked && !filters.insiderCluster
+  const changes = !isHot && !manualList && !resultsBlocked && !filters.insiderCluster && !filters.kp
     ? <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView}
         openChart={openChart} selected={selected} explain={explain} />
     : explain('這份清單或條件不支援歷史名單比較。');

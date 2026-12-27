@@ -210,7 +210,7 @@ export function FilterSheet(props: FilterSheetProps) {
             <TechnicalSections
               {...section}
               marketName={marketName} setDraft={setDraft} invalidDraft={invalidDraft}
-              onPreset={props.onPreset} hasFixedMAs={props.hasFixedMAs} shortHighWindow={props.shortHighWindow}
+              onPreset={props.onPreset} hasFixedMAs={props.hasFixedMAs} shortHighWindow={props.shortHighWindow} patternsAsOf={props.patternsAsOf}
               volumeText={volumeText} setVolumeText={setVolumeText} volumeInvalid={volumeInvalid}
               amountText={amountText} setAmountText={setAmountText} amountInvalid={amountInvalid}
             />

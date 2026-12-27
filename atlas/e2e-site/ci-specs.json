@@ -106,6 +106,7 @@
     "push-chart-navigation.spec.ts",
     "network-boundary.spec.ts",
     "insider-buys.spec.ts",
+    "chart-patterns.spec.ts",
     "analyst-eps.spec.ts"
   ],
   "focused": {
