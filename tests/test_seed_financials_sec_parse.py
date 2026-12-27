@@ -195,13 +195,16 @@ class ExtractionTest(unittest.TestCase):
         self.assertEqual(a["2021-09-25"]["totalDebt"], 100 * B)
         self.assertNotIn("debt-approx", self.result.period_issues[("annual", "2021-09-25")])
         self.assertEqual(a["2021-09-25"]["cash"], 55 * B)
-        self.assertEqual(self.result.concepts["totalDebt"], ["LongTermDebt", "LongTermDebtCurrent", "LongTermDebtNoncurrent"])
+        self.assertEqual(self.result.concepts["totalDebt"],
+                         ["DebtCurrent", "LongTermDebt", "LongTermDebtCurrent", "LongTermDebtNoncurrent"])
         self.assertEqual(set(a["2024-09-28"]), set(sec.CONCEPTS))
         for name in ("operatingIncomeReported", "fcfYahoo"):
             self.assertNotIn(name, a["2024-09-28"])
         payload = facts()           # DebtCurrent next to the noncurrent part replaces LongTermDebtCurrent
-        payload["facts"]["us-gaap"]["DebtCurrent"] = {"units": {"USD": [
-            {"end": "2024-09-28", "val": 15 * B, "form": "10-K", "filed": "2024-11-07", "accn": "k"}]}}
+        gaap = payload["facts"]["us-gaap"]
+        original = next(r for r in gaap["LongTermDebtNoncurrent"]["units"]["USD"]
+                        if r["end"] == "2024-09-28" and r["form"] == "10-K")
+        gaap["DebtCurrent"]["units"]["USD"].append({**original, "val": 15 * B})
         a2 = {p["end"]: p["values"] for p in sec.extract_periods(payload).annual}
         self.assertEqual(a2["2024-09-28"]["totalDebt"], 105 * B)
 
@@ -746,7 +749,9 @@ class DebtTest(unittest.TestCase):
         self.assertEqual(a["2023-12-31"], 1000 * M)                     # Q4 and the year: one definition
         self.assertEqual(q["2024-03-31"], 400 * M)                      # a real fall, same composition
         self.assertEqual(q["2024-06-30"], 400 * M)                      # noncurrent line incl. finance leases
-        self.assertEqual(result.dropped["totalDebt"], 1)                # 2023-06-30 (the current-only one is None)
+        read = {row["end"]: row["extra"].get("totalDebtReview") for row in result.quarterly}
+        self.assertEqual(read["2023-03-31"], "incomplete-filing-debt")
+        self.assertEqual(read["2023-06-30"], "incomplete-filing-debt")   # rejected before neighbour comparison
         self.assertNotIn("totalDebt", result.period_concepts[("quarterly", "2023-06-30")])
 
 

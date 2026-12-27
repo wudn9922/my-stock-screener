@@ -139,7 +139,8 @@ def build_companyfacts():
         add("CashAndCashEquivalentsAtCarryingValue", "USD", dict(base, end=end, val=30 * B))
         add("MarketableSecuritiesCurrent", "USD", dict(base, end=end, val=25 * B))
         if end == "2020-09-26":
-            add("LongTermDebt", "USD", dict(base, end=end, val=110 * B))          # alone → debt-approx
+            add("LongTermDebt", "USD", dict(base, end=end, val=110 * B))
+            add("DebtCurrent", "USD", dict(base, end=end, val=0))                # explicit zero current
         else:
             add("LongTermDebtNoncurrent", "USD", dict(base, end=end, val=90 * B))
             add("LongTermDebtCurrent", "USD", dict(base, end=end, val=10 * B))

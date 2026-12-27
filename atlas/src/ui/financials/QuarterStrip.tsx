@@ -1,6 +1,6 @@
 import { actualFiscalEnd, type FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { formatDateTime } from '../format';
-import { addedUpNote, epsUnitText, periodSourceText, headlineQuarter, type FinancialsView } from './financialsView';
+import { addedUpNote, epsUnitText, periodSourceText, headlineQuarter, q4DifferenceCaption, type FinancialsView } from './financialsView';
 import { FinancialNote } from './FinancialNote';
 import type { StatementGaps } from '../../report/statementGaps';
 
@@ -16,6 +16,7 @@ export function QuarterStrip({ history, quarterly, gaps }: { history: FinancialH
   const epsDisclosure = strip.index === null ? null : quarterly.metrics.eps.results[strip.index]?.epsDisclosure;
   const periodEnd = strip.index === null ? null : actualFiscalEnd(series, strip.index);
   const addedNote = strip.index === null ? null : addedUpNote(history, 'quarterly', strip.index);
+  const differenceNote = strip.index === null ? null : q4DifferenceCaption(history, strip.index);
   const notApplicable = (cell: (typeof strip.cells)[number]) =>
     grossMarginUnavailable && cell.id === 'grossMargin' && cell.value === '—';
   const applicable = strip.cells.filter(cell => !notApplicable(cell));
@@ -49,7 +50,7 @@ export function QuarterStrip({ history, quarterly, gaps }: { history: FinancialH
         </ul>
       )}
       {strip.index !== null && gaps?.frequency && <p className="fin-quarter-caption">{gaps.frequency}。</p>}
-      {strip.index !== null && (missing.length > 0 || strip.index < quarterly.labels.length - 1 || applicable.length < strip.cells.length || addedNote) && (
+      {strip.index !== null && (missing.length > 0 || strip.index < quarterly.labels.length - 1 || applicable.length < strip.cells.length || addedNote || differenceNote) && (
         <p className="fin-quarter-caption">
           {strip.index !== latest.index && latest.index !== null
             ? `${latest.period} 僅有 EPS ${latest.cells[0]!.value}，改列最近完整季度 ${strip.period}；`
@@ -58,6 +59,7 @@ export function QuarterStrip({ history, quarterly, gaps }: { history: FinancialH
           {reasons.length > 0 && `${reasons.join('；')}。`}
           {applicable.length < strip.cells.length && (bank ? '金融業毛利率不適用。' : '毛利率不適用。')}
           {addedNote}
+          {differenceNote}
         </p>
       )}
       {strip.index !== null && (
