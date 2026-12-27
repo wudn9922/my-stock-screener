@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -12,11 +13,13 @@ from build_valuation_us import write_atomic
 from refresh_sec_eps_gaps import eligible
 from sec_client import FactsArchive, parse_ticker_map
 import sec_legacy_total_sales as sales
+import sec_revenue_scope as scope
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def run(directory, archive, mapping, apply=False, audit=None):
+    today = datetime.now(timezone.utc).date().isoformat()
     changes, reasons, issuers, symbols = Counter(), Counter(), set(), set()
     for path in sorted(directory.glob("*.json")):
         symbol = path.stem
@@ -26,12 +29,13 @@ def run(directory, archive, mapping, apply=False, audit=None):
         if not eligible(doc, symbol):
             continue
         targets = list(sales.positions(doc))
-        if not targets:
+        if not targets and not scope.candidate(doc):
             continue
         cik = mapping.get(symbol)
         data = archive.company_facts(cik) if cik else None
         if data and str(data.get("cik", "")).lstrip("0") == str(cik).lstrip("0"):
-            results = sales.fill(doc, cik, data, targets, PROVEN_KINDS)
+            results = sales.fill(doc, cik, data, targets, PROVEN_KINDS) if targets else []
+            results.extend(scope.repair(doc, data, today))
         else:
             results = [(k, end, None, "issuer-not-available") for k, _, _, end in targets]
         for kind, end, proof, reason in results:

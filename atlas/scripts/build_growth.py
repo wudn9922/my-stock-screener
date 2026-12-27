@@ -170,6 +170,8 @@ def read_periods(section, quarterly, market=None):
     marks = section.get("yearBasis") or []
     eps_quality = section.get("epsQuality") if isinstance(section.get("epsQuality"), list) else []
     revenue, shares = column(values, "revenue", count), column(values, "dilutedShares", count)
+    comparisons = section.get("revenueComparison") or []
+    sec_ends = section.get("secEnd") or []
     income = column(values, "netIncome", count)
     cost, gross = column(values, "costOfRevenue", count), column(values, "grossProfit", count)
     periods = []
@@ -195,6 +197,8 @@ def read_periods(section, quarterly, market=None):
         src = srcs[i] if i < len(srcs) and isinstance(srcs[i], str) else "yahoo"
         mark = (marks[i] or {}) if i < len(marks) else {}
         periods.append({
+            "secEnd": (sec_ends[i] if i < len(sec_ends) else None) or end,
+            "revenueComparison": comparisons[i] if quarterly and i < len(comparisons) else None,
             **({"mixed": True} if mark.get("revenue") else {}),
             **({"mixedEps": True} if mark.get("epsDiluted") else {}),
             "end": end, "day": day, "fy": fy, "fq": fq,
@@ -289,7 +293,13 @@ def eps_pair(current, base, events):
 def default_pair(current, base, events):
     """Financials files: → (EPS yoy, turnaround, revenue yoy) of one pair."""
     value, turn = eps_pair(current, base, events)
-    return value, turn, growth_pct(current["rev"], base["rev"])
+    denominator = base["rev"]
+    # A co-filed comparison belongs to these exact two observations only.
+    proof = current.get("revenueComparison")
+    if (isinstance(proof, dict) and proof.get("end") == current.get("secEnd") and proof.get("baseEnd") == base.get("secEnd")
+            and current["rev"] == proof.get("value") and denominator == proof.get("stored")):
+        denominator = finite_number(proof.get("comparable"))
+    return value, turn, growth_pct(current["rev"], denominator)
 
 
 def same_period(current, base):

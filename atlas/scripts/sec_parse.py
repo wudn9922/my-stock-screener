@@ -13,6 +13,7 @@ from build_financials import (
 import eps_sign
 import revenue_consistency
 import sec_bank_correction
+import sec_revenue_scope
 import sec_bank_revenue as bank
 import sec_total_debt
 
@@ -1616,6 +1617,8 @@ def _extract_periods(companyfacts, reference=None, bank_revenue=True):
     _reconcile_revenue(facts, result, [concept for concept, _ in CONCEPTS["revenue"]
                                        if concept not in ARBITER_ONLY_CONCEPTS])
     _bank_revenue(facts, result, bank_revenue)
+    if bank_revenue and not facts.foreign_now:
+        sec_revenue_scope.on_extraction(result, companyfacts)
     eps_sign.correct_loss_signs(result.annual, result.quarterly)
     # Partial debt balances next to full ones (_suspect_debt): null
     for frequency, items in (("annual", result.annual), ("quarterly", result.quarterly)):
