@@ -13,6 +13,8 @@ stored quarter is left alone. EPS stays empty.
 One company at a time, the largest first: the biggest 6-K after each quarter end is read (three after a year end), and
 only for the years that they did not prove the second and third biggest. The ledger keeps why a year stayed empty; it is asked again after RETRY_DAYS,
 or when the stored year or the rules change.
+
+The years up to 2026 were read in one pass; foreign_release_receipts holds what it proved and is applied before SEC is asked.
 """
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
@@ -28,6 +30,7 @@ import backfill_q4_eps_8k as releases
 import build_financials as fin
 from build_valuation_us import write_atomic
 import foreign_release_quarters as announced
+import foreign_release_receipts as receipts
 import foreign_statements as foreign
 from refresh_financials_us_rotation import market_caps
 import sec_client
@@ -248,16 +251,23 @@ def ask_company(sec, cik, document, years):
     return found, {end: reasons[end] for end in missing}
 
 
+def reporter(out, files, key):
+    """The document of a quarterly reporting foreign company whose file is not kept by hand, or None."""
+    coverage = files.get(key)
+    if not isinstance(coverage, dict) or coverage.get("freq") != "quarterly" or coverage.get("state") == "person":
+        return None
+    state, document = fin.load_document(out / f"{key}.json", key)
+    return document if state == "ok" and fin.foreign_filer(document) and document.get("currency") else None
+
+
 def queue(report, out, ledger, today):
     """[(key, years to ask)] of the quarterly reporters, the largest company first."""
     index = json.loads((out / "index.json").read_text(encoding="utf-8"))
     files = (index.get(fin.FOREIGN_COVERAGE_KEY) or {}).get("files") or {}
     caps, waiting = market_caps(report), []
-    for key, coverage in files.items():
-        if not isinstance(coverage, dict) or coverage.get("freq") != "quarterly" or coverage.get("state") == "person":
-            continue
-        state, document = fin.load_document(out / f"{key}.json", key)
-        if state != "ok" or not fin.foreign_filer(document) or not document.get("currency"):
+    for key in files:
+        document = reporter(out, files, key)
+        if document is None:
             continue
         known = ledger["items"].get(key) or {}
         years = [end for end in open_years(document) if due(known.get(end.isoformat()), mark(document, end), today)]
@@ -273,6 +283,35 @@ def store(out, index, key, document, today):
     item.update(fin.index_item(document, item.get("checkedAt"), item.get("lastListed") or today.isoformat()))
     index["items"][key] = item
     write_atomic(str(out / "index.json"), index)
+
+
+def apply_receipts(out, ledger, now):
+    """Fills what the one-time pass proved → [(key, quarters)], and notes in the ledger what it could not prove."""
+    index = json.loads((out / "index.json").read_text(encoding="utf-8"))
+    files = (index.get(fin.FOREIGN_COVERAGE_KEY) or {}).get("files") or {}
+    done, book = [], receipts.book()
+    for key in sorted({*book["filled"], *book["refused"]}):
+        document = reporter(out, files, key)
+        if document is None:
+            continue
+        marks = {end.isoformat(): mark(document, end) for end, _, _ in announced.years_of(document.get("annual") or {"end": []})}
+        years = {end.isoformat() for end in open_years(document)}
+        items = ledger["items"].get(key) or {}
+        for end in years:
+            why = receipts.refused(key, end, marks[end])
+            if why and (items.get(end) or {}).get("of") != marks[end]:
+                items[end] = why
+        try:
+            updated, filled, _ = fill(document, key, receipts.proven(key, marks.get), now, years)
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError, OverflowError) as error:
+            print(f"::warning::{key}: stored announcements not applied ({type(error).__name__}); file kept")
+            updated = None
+        if updated:
+            store(out, index, key, updated, now.date())
+            done.append((key, filled))
+        if items:
+            ledger["items"][key] = dict(sorted(items.items()))
+    return done
 
 
 def run(sec, report, out, ledger, save, now):
@@ -341,11 +380,7 @@ def time_left(environ, now):
 
 
 def main(environ):
-    agent, budget = (environ.get(sec_client.USER_AGENT_ENV) or "").strip(), time_left(environ, time.time())
-    if not agent or budget < COMPANY_SECONDS:
-        print("Foreign quarters from announcements: "
-              + ("no time left in this job" if agent else "SEC_USER_AGENT is not set") + "; nothing done")
-        return
+    agent = (environ.get(sec_client.USER_AGENT_ENV) or "").strip()
     path = Path(environ.get("FOREIGN_RELEASE_LEDGER", LEDGER))
     report = Path(environ.get("ATLAS_REPORT_DIR", "../docs/report"))
     out = Path(environ.get("ATLAS_FINANCIALS_DIR", report / "financials"))
@@ -355,9 +390,23 @@ def main(environ):
         path.parent.mkdir(parents=True, exist_ok=True)
         write_atomic(str(path), ledger)
 
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    try:
+        read = apply_receipts(out, ledger, now)
+        save()
+        if read:
+            print(f"Foreign quarters from the announcements read on {receipts.book()['checkedOn']}: "
+                  f"{sum(len(filled) for _, filled in read)} quarters of {len(read)} companies")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print(f"::warning::Stored foreign quarters not applied ({type(error).__name__}); trying again on the next run")
+    budget = time_left(environ, time.time())
+    if not agent or budget < COMPANY_SECONDS:
+        print("Foreign quarters from announcements: "
+              + ("no time left in this job" if agent else "SEC_USER_AGENT is not set") + "; SEC not asked")
+        return
     sec = Sec(agent, budget)
     try:
-        done, reasons, left, stopped = run(sec, report, out, ledger, save, datetime.now(timezone.utc).replace(microsecond=0))
+        done, reasons, left, stopped = run(sec, report, out, ledger, save, now)
     except Exception as error:  # noqa: BLE001 - the other steps and the publication go on without it
         print(f"::warning::Foreign quarters from announcements stopped ({type(error).__name__}); trying again on the next run")
         return
