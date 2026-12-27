@@ -521,10 +521,11 @@ def write_atomic(path, value):
 
 
 class Yahoo:
-    def __init__(self):
-        from curl_cffi import requests as curl_requests
-
-        self.session = curl_requests.Session(impersonate="chrome")
+    def __init__(self, session=None):
+        if session is None:
+            from curl_cffi import requests as curl_requests
+            session = curl_requests.Session(impersonate="chrome")
+        self.session = session
         self.session.get("https://fc.yahoo.com/", timeout=20)
         response = self.session.get(
             "https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=20
