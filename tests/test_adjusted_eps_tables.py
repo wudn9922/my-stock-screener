@@ -235,3 +235,17 @@ class AdjustedTablesTest(TestCase):
             ),
             [2.59],
         )
+
+    def test_income_used_for_the_calculation_is_not_a_per_share_amount(self):
+        # BAND FY2022 Q4: the numerator sits right above the printed per-share figure.
+        for label, amount in (
+            ("Numerator used to compute Non-GAAP diluted net income per share", "5,760"),
+            ("Numerator for Adjusted Diluted EPS - Adjusted net income", "5,760.25"),
+            ("Adjusted diluted EPS", "5,760"),
+        ):
+            with self.subTest(label=label):
+                html = table(
+                    ["", "Three months ended September 30, 2026"],
+                    [["GAAP diluted EPS", ".56"], [label, amount]],
+                )
+                self.assertEqual(values(html), [])

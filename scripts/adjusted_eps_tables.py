@@ -17,7 +17,7 @@ VARIANT = re.compile(
     re.I,
 )
 NOT_TOTAL = re.compile(
-    r"\b(?:weighted.average|shares outstanding|share count|shares used|number of shares|adjustment(?:s)?|impact|effect|bonus|dividend|continuing operations|discontinued operations|dilutive securities|margin|percent)\b",
+    r"\b(?:weighted.average|shares outstanding|share count|shares used|number of shares|adjustment(?:s)?|impact|effect|bonus|dividend|continuing operations|discontinued operations|dilutive securities|margin|percent|numerator|denominator|used (?:to|in) (?:comput|calculat)\w*)\b",
     re.I,
 )
 NET_INCOME = re.compile(r"\bnet\s+(?:income|earnings|profit|loss|\(loss\))\b", re.I)
@@ -391,7 +391,9 @@ def extract(html, target, filed, factor=1):
             )
             if not explicit and not shortened:
                 continue
-            for col, width, value, _ in vals:
+            for col, width, value, digits in vals:
+                if digits < 2:
+                    continue  # a per-share amount is printed to the cent; an income line is not
                 header = header_for(grid, ri, col)
                 if not period(header, target, filed):
                     # SEC releases sometimes paginate one reconciliation table.

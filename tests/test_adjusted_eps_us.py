@@ -256,8 +256,9 @@ class Boundary(unittest.TestCase):
                 for i in range(14)
             }
         }
-        order = run.order_pending(st, "2026-12-25")
-        self.assertEqual(len(order), run.MAX_TARGETS)
+        with patch.object(run, "MAX_TARGETS", 8):
+            order = run.order_pending(st, "2026-12-25")
+        self.assertEqual(len(order), 8)
         self.assertTrue(order[0].startswith("S4|"))
         self.assertTrue(any(st["pending"][k]["count"] == 0 for k in order))
 

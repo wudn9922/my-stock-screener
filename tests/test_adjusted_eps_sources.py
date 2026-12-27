@@ -169,9 +169,9 @@ class TestSources(unittest.TestCase):
             c = self.live()
             self.assertEqual(c.sec.user_agent, "Test Operator test@example.invalid")
 
-    def test_batch_budget_is_never_above_32(self):
-        client = self.live(budget=999)
-        self.assertEqual(client.sec.budget, 32)
+    def test_batch_budget_is_never_above_the_nightly_limit(self):
+        client = self.live(budget=sources.MAX_HTTP + 1)
+        self.assertEqual(client.sec.budget, sources.MAX_HTTP)
         self.assertEqual(client.requests, 0)
 
     def test_denial_and_retry_after_stop_once_with_persistent_cooldown(self):

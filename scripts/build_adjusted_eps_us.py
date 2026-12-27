@@ -20,7 +20,7 @@ from scripts import jsonio
 OUTPUT = Path("docs/report/adjusted-eps/us.json")
 STATE = Path(".cache/adjusted-eps-us-state.json")
 HTTP_CACHE = Path(".cache/adjusted-eps-sec")
-MAX_TARGETS = 8
+MAX_TARGETS = 150
 LOOKBACK = 7  # first run/new listing: use only a real recent filed date, not the file's rebuild date
 LAST_END_DAYS = 150
 MAX_CHECKS = (
@@ -212,8 +212,9 @@ def order_pending(state, today):
             k,
         )
     )
-    # Reserve two places for old/unavailable releases; interrupted work gets its cached cursor first.
-    return (retry[:2] + fresh + retry[2:])[:MAX_TARGETS]
+    # Reserve places for old/unavailable releases; interrupted work gets its cached cursor first.
+    kept = MAX_TARGETS // 4
+    return (retry[:kept] + fresh + retry[kept:])[:MAX_TARGETS]
 
 
 def publish_if_changed(path, previous, items, now):

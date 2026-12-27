@@ -54,7 +54,7 @@ jobs:
       github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
       vars.GENERATED_BRANCH_MODE == '1'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     permissions:
       contents: write
     env:

@@ -19,7 +19,9 @@ from urllib.parse import urlsplit
 
 from atlas.scripts import backfill_q4_eps_8k as q4
 
-MAX_HTTP = 32
+# About four requests per quarter; one night must keep up with the busiest days of a reporting season.
+MAX_HTTP = 700
+MAX_WALL = 480
 MAX_DOCUMENT = 24 * 1024 * 1024
 SUBMISSION_TTL = 24 * 3600
 REFUSAL_PAUSE = 24 * 3600
@@ -73,7 +75,7 @@ class NoRedirect(request.HTTPRedirectHandler):
 
 
 class CachedSec:
-    def __init__(self, cache_dir, budget=MAX_HTTP, wall=150, *, offline=False, opener=None,
+    def __init__(self, cache_dir, budget=MAX_HTTP, wall=MAX_WALL, *, offline=False, opener=None,
                  clock=time.monotonic, epoch=time.time, sleep=time.sleep):
         self.directory = Path(cache_dir)
         self.offline = offline
@@ -205,7 +207,7 @@ class CachedSec:
         return body.decode("utf-8", "replace") if body is not None else None
 
 
-def make_live(cache_dir, budget=32, wall=150, **kwargs):
+def make_live(cache_dir, budget=MAX_HTTP, wall=MAX_WALL, **kwargs):
     return CachedSec(cache_dir, budget, wall, **kwargs)
 
 
