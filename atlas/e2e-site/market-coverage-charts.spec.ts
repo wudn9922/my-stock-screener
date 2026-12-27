@@ -116,9 +116,12 @@ test('world index rows have native chart links and preserve comparison navigatio
     // Intercept only this new tab's chart document, not the original World page/data.
     await context.route(url => url.searchParams.get('page') === 'chart' && url.searchParams.get('symbol') === '^N225',
       route => route.fulfill({ contentType: 'text/html', body: '<title>chart destination</title>' }));
-    // Native Ctrl+click creates a sibling tab; Chromium may not expose an opener.
-    // Shorter than the test's own limit, so a click that opened no tab is told apart from a click that hung.
-    const newTab = context.waitForEvent('page', { timeout: 30_000 });
+    // Ctrl+click opens a native sibling tab. Chromium can commit its URL without
+    // Playwright finishing page initialization, which also omits it from context.pages().
+    const cdp = await context.newCDPSession(page);
+    const { targetInfo: worldTab } = await cdp.send('Target.getTargetInfo');
+    const { targetInfos: beforeClick } = await cdp.send('Target.getTargets');
+    const existingTargets = new Set(beforeClick.map(target => target.targetId));
     // Click a price cell, not just the name: the entire row used to hijack Ctrl+click.
     await settleLayout(page);
     // The row's stretched chart link covers the price cell. Click that link at the cell's
@@ -132,11 +135,21 @@ test('world index rows have native chart links and preserve comparison navigatio
       const box = element.getBoundingClientRect(), cell = element.closest('tr')!.querySelector('td')!.getBoundingClientRect();
       return { x: cell.x + cell.width / 2 - box.x, y: cell.y + cell.height / 2 - box.y };
     });
-    await link.click({ modifiers: ['Control'], position });
-    const chart = await newTab;
-    expect(chart).not.toBe(page);
-    await expect(chart).toHaveURL(isNikkeiChart);
-    await chart.close();
+    let chartTargetId: string | null = null;
+    await Promise.all([
+      link.click({ modifiers: ['Control'], position }),
+      expect.poll(async () => {
+        const { targetInfos } = await cdp.send('Target.getTargets');
+        chartTargetId = targetInfos.find(target =>
+          target.type === 'page' && !target.subtype && target.browserContextId === worldTab.browserContextId &&
+          !existingTargets.has(target.targetId) && target.url && isNikkeiChart(new URL(target.url)))?.targetId ?? null;
+        return chartTargetId;
+      }, { timeout: 30_000, message: 'Ctrl-clicking the index price opens a new daily chart tab' }).not.toBeNull(),
+    ]);
+    expect(chartTargetId).not.toBe(worldTab.targetId);
+    const closed = await cdp.send('Target.closeTarget', { targetId: chartTargetId! });
+    expect(closed.success).toBe(true);
+    await cdp.detach();
     await expect(page).toHaveURL(/page=world&view=indices$/);
     await expect(table.getByRole('columnheader', { name: '指數' })).toHaveAttribute('aria-sort', 'ascending');
   } else {
