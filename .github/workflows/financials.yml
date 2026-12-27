@@ -192,6 +192,11 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/fill_foreign_release_quarters.py
 
+      # 舊式總營收只讀同一輪已下載的整包與代號表，缺少任一就略過，不再打 SEC。
+      - name: Fill historical US total revenue from existing SEC bulk facts (offline)
+        if: ${{ !cancelled() && github.event_name == 'workflow_run' && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
+        run: python atlas/scripts/fill_us_legacy_revenue.py --apply
+
       - name: Verify gross profit after all US imports and rotations (offline)
         id: gross_review
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
