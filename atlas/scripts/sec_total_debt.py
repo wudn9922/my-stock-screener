@@ -36,6 +36,8 @@ BOUNDS = ("Assets", "Liabilities", "LiabilitiesCurrent")
 FINANCE_LEASES = (("FinanceLeaseLiability", "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent"),
                   ("CapitalLeaseObligations", "CapitalLeaseObligationsCurrent", "CapitalLeaseObligationsNoncurrent"))
 OPERATING_LEASES = (("OperatingLeaseLiability", "OperatingLeaseLiabilityCurrent", "OperatingLeaseLiabilityNoncurrent"),)
+REORGANIZATION_TAGS = ("DebtorInPossessionFinancingBorrowingsOutstanding", "LiabilitiesSubjectToCompromise",
+                       "LiabilitiesSubjectToCompromiseDebtAndAccruedInterest")
 # Only an independently tagged borrowing can refute an existing value when
 # a complete total cannot be proved. A debt-and-lease subtotal cannot do it.
 BORROWING_TAGS = (LONG, NONCURRENT, CURRENT, MATURITIES, SHORT, PAPER, *OTHER_CURRENT, *OTHER_NONCURRENT)
@@ -129,6 +131,11 @@ def operating_alias(amount, parts):
     return lease_match(amount, lease_amounts(parts, OPERATING_LEASES))
 
 
+def has_operating_alias(filings):
+    return any(f.parts.get(tag, 0) > 0 and operating_alias(f.parts[tag], f.parts)
+               for f in filings for tag in DEBT_TAGS)
+
+
 def lease_difference(old, new, parts):
     # Compare both the adjustment and the resulting filed balance at its
     # reported precision. A rounded gross/net difference is not evidence
@@ -153,6 +160,7 @@ class Filing:
     accession: str
     form: str
     parts: dict
+    reorganization: bool = False
 
     def receipt(self, tags):
         return dict(accn=self.accession, filed=self.filed, form=self.form, secEnd=self.end,
@@ -313,8 +321,9 @@ class Debts:
         self.finance = independent_funding or financial_scope(gaap, payload.get("sic"))
         self.by_date = defaultdict(list)
         filings = defaultdict(lambda: defaultdict(set))
+        reorganizing = set()
         lease_tags = tuple(tag for group in (*FINANCE_LEASES, *OPERATING_LEASES) for tag in group)
-        for tag in (*DEBT_TAGS, *BOUNDS, *lease_tags):
+        for tag in (*DEBT_TAGS, *BOUNDS, *lease_tags, *REORGANIZATION_TAGS):
             entry = gaap.get(tag)
             units = entry.get("units") if isinstance(entry, dict) else None
             points = units.get("USD") if isinstance(units, dict) else None
@@ -327,14 +336,20 @@ class Debts:
                 if (not day or not filed or not isinstance(accession, str) or not accession or filed < day
                         or form not in ANNUAL | QUARTERLY or value is None):
                     continue
-                filings[(day, filed.isoformat(), accession, form)][tag].add(value)
+                key = (day, filed.isoformat(), accession, form)
+                if tag in REORGANIZATION_TAGS:
+                    if value > 0:
+                        reorganizing.add(key)
+                else:
+                    filings[key][tag].add(value)
         for (day, filed, accession, form), records in filings.items():
             if not set(DEBT_TAGS).intersection(records) or any(len(values) != 1 for values in records.values()):
                 continue
             parts = {tag: values.pop() for tag, values in records.items()}
             if any(value < 0 for value in parts.values()):
                 continue
-            self.by_date[day].append(Filing(day.isoformat(), filed, accession, form, parts))
+            reorganization = (day, filed, accession, form) in reorganizing
+            self.by_date[day].append(Filing(day.isoformat(), filed, accession, form, parts, reorganization))
 
     def filings(self, day, pool, *, today=None, accession=None):
         forms = ANNUAL if pool == "annual" else QUARTERLY
@@ -352,6 +367,11 @@ class Debts:
                 if not findings:
                     continue
                 seen = True
+                if any(f.reorganization for f in findings):
+                    # A pre-petition debt subtotal, debtor-in-possession
+                    # borrowing and court-approved carrying amount are not
+                    # interchangeable. Never publish a combined guess.
+                    return None, "reorganization-debt-basis"
                 if self.finance:
                     # A genuine full borrowing subtotal is allowed; never
                     # apply commercial fallback sums to deposits or securities finance.
@@ -412,6 +432,15 @@ def audit(document, debts, cik, today):
             if origin != "sec":
                 held.append((kind, end, "vendor-basis"))
                 continue
+            if any(f.reorganization for f in files):
+                held.append((kind, end, "reorganization-debt-basis"))
+                continue
+            # Zero can be a valid debt-free balance or a current portion.
+            # Without the original stored scope, never reinterpret it.
+            if old == 0:
+                reason = "lease-scope-difference" if has_operating_alias(files) else "zero-scope-unverified"
+                held.append((kind, end, reason))
+                continue
             # A statement may be recast later. Prefer the original-period
             # filing(s); when none is available, do not replace by a comparative.
             primary = [f for f in files if fin.days_between(label, f.filed) <= 120]
@@ -426,11 +455,7 @@ def audit(document, debts, cik, today):
             matched = [(total, components) for total in complete if total.value > old
                        and (components := total.legacy_components(old))]
             provable = [(total, components) for total, components in matched
-                        if not lease_difference(old, total.value, total.filing.parts)
-                        and (old > 0 or any(total.filing.parts.get(tag, 0) > 0
-                                            and not operating_alias(total.filing.parts[tag], total.filing.parts)
-                                            and not lease_match(total.filing.parts[tag], lease_amounts(total.filing.parts, FINANCE_LEASES))
-                                            for tag in BORROWING_TAGS))]
+                        if not lease_difference(old, total.value, total.filing.parts)]
             if provable:
                 chosen, components = provable[-1]
                 proof = chosen.filing.receipt(chosen.tags) | {"previousComponents": components}
@@ -457,9 +482,8 @@ def audit(document, debts, cik, today):
                 proof = filing.receipt((tag,)) | {"previousComponents": components}
                 changes.append((kind, i, end, old, None, proof, "partial-without-complete-total"))
             else:
-                doubtful = any(f.parts.get(tag, 0) > 0 and operating_alias(f.parts[tag], f.parts)
-                                for f in primary for tag in DEBT_TAGS)
-                reason = ("lease-scope-difference" if matched or doubtful else "incomplete-filing-debt" if not complete
+                reason = ("lease-scope-difference" if matched or has_operating_alias(primary) else
+                          "incomplete-filing-debt" if not complete
                           else "stored-basis-unverified")
                 held.append((kind, end, reason))
     return changes, held

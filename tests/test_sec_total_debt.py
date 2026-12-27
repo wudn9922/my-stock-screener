@@ -193,6 +193,27 @@ class DebtProofTests(unittest.TestCase):
         self.assertIsNone(debt.repair_document(doc, debt.Debts(facts), CIK, NOW.date().isoformat()))
         self.assertEqual(doc["quarterly"]["values"][debt.FIELD][-1], old)
 
+    def test_debtor_in_possession_debt_and_prepetition_subtotal_are_not_the_total_pcg(self):
+        # PG&E 2019, Note 5: 22,176M subject to compromise is not all
+        # debt; the face of the balance sheet separately reports 1,500M DIP.
+        # https://www.sec.gov/Archives/edgar/data/75488/000100498020000009/pcg-20191231.htm
+        facts = case({debt.NONCURRENT: 22_176*M, debt.MATURITIES: 0,
+                      "LiabilitiesSubjectToCompromise": 50_546*M,
+                      "DebtorInPossessionFinancingBorrowingsOutstanding": 1_500*M})
+        self.assertEqual(self.select(facts), (None, "reorganization-debt-basis"))
+        doc = stored([Q1, Q2, {**Q3, debt.FIELD: 0}], YEARS)
+        delta, held = debt.audit(doc, debt.Debts(facts), CIK, NOW.date().isoformat())
+        self.assertEqual(delta, [])
+        self.assertIn(("quarterly", END, "reorganization-debt-basis"), held)
+
+    def test_regular_financial_statement_cannot_reinterpret_stored_zero(self):
+        f = case({debt.NONCURRENT: 100*M, debt.MATURITIES: 0})
+        self.assertEqual(self.select(f)[0].value, 100*M)
+        doc = stored([Q1, Q2, {**Q3, debt.FIELD: 0}], YEARS)
+        delta, held = debt.audit(doc, debt.Debts(f), CIK, NOW.date().isoformat())
+        self.assertEqual(delta, [])
+        self.assertIn(("quarterly", END, "zero-scope-unverified"), held)
+
     def test_history_review_does_not_fill_previously_empty_cells_or_rewrite_a_financial_issuer(self):
         today = NOW.date().isoformat()
         facts = {debt.TOTAL: 400*M, debt.NONCURRENT: 30*M}
