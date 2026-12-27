@@ -92,15 +92,20 @@ def evidence(periods, ends):
             if name in NON_NEGATIVE_FIELDS and result < 0:
                 continue
             direct = [k for k, row in quarters[3].items() if tag in row]
-            if any(quarters[3][k][tag] != result for k in direct):
+            # The original 10-K may also have printed the *original* Q4. It
+            # corroborates the old basis, not a conflict with the new table.
+            witness = next((k for k in direct if k == year and quarters[3][k][tag] == result), None)
+            if any(quarters[3][k][tag] != result and not (
+                    witness and k == old and quarters[3][k][tag] == before - prior) for k in direct):
                 continue
-            witness = next((k for k in direct if k.filed >= nine.filed), None)
+            repeats = [k.accn for k, row in years.items() if k.filed > year.filed and k.form == "10-K"
+                       and k.fp == "FY" and row.get(tag) == full]
             found.append(dict(concept=tag, start=start, originalAccn=old.accn, originalAnnual=before,
                               originalNineMonthAccn=old9.accn, originalNineMonth=prior, parts=parts,
                               firstAccn=first_filing.accn if first_filing else None,
                               halfYearAccn=half.accn, halfYear=h, nineMonthAccn=nine.accn,
                               nineMonth=n, annual=full, accn=year.accn, filed=year.filed,
-                              directAccn=witness.accn if witness else None))
+                              directAccn=witness.accn if witness else None, repeatedAnnualAccns=sorted(repeats)))
         if len(found) == 1:
             lines[name] = found[0]
     # A second line changed in both filings but failed the quarter checks.
@@ -135,7 +140,7 @@ def _decision(doc, i, js, line, name, reason, direct):
     if (_at(a, "fieldSrc", i) or {}).get(name, "sec") != "sec":
         return "non-SEC"
     basis = _at(a, BASIS, i) or {}
-    if basis.get("accn") and basis["accn"] != line["accn"]:
+    if basis.get("accn") and basis["accn"] not in (line["accn"], *line["repeatedAnnualAccns"]):
         return "different-annual-filing"
     # The interim refresh may have locked the original 10-K and its original
     # derived Q4 together. Only this exact pair can advance under that lock.

@@ -79,6 +79,27 @@ class RecastFourthTest(unittest.TestCase):
         replay["quarterly"]["values"]["revenue"][-1] = 5006*M
         self.assertEqual(fin.keep_filed_loss_signs(replay, TODAY)["quarterly"]["values"]["revenue"][-1], 5006*M)
 
+    def test_two_disclosed_fourths_and_later_unchanged_annual(self):
+        doc, payload = sample()
+        del payload["facts"]["us-gaap"]["OperatingIncomeLoss"]
+        rows = points(payload)
+        # FMC-like. The issuer discloses Q4 under both scopes. The latest
+        # annual is a reprint of the second scope, not another recast.
+        original = {**rows[5], "start": "2024-10-01", "val": 5891*M}
+        recast = {**rows[11], "start": "2024-10-01", "val": 5005*M}
+        later = {**rows[11], "filed": "2026-12-01", "fy": 2026, "accn": f"{CIK}-26-000004"}
+        rows.extend([original, recast, later])
+        doc["annual"]["secFilingBasis"] = [{"accn": later["accn"]}]
+        result, _ = review(doc, payload, TODAY)
+        self.assertEqual(result["quarterly"]["values"]["revenue"][-1], 5005*M)
+        self.assertEqual(result["quality"]["revisions"][0]["directAccn"], recast["accn"])
+        self.assertEqual(review(result, payload, TODAY)[0], result)
+        recast["val"] += M
+        self.assertEqual(review(doc, payload, TODAY)[0], doc)
+        recast["val"] -= M
+        doc["quarterly"]["values"]["revenue"][-1] = original["val"]
+        self.assertEqual(review(doc, payload, TODAY)[0], doc)
+
     def test_gff_gross_and_jack_loss_turning_to_profit(self):
         for name, tag, sales, companion in [
                 ("grossProfit", "GrossProfit",
