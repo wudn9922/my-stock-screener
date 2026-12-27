@@ -83,6 +83,46 @@ class DebtProofTests(unittest.TestCase):
             with self.subTest(tags=tags):
                 self.assertEqual(self.select(case(tags)), (None, "incomplete-filing-debt"))
 
+    def approximate(self, tags, **changes):
+        facts = case(tags)
+        for tag, value in changes.items():
+            add(facts, tag, value, accn=f"{CIK}-26-000099", filed="2026-11-12")
+        total = debt.Debts(facts).approximate(DAY, ("annual", "quarterly"))
+        return total and (total.value, total.tags)
+
+    def test_a_new_period_keeps_the_filed_lines_when_no_larger_borrowing_contradicts_them(self):
+        # AMZN, 10-Q of 2026-09-30: the gross amount of the notes is not another debt.
+        self.assertEqual(self.approximate({debt.NONCURRENT: 173_125*M, debt.MATURITIES: 6827*M, debt.SHORT: 380*M,
+                                           debt.LONG: 180_887*M}),
+                         (180_332*M, (debt.NONCURRENT, debt.MATURITIES, debt.SHORT)))
+        # JNJ and GAP: no line for what is due within a year. A filed zero is a filed zero (AEO).
+        self.assertEqual(self.approximate({debt.NONCURRENT: 35_799*M, debt.SHORT: 8852*M}),
+                         (44_651*M, (debt.NONCURRENT, debt.SHORT)))
+        self.assertEqual(self.approximate({debt.NONCURRENT: 1493*M}), (1493*M, (debt.NONCURRENT,)))
+        self.assertEqual(self.approximate({debt.LONG: 0}), (0, (debt.LONG,)))
+        # DVN: the same current line under two names is counted once.
+        self.assertEqual(self.approximate({debt.NONCURRENT: 9814*M, debt.MATURITIES: 822*M, debt.SHORT: 822*M,
+                                           debt.LONG: 10_636*M}), (10_636*M, (debt.NONCURRENT, debt.MATURITIES)))
+
+    def test_filed_lines_refuted_by_a_larger_borrowing_stay_empty(self):
+        for tags in ({debt.NONCURRENT: 1.716*M, debt.LONG: 152.395*M},                          # RKLB
+                     {debt.LONG: 23*M, debt.TOTAL: 16_843*M},                                   # MAR
+                     {debt.NONCURRENT: 231.889*M, "ConvertibleDebtNoncurrent": 1467.377*M},     # KNX
+                     {debt.MATURITIES: 100*M}, {debt.CURRENT: 15*M},                            # a current part alone
+                     {debt.LONG: 85*M, "OperatingLeaseLiability": 85*M},
+                     {debt.LONG: 2660*M, debt.SHORT: 19_480*M, "SecuritiesLoanedGross": 1*M}):  # HOOD: collateral
+            with self.subTest(tags=tags):
+                self.assertIsNone(self.approximate(tags))
+        # ... also when only another filing of the same day names it
+        self.assertIsNone(self.approximate({debt.LONG: 23*M, debt.SHORT: 1*M}, **{debt.TOTAL: 6843*M}))
+
+    def test_parser_marks_the_approximate_balance(self):
+        facts = company([Q1, Q2, {**Q3, debt.FIELD: 900*M}], YEARS)
+        parsed = sec_parse.extract_periods(facts)
+        self.assertEqual(parsed.quarterly[-1]["values"][debt.FIELD], 900*M)
+        self.assertIn("debt-approx", parsed.period_issues["quarterly", parsed.quarterly[-1]["end"]])
+        self.assertIsNone(parsed.quarterly[-1]["extra"].get(debt.NOTE))
+
     def test_conflicting_filings_dont_bypass_the_unit_guard(self):
         facts = case({debt.TOTAL: 200})
         add(facts, debt.TOTAL, 200000, accn=f"{CIK}-26-000099", filed="2026-11-10")

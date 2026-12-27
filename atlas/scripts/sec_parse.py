@@ -1046,9 +1046,11 @@ def _instant_fields(facts, end, pools, values, used, issues, orders, extra):
                 used[name] = [concept]
                 break
     debt, reason = facts.debt.select(end, pools, _OFFSETS)
+    if debt is None and reason in ("incomplete-filing-debt", "financial-funding-basis"):
+        debt = facts.debt.approximate(end, pools, _OFFSETS)
     if debt is not None:
         values["totalDebt"], used["totalDebt"] = debt.value, list(debt.tags)
-        if debt.method == "reported-long-term-explicit-zero-current":
+        if debt.method in ("reported-long-term-explicit-zero-current", "filed-lines-approximate"):
             issues.add("debt-approx")
     elif reason:
         extra[sec_total_debt.NOTE] = reason

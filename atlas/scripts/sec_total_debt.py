@@ -46,6 +46,10 @@ ANNUAL = frozenset(("10-K", "10-K/A", "10-KT", "10-KT/A"))
 QUARTERLY = frozenset(("10-Q", "10-Q/A"))
 ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
 
+# A gross amount in the notes may exceed the carrying amount by the issuance costs or a
+# convertible's discount. Beyond this ratio another borrowing is missing from the sum.
+GROSS_ALLOWANCE = 1.1
+
 # In these three original balance sheets, LongTermDebt is the *separate*
 # "Convertible senior notes, net" line, not a parent of LongTermDebtNoncurrent
 # ("Long-term borrowings, net"). No short-term borrowings are shown; the 10-K
@@ -300,6 +304,41 @@ def full_total(filing, cik):
     return None
 
 
+def filed_lines(filing):
+    """The borrowing lines of one balance sheet, added up without counting a part twice.
+
+    Not proof of the whole: used only for a period that has no value yet, and marked
+    "debt-approx". Most 10-Qs list just a noncurrent line because nothing is due
+    within a year, or repeat the debt before issuance costs in a note (AMZN, JNJ, GAP).
+    """
+    p = filing.parts
+    if operating_alias_of_borrowings(p):
+        return None
+    if NONCURRENT in p:
+        base, maturities = NONCURRENT, (MATURITIES,)
+    elif LONG in p:
+        base, maturities = LONG, ()         # includes the current maturities
+    elif CAPITAL_NONCURRENT in p:
+        base, maturities = CAPITAL_NONCURRENT, (MATURITIES, CAPITAL_CURRENT)
+    else:
+        return None                         # a current part alone is never the debt
+    if base != LONG and CURRENT in p:
+        tags = (base, CURRENT)
+    else:
+        due = next((tag for tag in maturities if tag in p), None)
+        short = next((tag for tag in (SHORT, PAPER) if tag in p), None)
+        if due and short and close(p[due], p[short]):
+            short = None                    # one line under two names (IBM)
+        tags = tuple(tag for tag in (base, due, short) if tag)
+    result = Total(filing, tags, "filed-lines-approximate")
+    return result if known_limit(result.value, p) else None
+
+
+def operating_alias_of_borrowings(parts):
+    return any(parts.get(tag, 0) > 0 and operating_alias(parts[tag], parts)
+               for tag in (NONCURRENT, LONG, CAPITAL_NONCURRENT))
+
+
 def known_limit(value, parts):
     for tag in ("Liabilities", "Assets"):
         # Some issuers report negative equity, so assets alone is not a cap
@@ -319,6 +358,7 @@ class Debts:
         gaap = (payload.get("facts") or {}).get("us-gaap") or {}
         gaap = gaap if isinstance(gaap, dict) else {}
         self.finance = independent_funding or financial_scope(gaap, payload.get("sic"))
+        self.broker = any(tag in gaap for tag in BROKER_TAGS)      # collateral is tagged as short-term borrowing (HOOD)
         self.by_date = defaultdict(list)
         filings = defaultdict(lambda: defaultdict(set))
         reorganizing = set()
@@ -393,6 +433,24 @@ class Debts:
                         return latest, None
                     return None, "conflicting-filing-balances"
         return None, "incomplete-filing-debt" if seen else None
+
+
+    def approximate(self, day, pools, offsets=(0,)):
+        """filed_lines of the fullest balance sheet of the day, unless any filing of that day names a larger borrowing."""
+        for pool in pools:
+            for delta in offsets:
+                findings = self.filings(day + timedelta(days=delta), pool)
+                if not findings:
+                    continue
+                if any(f.reorganization for f in findings):
+                    return None
+                fullest = max(findings, key=lambda f: (sum(tag in f.parts for tag in DEBT_TAGS), f.filed, f.accession))
+                total = filed_lines(fullest)
+                if total is None or self.broker and any(fullest.parts[tag] for tag in total.tags if tag == SHORT):
+                    return None
+                largest = max(f.parts.get(tag, 0) for f in findings for tag in DEBT_TAGS)
+                return total if largest <= total.value * GROSS_ALLOWANCE else None
+        return None
 
 
 def active(document):

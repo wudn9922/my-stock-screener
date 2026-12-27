@@ -67,12 +67,7 @@ class ProvisionalTests(unittest.TestCase):
         for debt, kept in ((23_000_000, True), (9_000_000_000, False)):
             with self.subTest(debt=debt):
                 yahoo, filed = dict(Q3, totalDebt=17_678_000_000), dict(Q3, totalDebt=debt)
-                facts = company([Q2, filed], YEARS)
-                # Keep this assertion about the #1149 relative-size guard,
-                # independently of whether the SEC tags describe a complete balance.
-                facts["facts"]["us-gaap"]["DebtCurrent"] = {"units": {"USD": [
-                    {**points(facts, "totalDebt")[0], "val": 0}]}}
-                result, reason = append_quarters(provisional(Q2, yahoo), "TEST", CIK, facts, NOW)
+                result, reason = append_quarters(provisional(Q2, yahoo), "TEST", CIK, company([Q2, filed], YEARS), NOW)
                 self.assertIsNone(reason)
                 q = result["quarterly"]
                 self.assertEqual(q["values"]["totalDebt"][-1], 17_678_000_000 if kept else debt)
