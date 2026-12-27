@@ -44,6 +44,86 @@ class ReportedTrend(unittest.TestCase):
         self.write("BAD", {"quarterly": {"end": ENDS[:3], "values": {}}})
         self.assertIsNone(pe.reported_trend("BAD", self.root))
 
+    def capex_trend(self, capex, *, symbol="1234.TWO", ends=None, revenue=None):
+        ends = ends or ["2024-06-30", "2024-09-30", "2024-12-31", "2025-03-31",
+                        "2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31"]
+        values = dict(revenue=[100] * len(ends) if revenue is None else revenue,
+                      operatingIncome=[15] * len(ends), capex=capex)
+        self.write(symbol, {"quarterly": {"end": ends, "values": values}})
+        return pe.reported_trend(symbol, self.root)
+
+    def test_tw_negative_q4_is_not_an_individual_outlay(self):
+        trend = self.capex_trend([6, 8, 10, 4, 10, 12, -4, 13])
+        q4 = trend[1]
+        self.assertEqual(q4["end"], "2025-12-31")
+        self.assertNotIn("capexToRevenue", q4)
+        self.assertNotIn("capexYoY", q4)
+        self.assertEqual(q4["fourQuarterCapexToRevenue"], "5.5%")
+        self.assertNotIn("fourQuarterCapexYoY", q4)  # only 3 available quarters in the base
+        self.assertEqual(trend[0]["capexToRevenue"], "13.0%")  # ordinary quarter untouched
+        self.assertEqual(trend[0]["capexYoY"], "+225.0%")
+
+    def test_tw_latest_negative_uses_both_complete_windows_across_years(self):
+        # Latest trailing window is Q2-Q4 2025 + Q1 2026, not a calendar-year total.
+        latest = self.capex_trend([6, 8, -2, 4, 10, 12, 14, -4])[0]
+        self.assertNotIn("capexToRevenue", latest)
+        self.assertNotIn("capexYoY", latest)
+        self.assertEqual(latest["fourQuarterCapexToRevenue"], "8.0%")  # (10+12+14-4)/400
+        self.assertEqual(latest["fourQuarterCapexYoY"], "+100.0%")  # 32/16−1
+
+    def test_tw_negative_base_does_not_turn_into_quarterly_growth(self):
+        latest = self.capex_trend([6, 8, 10, -4, 10, 12, -4, 13])[0]
+        self.assertEqual(latest["capexToRevenue"], "13.0%")
+        self.assertNotIn("capexYoY", latest)
+        self.assertEqual(latest["fourQuarterCapexToRevenue"], "7.8%")
+        self.assertEqual(latest["fourQuarterCapexYoY"], "+55.0%")
+
+    def test_tw_missing_quarter_or_amount_does_not_create_a_total(self):
+        for latest in (
+            self.capex_trend([6, 8, -2, 4, 10, None, 14, -4])[0],
+            self.capex_trend([6, 8, -2, 4, 10, 14, -4], ends=[
+                "2024-06-30", "2024-09-30", "2024-12-31", "2025-03-31",
+                "2025-06-30", "2025-12-31", "2026-03-31"])[0],
+            self.capex_trend([6, 8, -2, 4, 10, 12, 14, -4], revenue=[100] * 6 + [None, 100])[0],
+            self.capex_trend([6, 8, -2, 4, 10, 12, 14, -4], ends=[
+                "2024-06-30", "2024-09-30", "2024-12-31", "2025-03-31",
+                "2025-06-30", "2025-06-30", "2025-12-31", "2026-03-31"])[0],
+        ):
+            with self.subTest(latest=latest):
+                self.assertFalse(any("capex" in key.lower() for key in latest))
+        latest = self.capex_trend([6, None, -2, 4, 10, 12, 14, -4])[0]
+        self.assertEqual(latest["fourQuarterCapexToRevenue"], "8.0%")
+        self.assertNotIn("fourQuarterCapexYoY", latest)
+
+    def test_tw_exactly_four_quarters_need_no_year_ago_filing_for_the_total(self):
+        latest = self.capex_trend([10, 12, 14, -4], ends=[
+            "2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31"])[0]
+        self.assertEqual(latest["fourQuarterCapexToRevenue"], "8.0%")
+        self.assertNotIn("fourQuarterCapexYoY", latest)
+
+    def test_tw_negative_total_is_not_a_spending_ratio(self):
+        latest = self.capex_trend([6, 8, 10, 4, 1, 2, 3, -10])[0]
+        self.assertFalse(any("capex" in key.lower() for key in latest))
+
+    def test_us_sign_convention_and_quarterly_growth_are_unchanged(self):
+        latest = self.capex_trend([-6, -8, -10, -4, -10, -12, -14, -8], symbol="US")[0]
+        self.assertEqual(latest["capexToRevenue"], "8.0%")
+        self.assertEqual(latest["capexYoY"], "+100.0%")
+        self.assertFalse(any(key.startswith("fourQuarterCapex") for key in latest))
+
+    def test_tw_prompt_never_treats_the_signed_total_as_a_quarter_or_loss_size(self):
+        self.capex_trend([6, 8, -2, 4, 10, 12, 14, -4], symbol="1234.TW")
+        public = dict(symbol="1234.TW", market="TW", companyName="Example", baseline=BASELINE)
+        news = [{"url": "https://news.google.com/rss/articles/x", "date": "2026-12-10", "title": "Example headline"}]
+        with patch.object(pe, "FINANCIALS", self.root):
+            prompt, _, _ = pe.build_prompt(public, news, None)
+        sent = json.loads(prompt.split(" Input:\n")[1])
+        trend = sent["company"]["reportedTrend"][0]
+        self.assertNotIn("capexToRevenue", trend)
+        self.assertNotIn("capexYoY", trend)
+        self.assertEqual(trend["fourQuarterCapexToRevenue"], "8.0%")
+        self.assertEqual(sent["quantitativeSources"], [])
+
     def test_the_lines_that_moved_net_income_are_named(self):
         def file(symbol, currency="TWD", **latest):
             old = dict(grossProfit=10e8, operatingIncome=5e8, pretaxIncome=7e8, netIncome=6e8)
