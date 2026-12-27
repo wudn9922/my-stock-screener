@@ -96,6 +96,69 @@ class Quarters(unittest.TestCase):
         d["quarterly"]["end"].append("2026-11-28")
         self.assertIsNone(q.target_for(d, "2026-11-30", nearby=True))
 
+    def test_saved_normalized_quarter_proof_rechecks_exact_date_without_refetch(self):
+        d = financial(end="2026-09-30", filed="2026-11-03")
+        quarter = d["quarterly"]
+        quarter["epsFiling"] = [None]
+        quarter["values"]["epsDiluted"] = [0.56]
+        quarter["fy"] = [2026]
+        exhibit = {
+            "filed": "2026-11-03",
+            "accession": ACC,
+            "url": URL,
+            "html": sample_table()
+            .replace("October 31", "September 27")
+            .replace("2.47", "0.56")
+            .replace("4.14", "0.87"),
+        }
+        today = "2026-12-27"
+        target = q.target_for(d, "2026-09-30")
+        self.assertIsNone(target["secEnd"])
+        saved, why = q.prove(target, d, [exhibit], today)
+        self.assertIsNone(why)
+        self.assertEqual(saved["adjusted"], 0.87)
+        self.assertEqual(saved["sources"][0]["evidence"]["sourceEnd"], "2026-09-27")
+
+        # Not a changed EPS or split: the later exact date alone contradicts
+        # the archived proof, and the original evidence must survive.
+        quarter["secEnd"] = ["2026-09-28"]
+        hidden = q.project(saved, d, today)
+        self.assertIsNone(hidden["adjusted"])
+        self.assertEqual(hidden["sources"], saved["sources"])
+        self.assertEqual(hidden["basisStatus"], "filed-GAAP-anchor-changed")
+        self.assertEqual(q.project(hidden, d, today), hidden)
+
+        quarter["secEnd"] = ["2026-09-27"]
+        self.assertEqual(q.project(hidden, d, today), saved)
+
+        # Conflicting exact witnesses must make the target unprovable even
+        # when one of them agrees with the release.
+        quarter["epsFiling"] = [
+            {"form": "10-Q", "end": "2026-09-28", "filed": "2026-11-03"}
+        ]
+        self.assertIsNone(q.target_for(d, "2026-09-30"))
+        self.assertIsNone(q.project(saved, d, today)["adjusted"])
+        quarter["epsFiling"][0]["end"] = "2026-09-27"
+        self.assertEqual(q.project(hidden, d, today), saved)
+
+    def test_saved_fiscal_quarter_label_without_exact_date_stays_uninferred(self):
+        d = financial()
+        exhibit = {
+            "filed": "2026-12-03",
+            "accession": ACC,
+            "url": URL,
+            "html": sample_table().replace(
+                "Three months ended October 31, 2026", "Third Quarter 2027"
+            ),
+        }
+        today = "2026-12-27"
+        saved, why = q.prove(q.target_for(d, "2026-10-31"), d, [exhibit], today)
+        self.assertIsNone(why)
+        self.assertEqual(saved["adjusted"], 4.14)
+        self.assertIsNone(saved["sources"][0]["evidence"]["sourceEnd"])
+        d["quarterly"]["epsFiling"][0]["end"] = "2026-10-30"
+        self.assertEqual(q.project(saved, d, today), saved)
+
     def test_no_foreign_currency_or_unproved_depositary_basis(self):
         d = financial()
         self.assertTrue(q.eligible("EXAMPLE", d))

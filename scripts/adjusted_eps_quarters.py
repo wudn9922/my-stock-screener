@@ -196,6 +196,13 @@ def still_proven(record, doc, target, source, factor):
     # A restored/rewritten local accounting anchor must not bless an old proof forever.
     if not target:
         return False
+    # A normalized month-end can acquire an exact filing date later. Preserve
+    # the original exhibit, but do not carry its number into a different quarter
+    # merely because the GAAP anchor remained numerically identical.
+    source_end = day(source["evidence"].get("sourceEnd"))
+    target_end = day(target.get("secEnd"))
+    if source_end and target_end and source_end != target_end:
+        return False
     matched = False
     for w in source["evidence"].get("witnesses", []):
         digits, printed = w.get("digits"), w.get("printed")
