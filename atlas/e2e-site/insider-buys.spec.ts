@@ -103,3 +103,64 @@ test('partial first SEC report shows coverage warning instead of a negative find
   await expect(card).toContainText('未列出不代表沒有買進');
   await expect(card.getByText('近 90 天未查到符合條件的買進。')).toHaveCount(0);
 });
+
+
+const limitedCoverage = {
+  status: 'limited', reason: null, expectedIndexDays: 63, readIndexDays: 63, missingIndexDates: [],
+  indexedFilings: 1000, unavailableFilings: 4, unattributedFilings: 3, unconfirmedSymbols: ['META'],
+};
+function coverageGroup(siteReport: ReturnType<typeof buildReport>) {
+  const group = (siteReport.groups as { market: string; key: string; items: unknown[] }[]).find(group => group.market === 'US')!;
+  group.items = ['AAPL', 'META', 'NVDA'].map(symbol => ({
+    symbol, name: symbol, status: 'matched', close: 100, changePct: 1,
+    maList: [20], maValues: { 20: 95 }, asOf: siteReport.reportDate,
+  }));
+  return group.key;
+}
+
+test('limited SEC coverage filters verified peers, not an issuer with its own unavailable filing', async ({ page }) => {
+  const site = buildReport(3);
+  const group = coverageGroup(site);
+  await mockSite(page, { report: site });
+  await page.route('**/report/insider-buys-us.json', route => route.fulfill({ json: {
+    ...report, incomplete: true, filterCoverage: limitedCoverage, stocks: { ...report.stocks, META: report.stocks.AAPL },
+  } }));
+  await page.goto(`./?page=screener&group=${group}`);
+  await expect(page.locator('.screener-row')).toHaveCount(3);
+  await page.getByRole('button', { name: '篩選條件', exact: true }).click();
+  const sheet = page.getByRole('dialog', { name: '篩選條件' });
+  await expect(sheet.getByText('少數申報未確認，僅列已確認達標股票。', { exact: false })).toBeVisible();
+  const toggle = page.getByRole('switch', { name: '近 30 天內部人集體買進' });
+  await sheet.locator('label.fs-switch').filter({ has: toggle }).click();
+  await expect(toggle).toBeChecked();
+  await sheet.getByRole('button', { name: '套用（1 檔）' }).click();
+  await expect(page.locator('.screener-row')).toHaveCount(1);
+  await expect(page.locator('.screener-row')).toContainText('AAPL');
+  await expect(page.locator('.screener-row').filter({ hasText: 'META' })).toHaveCount(0);
+
+  await page.goto('./?page=financials&symbol=META');
+  const card = page.getByRole('article', { name: '美股內部人買進' });
+  await expect(card).toContainText('此公司部分申報未確認，暫不判定集體買進');
+  await expect(card.getByText('近 30 天內部人集體買進', { exact: true })).toHaveCount(0);
+  await expect(card.getByText('近 90 天未查到符合條件的買進。')).toHaveCount(0);
+});
+
+for (const [description, coverage, reason] of [
+  ['missing index date', { ...limitedCoverage, status: 'blocked', reason: 'index-gap',
+    readIndexDays: 62, missingIndexDates: [seen] }, 'SEC 每日申報索引尚有缺日'],
+  ['too many unattributed filings', { ...limitedCoverage, status: 'blocked', reason: 'filing-limit',
+    unavailableFilings: 12, unattributedFilings: 12 }, 'SEC 未核實申報過多'],
+] as const) {
+  test(`pauses the applied insider filter with a ${description} and never shows unfiltered rows`, async ({ page }) => {
+    const site = buildReport(3);
+    const group = coverageGroup(site);
+    await mockSite(page, { report: site });
+    await page.route('**/report/insider-buys-us.json', route => route.fulfill({ json: {
+      ...report, incomplete: true, filterCoverage: coverage,
+    } }));
+    await page.goto(`./?page=screener&group=${group}&f=ib%3A1`);
+    const alert = page.getByRole('alert').filter({ hasText: reason });
+    await expect(alert).toContainText('暫停集體買進篩選');
+    await expect(page.locator('.screener-row')).toHaveCount(0);
+  });
+}

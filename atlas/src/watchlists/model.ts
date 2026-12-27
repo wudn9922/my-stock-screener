@@ -1,4 +1,4 @@
-import type { InsiderBuys } from '../report/insiderBuys';
+import { insiderClusterStatus, type InsiderBuys } from '../report/insiderBuys';
 import type { MonthlyRevenueFile } from '../report/monthlyRevenue';
 import { z } from 'zod';
 import type { GroupItem } from '../report/schema';
@@ -81,6 +81,12 @@ export function evaluateWatchlist(
   const availability = filterAvailability(items, { market: list.market, growth, growthLoading: false, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys });
   const blocked = activeChips(filters, availability, list.market, !!fixedMAs && Object.keys(fixedMAs).length > 0).find((chip) => chip.unavailable);
   if (blocked) throw new Error(`${blocked.label}：${blocked.unavailable}。保留上次清單，待資料恢復後再比較。`);
+  if (filters.insiderCluster && insiderBuys?.filterCoverage?.status === 'limited') {
+    const previous = list.lastViewed ?? (list.lastOpenedAt !== null ? list.history.at(-1) : undefined);
+    if (previous?.members.some(({ symbol }) => insiderClusterStatus(insiderBuys, symbol) === null)) {
+      throw new Error('部分上次入選股票的 SEC 申報未確認，保留上次清單，暫不判定出榜。');
+    }
+  }
   const source = items.filter((item) => item.status !== 'failed');
   if (list.kind === 'manual') {
     const found = new Set(source.map((item) => item.symbol));

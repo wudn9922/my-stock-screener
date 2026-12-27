@@ -1,3 +1,4 @@
+import { insiderCoverageNotice } from '../report/insiderBuys';
 import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
 import { PageFooterNote } from '../ui/PageFooterNote';
 // Keep the original stylesheet order even when display controls live in child modules.
@@ -257,7 +258,7 @@ function ScreenerView({
         availability={availability}
         countFor={countFor}
         valuationStatusFor={valuationStatusFor}
-        insiderAsOf={insiderBuys?.asOf}
+        insiderNotice={insiderCoverageNotice(insiderBuys)}
         retryPe={peFigures === null ? retryPe : undefined}
         retryPeRiver={peRiver === null ? retryPeRiver : undefined}
         growth={growth}
