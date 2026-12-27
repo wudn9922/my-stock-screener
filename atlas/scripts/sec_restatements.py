@@ -352,6 +352,8 @@ def _direct_eps(payload, end, field, value):
 
 def same_basis(year, pieces):
     """Legacy rows have no marker: default-off behavior is exactly unchanged."""
+    if any(((p.get("extra") or {}).get("yearBasis") or {}).get("epsDiluted") for p in (year, *pieces)):
+        return False
     basis = year.get("extra", {}).get(BASIS)
     if basis is None or not basis.get("restated"):
         return True

@@ -139,6 +139,8 @@ export interface FinancialSeries {
   src: PeriodSource[];
   /** Per-period EPS grade and filing dates; absent in files written before grading. */
   epsQuality?: (EpsQuality | null)[];
+  /** Only fields listed here are incompatible across the fiscal year. */
+  yearBasis?: (Partial<Record<'revenue' | 'netIncome' | 'epsDiluted', string>> | null)[];
   /** The fourth quarter's EPS is the year minus the first three quarters, not a figure of the company (markQ4Difference). */
   q4EpsDifference?: (Q4EpsDifference | null)[];
   values: Record<RawField, (number | null)[]>;
@@ -404,6 +406,15 @@ export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false): Fi
       const added = recordOf(lineTotals[index]);
       (out.addedEps ??= []).push([added.epsBasic, added.epsDiluted].some((tags) => typeof tags === 'string' && tags.includes('+')));
     }
+    if (Array.isArray(block.yearBasis) && block.yearBasis.length === ends.length) {
+      const mark = recordOf(block.yearBasis[index]);
+      const fields: Partial<Record<'revenue' | 'netIncome' | 'epsDiluted', string>> = {};
+      for (const key of ['revenue', 'netIncome', 'epsDiluted'] as const) {
+        const reason = mark[key];
+        if (typeof reason === 'string' && reason) fields[key] = reason;
+      }
+      (out.yearBasis ??= []).push(fields.revenue || fields.netIncome || fields.epsDiluted ? fields : null);
+    }
     const year = finiteOrNull(fy[index]);
     out.fy.push(year !== null && Number.isInteger(year) ? year : null);
     const quarter = finiteOrNull(fq[index]);
@@ -547,7 +558,7 @@ function markQ4Difference(history: FinancialHistory, file: { quarterly: unknown;
     .flatMap((item) => (item.period === 'quarterly' && item.field === 'epsDiluted' ? [item.end] : [])));
   const marks = quarterly.end.map((end, index): Q4EpsDifference | null => {
     const at = stored.get(end), eps = quarterly.values.epsDiluted[index] ?? null, fiscal = quarterly.fy[index] ?? null;
-    if (at === undefined || eps === null || fiscal === null || quarterly.fq[index] !== 4) return null;
+    if (quarterly.yearBasis?.[index]?.epsDiluted || at === undefined || eps === null || fiscal === null || quarterly.fq[index] !== 4) return null;
     const noted = (name: string) => arrayOf(block[name])[at];
     if (noted('derived') !== 1 || recordOf(noted('epsQuality')).epsDiluted !== 'Y' || corrected.has(end) ||
         ['epsFiling', 'epsClass', 'fieldSrc'].some((name) => Object.keys(recordOf(noted(name))).length > 0) ||
@@ -555,6 +566,7 @@ function markQ4Difference(history: FinancialHistory, file: { quarterly: unknown;
     const year = annual.fy.indexOf(fiscal);
     const quarters = [1, 2, 3].map((fq) => quarterly.fy.findIndex((value, i) => value === fiscal && quarterly.fq[i] === fq));
     if (year < 0 || annual.fy.lastIndexOf(fiscal) !== year || quarters.includes(-1)) return null;
+    if (annual.yearBasis?.[year]?.epsDiluted || quarters.some(i => quarterly.yearBasis?.[i]?.epsDiluted)) return null;
     const rest = (field: 'epsDiluted' | 'dilutedShares', times: number) => {
       const values = [annual.values[field][year] ?? null, ...quarters.map((i) => quarterly.values[field][i] ?? null)];
       return values.reduce((sum, value, i) => (sum === null || value === null ? null : i ? sum - value : value * times), 0);
