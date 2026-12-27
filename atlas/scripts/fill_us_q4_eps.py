@@ -15,6 +15,8 @@ those stored figures or the rules change, or while the release may still come. N
 Last in the queue are the fourth quarters that hold the year minus the first three quarters. That is not what the company
 filed (its share counts differ, every quarter is rounded): the filed value replaces it, under the same rules, and the old
 one stays in quality.revisions. First among them are those that a second calculation does not agree with (doubtful).
+
+The quarters up to 2026 were read in one pass; us_q4_eps_receipts holds what it found and is applied before SEC is asked.
 """
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -30,6 +32,7 @@ import build_financials as fin
 from build_valuation_us import write_atomic
 from refresh_sec_eps_gaps import eligible
 import sec_client
+import us_q4_eps_receipts as receipts
 
 RULES = 1                       # raise it when a change of the parser can answer cells it refused
 LEDGER = "../.cache/us-q4-eps.json"
@@ -219,6 +222,20 @@ def take_out(document, cell, found, today):
                               "why": "derived", "accn": found["accession"], "filed": found["filingDate"]})
 
 
+def fill(document, cell, found, today):
+    """Writes an accepted answer → the names of the fields it filled."""
+    fields = [name for name, known in zip(EPS, (cell["eps"], cell["basic"]), strict=True) if known is None and found[name] is not None]
+    take_out(document, cell, found, today)
+    releases.apply_fill(document, {cell["end"]: found})
+    return fields
+
+
+def store(path, document, now):
+    fin.read_sections(document)
+    document["generatedAt"] = now.isoformat().replace("+00:00", "Z")
+    write_atomic(str(path), document)
+
+
 def ask_company(sec, cik, document, asked, note, today=None):
     """Fills document in place; note(cell, why, fields) after each answered quarter: a later failure keeps the answers."""
     filings = releases.filing_rows(sec, cik, windows=windows(cell["end"] for cell in asked))
@@ -228,13 +245,31 @@ def ask_company(sec, cik, document, asked, note, today=None):
             return (year[0], *(None if eps is None else eps * factor for eps in year[1:]))
         found, why = releases.find_quarter(sec, cik, filings, cell["end"], cell["target"], annual=cell["year"][0], year_of=basis)
         found, why = answer(document, cell, found) if found else (None, CODES.get(why, "table-refused"))
-        fields = []
-        if found:
-            fields = [name for name, known in zip(EPS, (cell["eps"], cell["basic"]), strict=True)
-                      if known is None and found[name] is not None]
-            take_out(document, cell, found, today or datetime.now(timezone.utc).date().isoformat())
-            releases.apply_fill(document, {cell["end"]: found})
-        note(cell, why, fields)
+        note(cell, why, fill(document, cell, found, today or datetime.now(timezone.utc).date().isoformat()) if found else [])
+
+
+def apply_receipts(out, ledger, now):
+    """Fills what the one-time pass read → [(symbol, end, fields)], and notes in the ledger what it could not prove."""
+    done, book = [], receipts.book()
+    for symbol in sorted({*book["filled"], *book["refused"]}):
+        path = out / f"{symbol}.json"
+        state, document = fin.load_document(path, symbol)
+        if state != "ok" or not eligible(document, symbol) or not (document.get("quarterly") or {}).get("end"):
+            continue
+        items, answers = ledger["items"].setdefault(symbol, {}), []
+        for cell in list(cells(document)):
+            end, mark = cell["end"], compared_with(document, cell)
+            found, why = receipts.filled(symbol, end, mark), receipts.refused(symbol, end, mark)
+            if found and not any(fin.refuted(document, "quarterly", end, name, found[name]) for name in EPS):
+                answers.append((cell, found))
+            elif why and (items.get(end) or {}).get("of") != mark:
+                items[end] = why
+        for cell, found in answers:
+            done.append((symbol, cell["end"], fill(document, cell, found, now.date().isoformat())))
+            items.pop(cell["end"], None)
+        if answers:
+            store(path, document, now)
+    return done
 
 
 def queue(out, ledger, today):
@@ -271,7 +306,10 @@ def queue(out, ledger, today):
 
 def run(sec, out, ledger, save, now):
     """→ ([(symbol, end, fields)], reasons of this run, quarters left, why it stopped early or None)."""
-    today, done, reasons, failures = now.date(), [], Counter(), 0
+    today, reasons, failures = now.date(), Counter(), 0
+    done = apply_receipts(out, ledger, now)
+    if done:
+        print(f"US Q4 EPS from the releases read on {receipts.book()['checkedOn']}: {len(done)} quarters filled")
     waiting = queue(out, ledger, today)
     left = sum(len(asked) for _, asked in waiting)
     derived = sum(len(asked) for _, asked in waiting if asked[0]["filled"])
@@ -312,9 +350,7 @@ def run(sec, out, ledger, save, now):
                 if cell["end"] not in answered:
                     note(cell, UNREADABLE)
         if filled:
-            fin.read_sections(document)
-            document["generatedAt"] = now.isoformat().replace("+00:00", "Z")
-            write_atomic(str(path), document)
+            store(path, document, now)
             done += filled
         left -= len(answered)
         failures = failures + 1 if failed else 0
