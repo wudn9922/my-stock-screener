@@ -686,6 +686,94 @@ def owns_field(doc, kind, peer, field, old, facts, cik, book):
     return None
 
 
+def closing_quarters(doc, facts, cik, shared_cik, today):
+    """The fourth quarter of a year whose earlier quarters this review corrected.
+
+    It was either the year less the refuted quarters or itself the next year's, and no equal pair marks it. Corrected
+    only to the figure printed in the year's own 10-K, and an amount only when it is also the year less the nine
+    months now stored. Per-share figures need that filing's own revenue and net income of the quarter to be the
+    stored ones."""
+    q = doc["quarterly"]
+    receipts = [r for r in (doc.get("quality") or {}).get("revisions") or [] if r.get("kind") == KIND and r["period"] == "quarterly"]
+    touched = defaultdict(set)
+    for r in receipts:
+        if r["end"] in q["end"]:
+            i = q["end"].index(r["end"])
+            if cell(q, "fq", i) in (1, 2, 3) and cell(q["values"], r["field"], i) == r["new"]:
+                touched[cell(q, "fy", i)].add(r["field"])
+    events = []
+    for fy in sorted(touched):
+        quarters, _ = subsections(doc, fy)
+        if 4 not in quarters:
+            continue
+        i = quarters[4]
+        end = exact_end(q, i)
+        acc = facts.current(end, {"10-K", "20-F"})
+        fields = {}
+        # Amounts first: they decide whether the per-share figures of this filing are on the stored basis.
+        for field in sorted(q["values"], key=lambda f: f in PER_SHARE):
+            old, printed = cell(q["values"], field, i), facts.reading(acc, end, 1, field)
+            if not number(old) or not printed or printed[1] == old:
+                continue
+            if field in PER_SHARE:
+                pair = [facts.reading(acc, end, 1, f) for f in PAIR]
+                if (
+                    shared_cik
+                    or not touched[fy] & set(PAIR)
+                    or not shares_ok(doc, end)
+                    or any(not v or v[1] != cell(q["values"], f, i) for f, v in zip(PAIR, pair, strict=True))
+                ):
+                    continue
+                proof = quarter_basis(doc, field, facts, fy, 4, set())
+            elif field in touched[fy]:
+                proof = quarter_basis(doc, field, facts, fy, 4, set())
+            else:
+                continue
+            if not proof or proof["value"] != printed[1]:
+                continue
+            if any(
+                r.get("field") == field
+                and r.get("end") == q["end"][i]
+                and r.get("period") == "quarterly"
+                and r.get("old") == proof["value"]
+                and r.get("new") != r.get("old")
+                and r.get("kind") not in {"restated", "basis-unrestated"}
+                for r in doc["quality"]["revisions"]
+            ):
+                continue  # an earlier review refuted this very figure
+            proof.update(url=access(cik, proof["accn"]), closesYear=fy)
+            fields[field] = {"old": old, "new": proof["value"], "reason": "closes-the-corrected-year", "proof": proof}
+            receipt = {
+                "kind": KIND,
+                "period": "quarterly",
+                "end": q["end"][i],
+                "field": field,
+                "old": old,
+                "new": proof["value"],
+                "seen": today,
+                "currency": doc["currency"],
+                "accn": proof["accn"],
+                "source": proof["url"],
+                "proof": proof,
+            }
+            doc["quality"]["revisions"].append(receipt)
+            q["values"][field][i] = proof["value"]
+            source_meta(doc, q, i, receipt)
+        if fields:
+            events.append(
+                {
+                    "symbol": doc["symbol"],
+                    "period": "quarterly",
+                    "end": q["end"][i],
+                    "peerEnds": [],
+                    "oldPair": [fields.get(f, {}).get("old", cell(q["values"], f, i)) for f in PAIR],
+                    "fields": fields,
+                    "status": "closes-the-corrected-year",
+                }
+            )
+    return events
+
+
 def review(doc, cik, payload, book, today, *, facts=None, shared_cik=False):
     """Snapshot all decisions before writing. Audits include unchanged and refused fields."""
     changed = restore(doc)

@@ -444,6 +444,74 @@ class DuplicatePeriodTests(unittest.TestCase):
         self.assertEqual(old["annual"]["values"]["epsBasic"], [0.55, 0.55])
         self.assertEqual(old["annual"]["values"]["dilutedShares"], [38369000, 38369000])
 
+    def test_fourth_quarter_of_a_corrected_year_follows_only_its_own_printed_figure(self):
+        # Central Garden & Pet, fiscal 2016: Q1-Q3 held the next year's figures, Q4 was the year less those.
+        quarters = [
+            {"revenue": 359812000, "netIncome": -8602000},
+            {"revenue": 541249000, "netIncome": 32697000},
+            {"revenue": 514544000, "netIncome": 26030000},
+            {"revenue": 413412000, "netIncome": -5611000, "epsDiluted": -0.12},
+        ]
+        ends = ["2015-12-26", "2016-03-26", "2016-06-25", "2016-09-24"]
+        starts = ["2015-09-27", "2015-12-27", "2016-03-27", "2016-06-26"]
+        nine = {f: sum(r[f] for r in quarters[:3]) for f in p.PAIR}
+        year = {"revenue": 1829017000, "netIncome": 44514000}
+        filings = [
+            ("2016-02-04", "0000887733-16-000001"),
+            ("2016-05-05", "0000887733-16-000002"),
+            ("2016-08-03", "0000887733-16-000003"),
+        ]
+
+        def case(**last):
+            d, rows = issuer(
+                "CENT", 887733, ends, starts, quarters, {3: {"revenue": 265003000, "epsDiluted": -0.4}}, filings, nine,
+                (ends[3], "2016-12-02", "0000887733-16-000004", year),
+            )
+            printed = {**quarters[3], **last}
+            rows.append(("2016-12-02", "10-K", "0000887733-16-000004", starts[3], ends[3], printed))
+            d["quality"] = {
+                "revisions": [
+                    {"kind": p.KIND, "period": "quarterly", "end": ends[0], "field": f, "old": 1, "new": quarters[0][f],
+                     "currency": "USD"}
+                    for f in p.PAIR
+                ]
+            }
+            return d, p.Facts(d, "887733", from_rows(887733, rows))
+
+        d, facts = case()
+        untouched = copy.deepcopy(d)
+        events = p.closing_quarters(d, facts, "887733", False, TODAY)
+        self.assertEqual({f: v["new"] for f, v in events[0]["fields"].items()}, {"revenue": 413412000, "epsDiluted": -0.12})
+        self.assertEqual(d["quarterly"]["values"]["revenue"][3], 413412000)
+        self.assertEqual(sum(d["quarterly"]["values"]["revenue"]), year["revenue"])
+        self.assertEqual(p.closing_quarters(d, facts, "887733", False, TODAY), [])
+        # A later import that brings the refuted figure back is undone without the archive.
+        d["quarterly"]["values"]["revenue"][3] = 265003000
+        self.assertTrue(p.restore(d))
+        self.assertEqual(d["quarterly"]["values"]["revenue"][3], 413412000)
+
+        # The printed quarter is not the year less nine months: neither the amount nor the EPS on its basis moves.
+        d, facts = case(revenue=413000000)
+        self.assertEqual(p.closing_quarters(d, facts, "887733", False, TODAY), [])
+        # Nothing of this year was corrected, or the first quarters changed again since.
+        for change in ("none", "later"):
+            d, facts = case()
+            if change == "none":
+                d["quality"]["revisions"] = []
+            else:
+                d["quarterly"]["values"]["revenue"][0] += 1000
+                d["quarterly"]["values"]["netIncome"][0] += 1000
+            self.assertEqual(p.closing_quarters(d, facts, "887733", False, TODAY), [], change)
+        # Another share class: amounts only. A figure an earlier review refuted never comes back.
+        d, facts = case()
+        self.assertEqual(set(p.closing_quarters(d, facts, "887733", True, TODAY)[0]["fields"]), {"revenue"})
+        d = untouched
+        d["quality"]["revisions"].append(
+            {"kind": "sec-quarter", "period": "quarterly", "end": ends[3], "field": "revenue", "old": 413412000,
+             "new": 265003000}
+        )
+        self.assertEqual(p.closing_quarters(d, facts, "887733", False, TODAY), [])
+
     def test_missing_archive_cli_preserves_prior_and_does_not_fail(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

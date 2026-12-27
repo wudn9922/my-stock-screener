@@ -96,6 +96,7 @@ def run(directory, bulk, mapping, audit, apply=False, dest=None, previous=None):
                 doc.setdefault("quality", {})["duplicatePeriodReview"] = old
                 changed = True
         original = list(periods.groups(doc))
+        proven = any(r.get("kind") == periods.KIND for r in (doc.get("quality") or {}).get("revisions") or [])
 
         def fingerprint(kind, idxs, document=doc):
             section = document[kind]
@@ -109,7 +110,7 @@ def run(directory, bulk, mapping, audit, apply=False, dest=None, previous=None):
         seen = {fingerprint(k, ids) for k, ids in original}
         groups.update(k for k, idxs in original)
         cik = mapping.get(path.stem)
-        if bulk and mapping and original:
+        if bulk and mapping and (original or proven):
             data = bulk.company_facts(cik) if cik else None
             facts = periods.Facts(doc, cik, data)
             recorded = set()
@@ -133,7 +134,15 @@ def run(directory, bulk, mapping, audit, apply=False, dest=None, previous=None):
                             counts[f] += 1
                             changed_files.add(path.stem)
                 if not mutated:
-                    break
+                    closing = periods.closing_quarters(doc, facts, cik, by_cik[cik] > 1, date.today().isoformat())
+                    for evt in closing:
+                        if audit:
+                            audit.write(json.dumps(evt, ensure_ascii=False, separators=(",", ":")) + "\n")
+                        counts.update(list(evt["fields"]))
+                        changed_files.add(path.stem)
+                    if not closing:
+                        break
+                    changed = True
                 now = {fingerprint(k, idxs) for k, idxs in periods.groups(doc)}
                 extra.update(key[0] for key in now - seen)
                 seen.update(now)
