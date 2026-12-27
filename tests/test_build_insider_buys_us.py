@@ -594,6 +594,28 @@ class FilterCoverageTest(unittest.TestCase):
         self.assertEqual(report["filterCoverage"]["unattributedFilings"], 1)
         self.assertEqual(report["filterCoverage"]["unconfirmedSymbols"], [])
 
+    def test_only_complete_coverage_sets_the_scheduled_delivery_output(self):
+        cache, report, universe = (self.args[name] for name in ("cache", "report", "universe"))
+        out = cache.with_name("github-output")
+        for status, fault, omitted in (
+                ("complete", None, set()), ("limited", "known", set()),
+                ("blocked", None, {date(2026, 11, 25)}), ("blocked", "unknown", set())):
+            with self.subTest(status=status, fault=fault):
+                for path in (cache, report, out):
+                    path.unlink(missing_ok=True)
+                source = self.CalendarSec()
+                source.user_agent = "Test contact@example.invalid"
+                source.fault, source.omit = fault, omitted
+                with patch("build_insider_buys_us.Client", return_value=source), \
+                     patch("build_insider_buys_us.previous_edgar_date", return_value=DAY):
+                    self.assertEqual(main(["--cache", str(cache), "--report", str(report), "--universe",
+                                           str(universe), "--github-output", str(out)]), 0)
+                result = json.loads(report.read_text())
+                self.assertEqual(result["filterCoverage"]["status"], status)
+                self.assertIn("EXMP", result["stocks"])
+                complete = str(status == "complete").lower()
+                self.assertEqual(out.read_text(), f"complete={complete}\npublishable=true\n")
+
     def test_screen_does_not_lift_a_broad_failure_or_treat_pending_transport_as_404(self):
         common = dict(expected_days={DAY}, read_days={DAY}, indexed_count=1000)
         five = classify_filter_coverage(**common, defect_symbols=[set()] * 5)

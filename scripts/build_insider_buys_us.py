@@ -782,7 +782,9 @@ def main(argv=None):
         print(f"SEC Form 4 through {result['asOf']}: {len(result['stocks'])} equities with purchases, {client.requests} EDGAR requests")
         publishable = True
         quality = (result.get("filterCoverage") or {}).get("status")
-        complete = quality in {"complete", "limited"} if quality else not result.get("incomplete", False)
+        # This output gates the existing scheduled delivery receipt. A
+        # limited snapshot can be published and screened without authorizing it.
+        complete = not result.get("incomplete", False) and quality in {None, "complete"}
         if result.get("incomplete") or quality == "limited":
             print("::warning::Publishing SEC Form 4 report with explicitly incomplete filing coverage")
     except CollectionPending as exc:
