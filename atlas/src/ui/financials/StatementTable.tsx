@@ -2,7 +2,7 @@ import { userStorage } from '../../auth/storage';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowLeftRight } from 'lucide-react';
 import { actualFiscalEnd, type FinancialHistory } from '../../fundamentals/FinancialHistory';
-import type { MetricResult } from '../../fundamentals/financialMetrics';
+import { CAPEX_YTD_DECLINED, type MetricResult } from '../../fundamentals/financialMetrics';
 import { RESTATED_EPS_HELP, type EpsDisplayBasis } from '../../fundamentals/epsBasis';
 import { STATEMENT_TABS, statementRows, type StatementId, type StatementRow } from '../../fundamentals/financialStatements';
 import type { StatementGaps } from '../../report/statementGaps';
@@ -52,18 +52,20 @@ const EXPLAINED_ROWS = new Set(['revenue', 'netIncome', 'eps', 'totalAssets', 'e
 
 /** The blanks of the table whose reason is known, rows with the same periods and reason together. */
 function gapLines(gaps: StatementGaps | null | undefined, rows: readonly StatementRow[], view: FinancialsView): { what: string; why: string }[] {
-  if (!gaps) return [];
   const quarterly = view.kind === 'quarterly';
   const ends = view.labels.map((label) => label.end);
   const name = (end: string) => view.labels.find((label) => label.end === end)!.long;
-  const lines = gaps.holes(view.kind, ends).map((hole) => ({ what: `${name(hole.from)} 到 ${name(hole.to)} 之間缺${quarterly ? '季報' : '年報'}`, why: hole.text }));
-  if (quarterly && gaps.frequency) return [{ what: '單季數字', why: gaps.frequency }, ...lines];
+  const lines = (gaps?.holes(view.kind, ends) ?? []).map((hole) => ({ what: `${name(hole.from)} 到 ${name(hole.to)} 之間缺${quarterly ? '季報' : '年報'}`, why: hole.text }));
+  if (quarterly && gaps?.frequency) return [{ what: '單季數字', why: gaps.frequency }, ...lines];
   const found = new Map<string, { labels: string[]; periods: string; why: string }>();
   for (const row of rows) {
-    if (!EXPLAINED_ROWS.has(row.id)) continue;
+    if (!EXPLAINED_ROWS.has(row.id) && row.id !== 'capex') continue;
     const periods = new Map<string, string[]>();
     row.results.forEach((result, index) => {
-      const why = result.value === null ? gaps.why(view.kind, result.reason, ends, index) : null;
+      if (result.value !== null) return;
+      const why = result.reason === CAPEX_YTD_DECLINED
+        ? CAPEX_YTD_DECLINED
+        : gaps?.why(view.kind, result.reason, ends, index);
       if (why) periods.set(why, [...(periods.get(why) ?? []), view.labels[index]!.long]);
     });
     for (const [why, list] of periods) {
