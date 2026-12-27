@@ -302,13 +302,15 @@ class Ledger:
         return None
 
 
-def apply(document, payload, basis, cik, seen, *, fresh_seed=False):
+def apply(document, payload, basis, cik, seen, *, fresh_seed=False, archived_attribution=False):
     """Mutate ONLY changed cells in the supplied document; return new revision objects. No neighbouring-period edits."""
     if not foreign_doc(document) or not basis or not isinstance(payload, dict) or not cik or not payload.get("cik"):
         return []
     if str(payload["cik"]).zfill(10) != str(cik).zfill(10) or not document.get("currency"):
         return []
     ledger = Ledger(payload, basis, document["currency"])
+    if archived_attribution and not attribution.retired_issuer_matches(document, ledger):
+        return []
     disclosures = {r["end"]: r for r in untagged() if r["cik"] == int(cik) and r["currency"] == ledger.unit}
     scope_receipts = [r for r in attribution.reviewed_statements() if r["cik"] == int(cik)
                       and r["currency"] == ledger.unit and r["taxonomy"] == basis.taxonomy]
@@ -320,9 +322,9 @@ def apply(document, payload, basis, cik, seen, *, fresh_seed=False):
             day = date.fromisoformat(end)
             current = {k: v[i] for k, v in section.get("values", {}).items()}
             changes = {}
-            if freq == "annual":
+            if freq == "annual" and not archived_attribution:
                 changes = ledger.annual(day, current, banking)
-            else:
+            elif freq == "quarterly" and not archived_attribution:
                 # An untagged vendor quarter is not presumed derived just because it is large or negative.
                 # Require a contradicting direct disclosure, or a documented perimeter break PLUS unsupported
                 # negative sales/cost and no comparably filed quarter. Leave legitimate negative financial income alone.

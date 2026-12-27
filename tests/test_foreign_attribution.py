@@ -257,3 +257,80 @@ class FilingBoundaryTest(unittest.TestCase):
                 self.assertEqual(d["annual"]["values"]["netIncome"], [expected])
                 if changes:
                     self.assertEqual(changes[0]["accn"], "A")
+
+class ArchivedAttributionTest(unittest.TestCase):
+    def test_off_roster_not_relisted_local_only_and_same_clock_budget(self):
+        import json
+        from copy import deepcopy
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+
+        import build_financials as fin
+        import refresh_financials_foreign as job
+        from test_refresh_financials_foreign import CIK, NOW, company, stored
+
+        facts = company()
+        document = stored(facts)
+        ns = facts["facts"]["ifrs-full"]
+        owners = ns["ProfitLossAttributableToOwnersOfParent"]["units"]["USD"]
+        orig = next(x for x in owners if x["end"] == "2025-12-31" and x["form"] == "20-F")
+        group = orig["val"] + 12345
+        ns["ProfitLoss"] = {"units": {"USD": [{**orig, "val": group}]}}
+        ns["ProfitLossAttributableToNoncontrollingInterests"] = {"units": {"USD": [{**orig, "val": 12345}]}}
+        i = document["annual"]["end"].index(orig["end"])
+        document["annual"]["values"]["netIncome"][i] = group
+        doc_b = deepcopy(document)
+        # A reused ticker can match the one suspicious value, but none of its independent equity/earnings anchors.
+        for name, values in doc_b["annual"]["values"].items():
+            if name != "netIncome":
+                doc_b["annual"]["values"][name] = [None] * len(values)
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            keys = {"AA": document, "BB": doc_b, "CURRENT": document}
+            index = {"items": {k: {**fin.index_item(d), "lastListed": "2019-01-01"} for k, d in keys.items()}}
+            for key, d in keys.items():
+                (out / (key + ".json")).write_text(json.dumps({**d, "symbol": key}))
+            original_index, b_bytes = deepcopy(index), (out / "BB.json").read_bytes()
+            archive = Mock()
+            archive.company_facts.return_value = facts
+            calls = {k: CIK for k in keys}
+            state = {}
+            def run(clock):
+                return job.audit_off_roster(index, ["CURRENT"], out, calls, archive, NOW, clock, 5, state)
+            # Checkpoint at the exact time budget after writing AA; no fetching BB through an HTTP client.
+            first = run(iter([0, 10]).__next__)
+            self.assertEqual(first, {"examined": 1, "issuers": 1, "cells": 1})
+            self.assertEqual(state, {"after": "AA"})
+            repaired = json.loads((out / "AA.json").read_text())
+            self.assertEqual(repaired["annual"]["values"]["netIncome"][i], orig["val"])
+            self.assertEqual(repaired["quality"]["revisions"][-1]["accn"], orig["accn"])
+            self.assertEqual(repaired["annual"]["values"]["epsDiluted"], document["annual"]["values"]["epsDiluted"])
+            self.assertEqual(run(lambda: 0), {"examined": 1, "issuers": 0, "cells": 0})
+            self.assertEqual(state, {"doneOn": NOW.date().isoformat()})
+            written = (out / "AA.json").read_bytes()
+            self.assertIsNone(run(lambda: 0))
+            self.assertEqual((out / "AA.json").read_bytes(), written)
+            self.assertEqual((out / "BB.json").read_bytes(), b_bytes)
+            self.assertEqual(index, original_index)
+            self.assertEqual(archive.company_facts.call_count, 2)
+
+    def test_off_roster_archive_read_error_does_not_advance_cursor(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+
+        import refresh_financials_foreign as job
+        from test_refresh_financials_foreign import CIK, NOW, stored
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "AA.json").write_text(json.dumps({**stored(), "symbol": "AA"}))
+            original, state = (path / "AA.json").read_bytes(), {}
+            archive = Mock()
+            archive.company_facts.side_effect = OSError("disk unavailable")
+            stat = job.audit_off_roster({"items": {"AA": {"market": "US"}}}, [], path, {"AA": CIK},
+                                        archive, NOW, lambda: 0, 5, state)
+            self.assertEqual(stat["cells"], 0)
+            self.assertEqual(state, {})
+            self.assertEqual((path / "AA.json").read_bytes(), original)

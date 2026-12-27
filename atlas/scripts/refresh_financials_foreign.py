@@ -137,6 +137,45 @@ def apply_basis(document, facts, cik, today):
     return (checked, changes) if changes else None
 
 
+def audit_off_roster(index, listed, out, tickers, archive, now, clock, stop, checkpoint):
+    """Correct attribution ONLY on existing off-roster documents. No request, new listing, field fill or EPS change."""
+    today = now.date()
+    last = fin.parse_day(checkpoint.get("doneOn"))
+    if last and (today - last).days < SETTLED_DAYS:
+        return None
+    after = checkpoint.get("after") or ""
+    updated = cells = examined = 0
+    for key in sorted(set(index["items"]) - set(listed)):
+        item = index["items"][key]
+        if (key <= after or key not in tickers or fin.financials_key(key) != key
+                or not isinstance(item, dict) or item.get("market") != "US"):
+            continue
+        if clock() >= stop:
+            break
+        status, document = fin.load_document(out / f"{key}.json", key)
+        if status == "ok" and fin.foreign_filer(document) and (basis := foreign.basis_of(document)):
+            try:
+                facts = archive.company_facts(tickers[key])  # local bulk archive; no client/API fallback
+                changes = filing_basis.apply(document, facts, basis, tickers[key], today.isoformat(),
+                                             archived_attribution=True)
+            except OSError:
+                break  # resume this file next time, never use a live request for an unavailable archive
+            except PAYLOAD_ERRORS:
+                changes = []  # malformed or ambiguous data are not evidence to overwrite a stored number
+            examined += 1
+            if changes:
+                document["generatedAt"] = now.isoformat().replace("+00:00", "Z")
+                write_atomic(str(out / f"{key}.json"), document)
+                updated += 1
+                cells += len(changes)
+                # Deliberately leave index.items[key], lastListed and the daily refresh roster unchanged.
+        checkpoint["after"] = key
+    else:
+        checkpoint.clear()
+        checkpoint["doneOn"] = today.isoformat()
+    return {"examined": examined, "issuers": updated, "cells": cells}
+
+
 def described(done):
     return ", ".join(f"{'+' if new else ''}{kind} {end} {'/'.join(names)}" for kind, end, names, new in done)
 
@@ -175,6 +214,9 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
     if known and previous.get("olderRules") != OLDER_RULES:
         known = {key: {name: value for name, value in entry.items() if name != "olderAt"}
                  for key, entry in known.items() if isinstance(entry, dict)}
+    archived_checkpoint = dict(previous.get("archivedAttribution") or {}) if (
+        isinstance(previous, dict) and previous.get("olderRules") == OLDER_RULES
+        and isinstance(previous.get("archivedAttribution"), dict)) else {}
     observations = index.get("currencyObservations") if isinstance(index.get("currencyObservations"), dict) else {}
     caps, newest = market_caps(report), newest_reports(report, today)
     documents, files, queue = {}, {}, []
@@ -204,6 +246,8 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
         index[STATE] = {"version": 1, "checkedOn": today.isoformat(), "status": text, "olderRules": OLDER_RULES,
                         "states": dict(sorted(Counter(entry["state"] for entry in files.values()).items())),
                         "run": stats, "files": dict(sorted(files.items()))}
+        if archived_checkpoint:
+            index[STATE]["archivedAttribution"] = archived_checkpoint
         write_atomic(str(out / "index.json"), index)
 
     def store(key, updated, log, rebuilt=False, source="SEC"):
@@ -349,6 +393,13 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             print(f"{key}: foreign history evidence unusable ({type(error).__name__}); file remains due")
             continue
         files[key] = assess(documents[key], {**files[key], "olderAt": today.isoformat()}, today)
+    # Only spare time and a ticker map ALREADY obtained by the regular lane; never spend a new request here.
+    if archive and tickers and text == "checked" and clock() < stop:
+        off = audit_off_roster(index, keys, out, tickers, archive, now, clock, stop, archived_checkpoint)
+        if off and off["examined"]:
+            stats["archivedAttribution"] = off
+            stats["updated"] += off["issuers"]
+            stats["corrected"] += off["cells"]
     save(text)
     return {"status": text, **stats, "states": index[STATE]["states"]}
 

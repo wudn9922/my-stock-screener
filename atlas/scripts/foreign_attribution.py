@@ -1,5 +1,6 @@
 """Compare attribution inside ONE consolidated SEC statement. Never derive a parent income or EPS."""
 import json
+from datetime import date
 from functools import lru_cache
 from math import isclose
 from pathlib import Path
@@ -205,3 +206,29 @@ def retain_pending(document, previous):
         col[i] = None
     if pending:
         document.setdefault("quality", {})["attributionPending"] = pending
+
+
+def retired_issuer_matches(document, ledger):
+    """Old tickers may be reused. Require two independent annual statement fields from one accession,
+    in two different years, before touching an off-roster issuer. Excludes the two repair targets and EPS."""
+    section = document.get("annual") or {}
+    ends, columns = section.get("end", []), section.get("values", {})
+    anchors = set()
+    for i, end in enumerate(ends):
+        day = date.fromisoformat((section.get("secEnd") or [None] * len(ends))[i] or end)
+        per_accession = {}
+        for instant, fields in ((True, ("totalAssets", "cash", "equity")),
+                                (False, ("grossProfit", "operatingIncome", "operatingCashFlow"))):
+            for key, row in ledger.rows_for(day, "annual", instant):
+                if ledger.forms[key[2]] not in ledger.basis.annual_forms:
+                    continue
+                for name in fields:
+                    col = columns.get(name, ())
+                    if (i < len(col) and col[i] and any(row.get(t) == col[i] for t in ledger.names.get(name, ()))):
+                        per_accession.setdefault(key[2], set()).add((name, col[i]))
+        if any(len({name for name, value in pairs}) >= 2 and len({value for name, value in pairs}) >= 2
+               for pairs in per_accession.values()):
+            anchors.add(day.year)
+            if len(anchors) == 2:
+                return True
+    return False
