@@ -376,6 +376,74 @@ class DuplicatePeriodTests(unittest.TestCase):
         p.review(d, "855658", data, [], TODAY)
         self.assertEqual(d["quarterly"]["values"], before)
 
+    def test_qlys_annual_eps_only_from_printed_year_on_matching_share_basis(self):
+        # Printed FY2015/2016 columns in the two original Qualys 10-Ks.
+        cik = 1107843
+        ends = ["2015-03-31", "2015-06-30", "2015-09-30", "2015-12-31"]
+        starts = ["2015-01-01", "2015-04-01", "2015-07-01", "2015-10-01"]
+        accs = ["0001107843-15-000009", "0001107843-15-000012", "0001107843-15-000017", "0001107843-16-000022"]
+        releases = ["2015-05-08", "2015-08-07", "2015-11-06", "2016-02-26"]
+        values = {
+            "revenue": [37493000, 39877000, 42469000, 44445000],
+            "netIncome": [3002000, 3316000, 4123000, 5424000],
+        }
+        target = {
+            "revenue": 164284000,
+            "netIncome": 15865000,
+            "epsBasic": 0.47,
+            "epsDiluted": 0.42,
+            "dilutedShares": 38184000,
+        }
+        donor = {
+            "revenue": 197925000,
+            "netIncome": 19224000,
+            "epsBasic": 0.55,
+            "epsDiluted": 0.50,
+            "dilutedShares": 38369000,
+        }
+        filings = [
+            (
+                releases[i],
+                "10-K" if i == 3 else "10-Q",
+                accs[i],
+                starts[i],
+                ends[i],
+                {f: v[i] for f, v in values.items()},
+            )
+            for i in range(4)
+        ]
+        filings += [
+            (releases[-1], "10-K", accs[-1], starts[0], ends[-1], target),
+            ("2017-02-24", "10-K", "0001107843-17-000003", "2016-01-01", "2016-12-31", donor),
+        ]
+        d = {
+            "symbol": "QLYS",
+            "market": "US",
+            "currency": "USD",
+            "split": {"adjusted": False, "events": []},
+            "annual": sec([ends[-1], "2016-12-31"], [2015, 2016], None, {f: [v, v] for f, v in donor.items()}),
+            "quarterly": sec(ends, [2015] * 4, [1, 2, 3, 4], values),
+        }
+        old = copy.deepcopy(d)
+        go(d, cik, filings)
+        self.assertEqual({f: v[0] for f, v in d["annual"]["values"].items()}, target)
+        self.assertEqual(
+            [x["proof"]["method"] for x in d["quality"]["revisions"] if x["field"] == "epsDiluted"],
+            ["printed-full-year"],
+        )
+        self.assertFalse(go(d, cik, filings)[1])
+        noeps = copy.deepcopy(old)
+        without = [
+            (*r[:-1], {k: v for k, v in r[-1].items() if k != "epsDiluted"}) if r[2] == accs[-1] else r
+            for r in filings
+        ]
+        go(noeps, cik, without)
+        self.assertEqual(noeps["annual"]["values"]["epsDiluted"], [0.50, 0.50])
+        old["split"]["events"] = [{"date": "2017-07-10"}]
+        go(old, cik, filings)
+        self.assertEqual(old["annual"]["values"]["epsBasic"], [0.55, 0.55])
+        self.assertEqual(old["annual"]["values"]["dilutedShares"], [38369000, 38369000])
+
     def test_missing_archive_cli_preserves_prior_and_does_not_fail(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

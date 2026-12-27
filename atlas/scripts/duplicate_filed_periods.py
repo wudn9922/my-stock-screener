@@ -351,18 +351,33 @@ def fiscal_table(doc, field, facts, fy, n):
 
 
 def annual_basis(doc, field, facts, i):
-    """No annual-Q4 circular check: require four *printed* quarters or an explicitly
-    filed nine-month figure and independent printed Q4 (not annual minus nine)."""
+    """No circular check: require four *printed* quarters (Q4 is not annual minus nine).
+    A directly printed annual per-share fact is eligible
+    only after the original annual revenue/net-income pair itself was reconciled."""
     a, q = doc["annual"], doc["quarterly"]
     fy = cell(a, "fy", i)
     qs, yi = subsections(doc, fy)
-    if yi != i or set(qs) != {1, 2, 3, 4} or field in PER_SHARE:
+    if yi != i or set(qs) != {1, 2, 3, 4}:
         return
     end = exact_end(a, i)
     acc = facts.current(end, {"10-K", "20-F"})
     full = facts.reading(acc, end, 4, field)
     if not full:
         return
+    if field in PER_SHARE:
+        # These fields are never summed or inferred from the four quarters.
+        # The column and share class must independently match the original FY.
+        pair = [facts.reading(acc, end, 4, f) for f in PAIR]
+        if any(not v or v[0] != full[0] for v in pair):
+            return
+        return {
+            "value": full[1],
+            "accn": acc,
+            "tag": full[2][0],
+            "method": "printed-full-year",
+            "start": full[0],
+            "currency": doc["currency"],
+        }
     parts, accs, tags, last = [], [], set(full[2]), None
     for j in range(1, 5):
         b = exact_end(q, qs[j])
@@ -750,6 +765,22 @@ def review(doc, cik, payload, book, today, *, facts=None, shared_cik=False):
                 else:
                     p = direct.get(f) if f in PAIR else proven_field(doc, kind, i, f, facts, cik, positions, receipt)
                     if p and f not in PAIR and p["value"] != old:
+                        # A quarter table in the own FY filing may confirm an auxiliary
+                        # column across editions, but it must print the same new pair.
+                        primary_accs = {v["accn"] for v in direct.values() if v}
+                        if p["accn"] not in primary_accs:
+                            n = 4 if kind == "annual" else 1
+                            pair = [facts.reading(p["accn"], exact_end(s, i), n, name) for name in PAIR]
+                            if any(
+                                not v or not direct.get(name) or v[1] != direct[name]["value"]
+                                for name, v in zip(PAIR, pair, strict=True)
+                            ):
+                                one["fields"][f] = {
+                                    "old": old,
+                                    "new": old,
+                                    "reason": "auxiliary-filing-pair-basis-not-proven",
+                                }
+                                continue
                         owner = next(
                             (
                                 src
