@@ -130,7 +130,7 @@ test('limited SEC coverage filters verified peers, not an issuer with its own un
   await page.getByRole('button', { name: '篩選條件', exact: true }).click();
   const sheet = page.getByRole('dialog', { name: '篩選條件' });
   await expect(sheet.getByText('少數申報未確認，僅列已確認達標股票。', { exact: false })).toBeVisible();
-  const toggle = sheet.getByRole('switch', { name: '近 30 天內部人集體買進' });
+  const toggle = page.getByRole('switch', { name: '近 30 天內部人集體買進' });
   await sheet.locator('label.fs-switch').filter({ has: toggle }).click();
   await expect(toggle).toBeChecked();
   await sheet.getByRole('button', { name: '套用（1 檔）' }).click();
