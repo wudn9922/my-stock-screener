@@ -574,6 +574,8 @@ class OriginalQuarters(unittest.TestCase):
             s.original(F)
         self.assertEqual(s.n, 0)
 
+    # NNN's real quarter has a receipt by now; this is about reading the original.
+    @patch.object(job.receipts, "ledger", lambda: {"checkedOn": "2026-12-27", "rows": [], "checked": {}})
     def test_real_scheduled_entrypoint_resume_and_idempotent_offline_replay(self):
         with TemporaryDirectory() as tmp:
             p = Path(tmp)
