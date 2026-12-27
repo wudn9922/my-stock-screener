@@ -27,6 +27,7 @@ import sec_older_periods as older
 from sec_merge import read_index
 from sec_parent_income import mixed, with_parent_income
 from sec_quarter_append import append_quarters
+import sec_total_debt
 import split_follow
 from us_history_freshness import domestic_quarter_stale, quarter_observation
 
@@ -48,7 +49,7 @@ SAVE_EVERY = 50
 SPLIT_QUESTIONS = 25            # Yahoo charts per run for files whose share count jumps by a split ratio
 SPLIT_RECHECK_DAYS = 30
 GAP_QUESTIONS = 60              # ... and for files whose market value says the share count changed since the newest report
-CORRECTION_RULES = 3            # raise it with every new rule that corrects stored values (sec_bank_correction, sec_parent_income)
+CORRECTION_RULES = 4            # includes the same-filing total-debt audit
 MAX_UNREACHED = 3               # single companies SEC did not answer for; a refusal (403 / 429) stops at once
 ATTEMPT = fin.SEC_MARKET_ATTEMPT_KEY
 OUTCOME = fin.SEC_MARKET_OUTCOME_KEY
@@ -249,6 +250,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         max_facts = ARCHIVE_FACTS if bulk else MAX_FACTS
     today = now.date()
     keys = cohort(report, today)
+    funding = sec_total_debt.market_funding_basis(read_json(report / "universe.json") or {}) if keys else set()
     stats = {"listed": len(keys), "due": 0, "requested": 0, "updated": 0, "available": 0, "held": 0, "status": "unchecked"}
     state, index = read_index(out)
     if not keys or state != "ok":
@@ -356,6 +358,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         write_atomic(str(out / "index.json"), index)
 
     def check(key, cik, facts):
+        if facts and key in funding:
+            facts = {**facts, sec_total_debt.FINANCIAL: True}
         item = items[key]
         item[ATTEMPT] = today.isoformat()
         try:

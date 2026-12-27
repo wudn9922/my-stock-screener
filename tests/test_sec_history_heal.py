@@ -78,6 +78,22 @@ class HealTests(unittest.TestCase):
         self.assertEqual(result, document)
         self.assertEqual(codes.get(target), code)
 
+    def test_xlab_and_nva_annual_only_do_not_use_a_nonexistent_quarter_anchor(self):
+        # Both issuers have two annual records and zero stored quarters.
+        # A 10-Q candidate must not establish an unproved fiscal/share anchor.
+        for symbol, c, has_debt in (("XLAB", "0002109869", False), ("NVA", "0001852551", True)):
+            with self.subTest(symbol=symbol):
+                years = [*YEARS]
+                if has_debt:
+                    years[-1] = {**years[-1], "totalDebt": 1_281_668}
+                d = stored([], years, symbol)
+                facts = {**company(FILED, years), "cik": int(c)}
+                before = deepcopy(d)
+                self.assertEqual(history.heal(d, symbol, c, facts, NOW), (None, "anchor-not-sec", {}))
+                self.assertEqual(d, before)
+                self.assertEqual(history.append.append_quarters(d, symbol, c, facts, NOW),
+                                 (None, "anchor-not-sec"))
+
     # --- missing periods ---------------------------------------------------------------------
     def test_missing_quarters_and_years_come_back_exactly_with_their_filing(self):
         years = [year(2023), *YEARS]
