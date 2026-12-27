@@ -94,8 +94,18 @@ class LostYearsTests(unittest.TestCase):
         usd(other, "SalesRevenueServicesNet").extend({**p, "val": p["val"] * 2} for p in usd(facts, goods) if p["end"] == "2016-12-31")
         self.assertNotIn("2016", self.years(other, "revenue"))      # another line of that report is larger
         self.assertIn("2017", self.years(other, "revenue"))
+        # A smaller service line is STILL a second line of this filing.
+        for r in usd(other, "SalesRevenueServicesNet"):
+            r["val"] = 1
+        self.assertNotIn("2016", self.years(other, "revenue"))
         next(p for p in usd(facts, goods) if p["end"] == "2021-12-31")["val"] *= .9
         self.assertNotIn("2016", self.years(facts, "revenue"))      # a part of the revenue, not all of it
+
+    def test_legacy_annual_requires_original_not_comparative_amended_or_ytd(self):
+        original = {"start":"2015-01-01","end":"2015-12-31","filed":"2016-02-01","accn":"0000000010-16-000001","form":"10-K"}
+        self.assertTrue(lost.legacy_as_filed(original))
+        for change in ({"filed":"2017-02-01"},{"form":"10-K/A"},{"start":"2015-04-01"},{"segment":"ABC"}):
+            self.assertFalse(lost.legacy_as_filed({**original, **change}))
 
     def test_blanks_are_filled_from_the_nearest_stored_figure_outwards(self):
         facts = company(FILED, LONG)
