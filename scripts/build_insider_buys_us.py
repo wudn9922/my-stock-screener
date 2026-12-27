@@ -9,7 +9,7 @@ persistent 404s are listed separately.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -31,8 +31,12 @@ import urllib.request
 import zlib
 from zoneinfo import ZoneInfo
 
-from insider_collection import PROGRESS, publish_verified_window, resume_point, snapshot_progress, working_order
-from insider_form4 import DateAudit, FormError, aggregate, amendment_issuer, parse_filing, parse_form_index
+from insider_collection import (
+    PROGRESS, expected_index_days, publish_verified_window, resume_point, snapshot_progress, working_order,
+)
+from insider_form4 import (
+    DateAudit, FormError, aggregate, amendment_issuer, filing_issuer, normalize_symbol, parse_filing, parse_form_index,
+)
 from research_io import ROOT, read, stamp, write
 from sec_daily_index import company_rows
 
@@ -59,6 +63,11 @@ MAX_FROZEN_SESSIONS = 3
 MISSING_RETRY_DAYS = 7
 MAX_BAD_FILINGS = 5
 MAX_BAD_FILING_RATE = 0.01
+# The screen tolerates only a few unattributed original filing defects, and
+# never more than the existing 1% rate. Issuer-attributed files are quarantined
+# per ticker instead. Neither rule changes the hard ingestion limits below.
+MAX_UNATTRIBUTED_SCREEN_FILINGS = 5
+CLOSED_AFTER_INDEXES = 5  # one week of later indexes without the missing date
 MAX_PENDING_FILINGS = 5  # Sixth unresolved transport failure signals a wider outage.
 
 
@@ -254,16 +263,11 @@ class Client:
 
 
 def previous_edgar_date(now):
-    from pandas.tseries.holiday import USFederalHolidayCalendar
-
     # The schedule is 08:13 UTC (03:13/04:13 ET). Before 03:00 ET the nightly
     # EDGAR index may still be building, even if a maintenance dispatch runs.
     local = now.astimezone(NEW_YORK)
     last = local.date() - timedelta(days=1 if local.hour >= 3 else 2)
-    holidays = set(USFederalHolidayCalendar().holidays(start=last - timedelta(days=14), end=last).date)
-    while last.weekday() > 4 or last in holidays:
-        last -= timedelta(days=1)
-    return last
+    return max(expected_index_days(last - timedelta(days=14), last))
 
 
 def frozen_sessions(report, expected):
@@ -277,7 +281,7 @@ def frozen_sessions(report, expected):
     if first > expected:
         return 0
     calendar = get_calendar("XNYS", start=first - timedelta(days=7), end=expected + timedelta(days=7))
-    return len(calendar.sessions_in_range(first, expected))
+    return len(set(calendar.sessions_in_range(first, expected).date) & expected_index_days(first, expected))
 
 
 def quarter_path(day):
@@ -310,13 +314,9 @@ def published_index_days(client, start, end, *, formats=None):
                 empty.add(quarter)
             dates.update(listed)
         except (InventoryUnavailable, ValueError, KeyError, TypeError):
-            from pandas.tseries.holiday import USFederalHolidayCalendar
-
             # The 94-day window is unchanged. The calendar identifies files
             # to *require*, never evidence of publication or an empty day.
-            holidays = set(USFederalHolidayCalendar().holidays(start=start, end=end).date)
-            days = (start + timedelta(days=i) for i in range((end - start).days + 1))
-            dates.update((d, "form") for d in days if quarter_path(d) == quarter and d.weekday() < 5 and d not in holidays)
+            dates.update((d, "form") for d in expected_index_days(start, end) if quarter_path(d) == quarter)
             print(f"::warning::EDGAR {quarter} inventory unavailable; requiring daily form indexes")
     # An absent completed quarter inside a non-empty window is not evidence
     # that there were no filings. Never silently publish that partial window.
@@ -349,8 +349,12 @@ def _collection_window(client, db, expected, previous):
                 "SELECT 1 FROM pending_filing WHERE indexed_day BETWEEN ? AND ? LIMIT 1",
                 (first.isoformat(), actual.isoformat()),
             ).fetchone()
+            # A newly listed old date must be retried even when asOf did not
+            # advance. Absent inventory dates remain unverified, not zero.
+            previous_gaps = set((previous.get("filterCoverage") or {}).get("missingIndexDates", []))
+            recoverable_gap = previous_gaps & {day.isoformat() for day in days}
             if previous.get("asOf", "") > actual.isoformat() or (
-                    previous.get("asOf") == actual.isoformat() and not pending
+                    previous.get("asOf") == actual.isoformat() and not pending and not recoverable_gap
                     and not (previous.get("coverage") or {}).get("partialWindow")):
                 raise CollectionPending("no newer published EDGAR index")
         # Preserve the full window even if the fallback crosses a quarter.
@@ -439,6 +443,18 @@ def _index_ciks(raw, accession):
     return found if len(found) > 1 else set()  # One filer alone may be an owner, not the issuer.
 
 
+def _indexed_filers(client, url, record, raw_index):
+    if record["form"] == "4" and "filers" in record:
+        filers = set(record["filers"])
+        return (filers if len(filers) > 1 else set()), raw_index
+    # Legacy receipts lack joint filers. For 4/A the existing safety rule
+    # always checks the current index, since a stale filer list might miss an
+    # affected issuer. Reuse the fetched bytes for all defects on a day.
+    if raw_index is None:
+        raw_index = client.get(url)
+    return _index_ciks(raw_index, record["accession"]), raw_index
+
+
 def _roster(path):
     universe = read(path, {})
     try:
@@ -453,6 +469,77 @@ def _roster(path):
     return symbols
 
 
+
+def _issuer_symbols(universe, symbols, valid):
+    """Use the already published SEC roster and local confirmed filings; no new SEC endpoint."""
+    source = read(universe.parent / "fundamentals/us-sec.json", {})
+    by_symbol = {normalize_symbol(symbol): symbol for symbol in sorted(symbols)}
+    result = defaultdict(set)
+    for doc in valid:
+        if name := by_symbol.get(doc["symbol"]):
+            result[doc["issuer"]].add(name)
+    if not isinstance(source, dict):
+        return result, by_symbol
+    fields = source.get("fields", [])
+    for row in source.get("rows") or ():
+        try:
+            name, cik = (row["symbol"], row["cik"]) if isinstance(row, dict) else (
+                row[fields.index("symbol")], row[fields.index("cik")])
+        except (AttributeError, KeyError, TypeError, ValueError, IndexError):
+            continue
+        if isinstance(name, str) and re.fullmatch(r"[0-9]{1,10}", str(cik)) and int(cik) > 0:
+            if ticker := by_symbol.get(normalize_symbol(name)):
+                result[str(cik).zfill(10)].add(ticker)
+    return result, by_symbol
+
+
+def required_index_days(start, as_of, listed):
+    """Business dates whose index has to be read before the screen may be used.
+
+    A newest index that is simply late leaves an older `asOf`, which the page shows; it
+    is not a hole. EDGAR also closes at short notice (a day of mourning, a storm): such a
+    date never gets an index, so once this many later ones are listed it was not a filing
+    day. An unreadable inventory lists every business date, so it can never excuse one.
+    """
+    required = expected_index_days(start, as_of)
+    closed = {day for day in required - listed if sum(later > day for later in listed) >= CLOSED_AFTER_INDEXES}
+    for day in sorted(closed):
+        print(f"EDGAR published no index for {day}; {CLOSED_AFTER_INDEXES} later ones exist, treated as closed")
+    return required - closed
+
+
+def classify_filter_coverage(*, expected_days, read_days, indexed_count, defect_symbols,
+                             other_unconfirmed=(), unresolved=False):
+    """Classification is an independent, fail-closed certificate for the screen."""
+    missing = expected_days - read_days
+    symbols = set(other_unconfirmed)
+    unknown = 0
+    for affected in defect_symbols:
+        if affected:
+            symbols.update(affected)
+        else:
+            unknown += 1
+    defects = len(defect_symbols)
+    max_unknown = min(MAX_UNATTRIBUTED_SCREEN_FILINGS, int(MAX_BAD_FILING_RATE * indexed_count))
+    if missing or not expected_days:
+        reason = "index-gap"
+    elif unknown > max_unknown:
+        reason = "filing-limit"
+    elif unresolved:
+        reason = "pending-verification"
+    else:
+        reason = None
+    return {
+        "status": "blocked" if reason else "limited" if defects or symbols else "complete",
+        "reason": reason,
+        "expectedIndexDays": len(expected_days), "readIndexDays": len(expected_days & read_days),
+        "missingIndexDates": sorted(day.isoformat() for day in missing),
+        "indexedFilings": indexed_count, "unattributedFilings": unknown,
+        "unavailableFilings": defects,
+        "unconfirmedSymbols": sorted(symbols),
+    }
+
+
 def build(*, client, cache, universe, report, as_of, observed_on=None):
     observed_on = observed_on or datetime.now(NEW_YORK).date()
     symbols = _roster(universe)
@@ -461,7 +548,8 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
         raise SourceError("EDGAR report cannot move backwards")
     # Retain enough index dates to match an eligible original to a late amendment.
     cache.parent.mkdir(parents=True, exist_ok=True)
-    filings = {}
+    filings, defects = {}, {}
+    read_days = set()
     bad_count = new_bad = 0
     failures = Counter()
     deferred_error = None
@@ -508,6 +596,9 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
                         if audit.skipped.total() == before:
                             with db:
                                 db.execute("INSERT INTO day_index VALUES (?, ?)", (day_text, json.dumps(index)))
+                if db.execute("SELECT 1 FROM day_index WHERE day = ?", (day_text,)).fetchone():
+                    read_days.add(day)
+
                 if retry_only:
                     priority_indices[day_text] = index
                     ordered = ((a, r) for a, r in index.items() if pending.get(a) == day_text)
@@ -521,6 +612,8 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
                     if (record["form"] == "4" and accession not in pending
                             and (accession in excluded or missing.get(accession))):
                         skipped.add(accession)
+                        filers, raw_index = _indexed_filers(client, url, record, raw_index)
+                        defects[accession] = (filers, "")
                         filings[accession] = None
                         continue
                     cached = db.execute("SELECT payload FROM filing WHERE accession = ?", (accession,)).fetchone()
@@ -558,14 +651,29 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
                                     skipped.add(accession)
                                 else:
                                     failures[reason] += 1
+                            issuer_symbol = ""
+                            issuers = set()
+                            if raw is not None:
+                                try:
+                                    issuer, issuer_symbol = filing_issuer(raw, record["form"])
+                                    issuers = {issuer}
+                                except FormError:
+                                    # Preserve the existing hard stop for an
+                                    # amendment with unverified XML identity.
+                                    if record["form"] == "4/A":
+                                        raise
+                            elif not isinstance(exc, FilingDeferred) or record["form"] == "4/A":
+                                issuers, raw_index = _indexed_filers(client, url, record, raw_index)
+                            if raw is not None and not issuers:
+                                issuers, raw_index = _indexed_filers(client, url, record, raw_index)
                             if record["form"] == "4/A":
-                                # Without a verified issuer an amendment could invalidate any original.
-                                # The daily index names the issuer among the filers of a missing document.
-                                issuers = ({amendment_issuer(raw)} if raw is not None else
-                                           _index_ciks(raw_index if raw_index is not None else client.get(url), accession))
+                                # A missing amendment can reverse an original.
+                                # Do not accept a single filer as the issuer.
                                 if not issuers:
                                     raise SourceError("EDGAR unavailable amendment identity; previous report retained") from None
                                 audit.uncertain_amendments.update((issuer, None) for issuer in issuers)
+                            if not isinstance(exc, FilingDeferred):
+                                defects[accession] = (issuers, issuer_symbol)
                             filings[accession] = None
                             continue
                         # 4/A matters even if it corrects a P to a non-purchase. An
@@ -606,6 +714,16 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
         if deferred_error:
             raise SourceError(f"{deferred_error}; previous report retained")
         raise FormError("no valid EDGAR filings; previous report retained")
+    issuer_symbols, roster_aliases = _issuer_symbols(universe, symbols, valid)
+    attributed = [set().union(*(issuer_symbols[cik] for cik in issuers)) |
+                  ({ticker} if (ticker := roster_aliases.get(issuer_symbol)) else set())
+                  for issuers, issuer_symbol in defects.values()]
+    amend_symbols = set().union(*(issuer_symbols[cik] for cik, _ in audit.uncertain_amendments))
+    filter_coverage = classify_filter_coverage(
+        expected_days=required_index_days(start, as_of, index_days), read_days=read_days,
+        indexed_count=len(filings), defect_symbols=attributed, other_unconfirmed=amend_symbols,
+        unresolved=bool(audit.skipped or pending),
+    )
     # An undated amendment may invalidate a prior purchase. If the original
     # date is unknown, conservatively exclude all originals for that issuer.
     if audit.uncertain_amendments:
@@ -618,8 +736,8 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
         # only as an explicitly unknown/partial result, not a complete zero.
         raise FormError("no verifiable purchases after filing quarantine; previous report retained")
     transport_update = (pending or (previous or {}).get("pendingFilings")) and not (audit.skipped or failures["notFound"])
-    if incomplete and previous and not transport_update:
-        # Keep the old baseline policy for unverified dates and ordinary 404s.
+    if incomplete and previous and not transport_update and filter_coverage["status"] != "limited":
+        # Keep the old baseline policy for unverified dates and unbounded 404s.
         # A bounded transport gap (including recovery) may coexist with an
         # isolated malformed document as in the recorded 502 run, but only
         # after traversing the entire index window and passing its defect limits.
@@ -632,7 +750,7 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
             raise SavedProgress("EDGAR recent verified window not improved; existing report retained")
         raise CollectionPending("EDGAR incomplete filing coverage; existing report retained")
     result = {"version": 1, "source": "SEC Form 4", "sourceUrl": DAILY_INDEX,
-              "asOf": as_of.isoformat(), "generatedAt": stamp(), "stocks": stocks}
+              "asOf": as_of.isoformat(), "generatedAt": stamp(), "stocks": stocks, "filterCoverage": filter_coverage}
     if incomplete:
         result["incomplete"] = True
         with closing(sqlite3.connect(cache)) as db:
@@ -679,8 +797,11 @@ def main(argv=None):
                        as_of=expected, observed_on=now.date())
         print(f"SEC Form 4 through {result['asOf']}: {len(result['stocks'])} equities with purchases, {client.requests} EDGAR requests")
         publishable = True
-        complete = not result.get("incomplete", False)
-        if not complete:
+        quality = (result.get("filterCoverage") or {}).get("status")
+        # This output gates the existing scheduled delivery receipt. A
+        # limited snapshot can be published and screened without authorizing it.
+        complete = not result.get("incomplete", False) and quality in {None, "complete"}
+        if result.get("incomplete") or quality == "limited":
             print("::warning::Publishing SEC Form 4 report with explicitly incomplete filing coverage")
     except CollectionPending as exc:
         if isinstance(exc, LocalBudget):

@@ -18,8 +18,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_insider_buys_us import (
     ARCHIVES, DAILY_INDEX, MAX_PENDING_FILINGS, REQUEST_BUDGET, REQUEST_MAX_BYTES, Client, CollectionPending,
-    FilingNotFound, SourceError, build, main, previous_edgar_date, published_index_days,
+    FilingNotFound, SourceError, build, classify_filter_coverage, main, previous_edgar_date, published_index_days,
 )
+from insider_collection import expected_index_days
 
 DAY = date(2026, 11, 27)
 FORM = Path(__file__).with_name("fixtures") / "sec_ownership" / "form4.xml"
@@ -365,6 +366,12 @@ class ProducerTest(unittest.TestCase):
         self.assertEqual(previous_edgar_date(datetime(2026, 7, 8, 6, 59, tzinfo=timezone.utc)), date(2026, 7, 6))
         self.assertEqual(previous_edgar_date(datetime(2026, 7, 8, 7, 0, tzinfo=timezone.utc)), date(2026, 7, 7))
 
+    def test_edgar_closure_excludes_nyse_early_close_but_not_unlisted_open_dates(self):
+        now = datetime(2026, 12, 26, 8, 13, tzinfo=timezone.utc)
+        self.assertEqual(previous_edgar_date(now), date(2026, 12, 23))
+        self.assertEqual(expected_index_days(date(2026, 12, 23), date(2026, 12, 28)),
+                         {date(2026, 12, 23), date(2026, 12, 28)})
+
     def test_real_sec_company_index_wrapped_heading_for_insiders_and_radar(self):
         from build_insider_buys_us import _parse_company
         from build_sec_radar import parse_index
@@ -487,6 +494,150 @@ def http_error(code, retry_after=None):
     return HTTPError(ARCHIVES + "private-url", code, "private-response", headers, io.BytesIO())
 
 
+
+class FilterCoverageTest(unittest.TestCase):
+    def setUp(self):
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        root = Path(work.name)
+        universe = root / "universe.json"
+        universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"], ["KEEP"]]}}}))
+        self.args = dict(cache=root / "cache", universe=universe, report=root / "report", observed_on=DAY)
+
+    class CalendarSec:
+        """All expected date files are verified, not merely listed in inventory."""
+        target = DAY
+        omit = set()
+        fault = None
+
+        def __init__(self):
+            self.requests = []
+
+        def get(self, url):
+            self.requests.append(url)
+            if url.endswith("index.json"):
+                days = expected_index_days(self.target - timedelta(days=97), self.target) - self.omit
+                return json.dumps({"directory": {"item": [
+                    {"name": f"form.{d:%Y%m%d}.idx"} for d in sorted(days)
+                    if f"{d.year}/QTR{(d.month-1)//3+1}/" in url
+                ]}}).encode()
+            header, first = INDEX.rsplit(b"\n", 2)[:2]
+            if url.endswith("form.20261127.idx"):
+                if self.fault is None:
+                    return INDEX
+                lost = first.replace(b"-26-000001", b"-26-000002")
+                owner = lost.replace(b"1090001   ", b"1990009   ").replace(b"data/1090001/", b"data/1990009/")
+                other = first.replace(b"1090001", b"1090002")
+                # A joint index names both filer candidates. The roster/known
+                # filings only map EXMP; KEEP is not involved.
+                if self.fault == "reverse-known":
+                    return INDEX + owner + b"\n" + lost + b"\n" + other + b"\n"
+                extra = b"" if self.fault == "unknown" else owner + b"\n"
+                return INDEX + lost + b"\n" + extra + other + b"\n"
+            if url.endswith(".idx"):
+                return header + b"\n"
+            if url.endswith("000002.txt"):
+                raise FilingNotFound("EDGAR filing: HTTP 404")
+            document = FORM.read_bytes()
+            if "/1090002/" in url:
+                return document.replace(b"EXMP", b"KEEP").replace(b"1090001", b"1090002")
+            return document
+
+    def test_complete_and_isolated_attributed_404_use_all_validated_index_days(self):
+        source = self.CalendarSec()
+        complete = build(client=source, as_of=DAY, **self.args)
+        self.assertEqual(complete["filterCoverage"]["status"], "complete")
+        self.assertEqual(complete["filterCoverage"]["missingIndexDates"], [])
+        # Recapture the fixture to represent a newly discovered bad filing;
+        # production keeps a validated day immutable between reads.
+        self.args["cache"].unlink()
+        source.fault = "known"
+        partial = build(client=source, as_of=DAY, **self.args)
+        self.assertTrue(partial["incomplete"])
+        coverage = partial["filterCoverage"]
+        self.assertEqual((coverage["status"], coverage["unconfirmedSymbols"], coverage["unattributedFilings"]),
+                         ("limited", ["EXMP"], 0))
+        self.assertEqual(coverage["readIndexDays"], coverage["expectedIndexDays"])
+        self.assertEqual(partial["stocks"]["KEEP"]["totalAmount"], 1785)
+        self.assertEqual(partial["filingsSkipped"], {"notFound": 1})
+        # The first path now names the reporting owner, not the issuer.
+        self.args["cache"].unlink()
+        source.fault = "reverse-known"
+        reversed_rows = build(client=source, as_of=DAY, **self.args)
+        self.assertEqual(reversed_rows["filterCoverage"], coverage)
+        self.assertEqual(reversed_rows["stocks"], partial["stocks"])
+
+    def test_genuine_index_hole_is_blocked_then_recovered_without_new_latest_date(self):
+        source = self.CalendarSec()
+        target, gap = date(2026, 11, 30), date(2026, 11, 25)
+        source.target = target
+        source.omit = {target, gap}
+        first = build(client=source, as_of=target, **self.args)
+        self.assertEqual(first["asOf"], DAY.isoformat())
+        self.assertEqual(first["filterCoverage"]["reason"], "index-gap")
+        self.assertEqual(first["filterCoverage"]["missingIndexDates"], [gap.isoformat()])
+        source.omit.remove(gap)
+        source.requests.clear()
+        # The newest index is still late: the older asOf says so, and the screen works again.
+        recovered = build(client=source, as_of=target, **self.args)
+        self.assertEqual(recovered["asOf"], DAY.isoformat())
+        self.assertEqual(recovered["filterCoverage"]["status"], "complete")
+        self.assertEqual([url.rsplit("/", 1)[-1] for url in source.requests if url.endswith(".idx")], ["form.20261125.idx"])
+        source.omit.clear()
+        fixed = build(client=source, as_of=target, **self.args)
+        self.assertEqual((fixed["asOf"], fixed["filterCoverage"]["status"]), (target.isoformat(), "complete"))
+
+    def test_unannounced_closure_stops_blocking_after_a_week_of_later_indexes(self):
+        source = self.CalendarSec()
+        # 11/19 has five later indexes up to 11/27 (11/26 is a holiday); 11/20 only four.
+        source.omit = {date(2026, 11, 19)}
+        report = build(client=source, as_of=DAY, **self.args)
+        self.assertEqual((report["filterCoverage"]["status"], report["filterCoverage"]["missingIndexDates"]), ("complete", []))
+        self.args["cache"].unlink()
+        source.omit = {date(2026, 11, 20)}
+        report = build(client=source, as_of=DAY, **self.args)
+        self.assertEqual(report["filterCoverage"]["missingIndexDates"], ["2026-11-20"])
+
+    def test_high_unattributed_rate_is_blocked_even_when_ingestion_allows_one_small_sample_failure(self):
+        source = self.CalendarSec()
+        source.fault = "unknown"
+        report = build(client=source, as_of=DAY, **self.args)
+        self.assertEqual(report["filterCoverage"]["reason"], "filing-limit")
+        self.assertEqual(report["filterCoverage"]["unattributedFilings"], 1)
+        self.assertEqual(report["filterCoverage"]["unconfirmedSymbols"], [])
+
+    def test_only_complete_coverage_sets_the_scheduled_delivery_output(self):
+        cache, report, universe = (self.args[name] for name in ("cache", "report", "universe"))
+        out = cache.with_name("github-output")
+        for status, fault, omitted in (
+                ("complete", None, set()), ("limited", "known", set()),
+                ("blocked", None, {date(2026, 11, 25)}), ("blocked", "unknown", set())):
+            with self.subTest(status=status, fault=fault):
+                for path in (cache, report, out):
+                    path.unlink(missing_ok=True)
+                source = self.CalendarSec()
+                source.user_agent = "Test contact@example.invalid"
+                source.fault, source.omit = fault, omitted
+                with patch("build_insider_buys_us.Client", return_value=source), \
+                     patch("build_insider_buys_us.previous_edgar_date", return_value=DAY):
+                    self.assertEqual(main(["--cache", str(cache), "--report", str(report), "--universe",
+                                           str(universe), "--github-output", str(out)]), 0)
+                result = json.loads(report.read_text())
+                self.assertEqual(result["filterCoverage"]["status"], status)
+                self.assertIn("EXMP", result["stocks"])
+                complete = str(status == "complete").lower()
+                self.assertEqual(out.read_text(), f"complete={complete}\npublishable=true\n")
+
+    def test_screen_does_not_lift_a_broad_failure_or_treat_pending_transport_as_404(self):
+        common = dict(expected_days={DAY}, read_days={DAY}, indexed_count=1000)
+        five = classify_filter_coverage(**common, defect_symbols=[set()] * 5)
+        self.assertEqual(five["status"], "limited")
+        six = classify_filter_coverage(**common, defect_symbols=[set()] * 6)
+        self.assertEqual((six["status"], six["reason"]), ("blocked", "filing-limit"))
+        pending = classify_filter_coverage(**common, defect_symbols=[], unresolved=True)
+        self.assertEqual((pending["status"], pending["reason"]), ("blocked", "pending-verification"))
+
+
 class TransportTest(unittest.TestCase):
     url = DAILY_INDEX + "2026/QTR4/index.json"
 
@@ -584,9 +735,16 @@ class TransportTest(unittest.TestCase):
             self.assertEqual(report.read_bytes(), old)
             self.assertTrue(self.calls[-1][1].endswith("form.20261001.idx"))
 
+            # The success fixture also needs the complete preceding quarter's
+            # portion of the rolling window; a sparse inventory is not proof.
+            q3_days = expected_index_days(DAY - timedelta(days=93), date(2026, 9, 30))
+            full_q3 = json.dumps({"directory": {"item": [
+                {"name": f"form.{d:%Y%m%d}.idx"} for d in sorted(q3_days)
+            ]}}).encode()
+
             def daily(url):
                 if url.endswith("QTR3/index.json"):
-                    return response(q3)
+                    return response(full_q3)
                 if url.endswith("QTR4/index.json"):
                     raise ValueError("private")
                 if url.endswith(".idx"):
@@ -610,7 +768,8 @@ class TransportTest(unittest.TestCase):
             self.assertEqual(result["asOf"], DAY.isoformat())
             self.assertTrue(any(p.endswith("form.20261127.idx") for p in paths))
             self.assertFalse(any(p.endswith("form.20261126.idx") for p in paths))
-            self.assertEqual(len([p for p in paths if p.endswith(".idx")]), 39)
+            self.assertEqual(len([p for p in paths if "QTR4/" in p and p.endswith(".idx")]), 39)
+            self.assertEqual(result["filterCoverage"]["status"], "complete")
 
     def test_transient_failures_retry_once_then_resume_pacing(self):
         for fault in [URLError(TimeoutError()), URLError(socket.gaierror(socket.EAI_AGAIN, "temporary")),

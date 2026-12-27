@@ -4,7 +4,7 @@ import { Section, TermInput } from './Controls';
 import type { FilterSectionProps, FilterSheetProps } from './types';
 
 interface FundamentalSectionsProps extends FilterSectionProps,
-  Pick<FilterSheetProps, 'retryPe' | 'retryPeRiver' | 'insiderAsOf' | 'monthlyRevenueNotice'> {
+  Pick<FilterSheetProps, 'retryPe' | 'retryPeRiver' | 'insiderNotice' | 'monthlyRevenueNotice'> {
   growthPending: boolean;
   fundamentalsBlocked: string | null;
   peLower: string;
@@ -89,7 +89,7 @@ export function FundamentalSections(props: FundamentalSectionsProps) {
         {perInvalid && <p id="fs-per-error" className="fs-unavailable" role="alert">請輸入 0～100（最多一位小數），下限不可大於上限。</p>}
         <p className="fs-hint">上下限皆包含；留白表示不限。歷史太短畫不出河流、虧損或目前沒有可用 EPS 的股票不會入選。</p>
       </Section>
-      {market === 'US' && <Section title="內部人買進" notice={availability.insiderCluster ?? (props.insiderAsOf ? `SEC 資料截至 ${props.insiderAsOf}` : null)} hint="SEC Form 4：近 30 天至少三組獨立內部人申報買進。">
+      {market === 'US' && <Section title="內部人買進" notice={availability.insiderCluster ?? props.insiderNotice} hint="SEC Form 4：近 30 天至少三組獨立內部人申報買進。">
         <label className="fs-switch"><input type="checkbox" role="switch" aria-label={INSIDER_CLUSTER_LABEL}
           checked={!!draft.insiderCluster} onChange={event => update({ insiderCluster: event.target.checked })} />
           <span className="fs-switch-track" aria-hidden="true" /><span>{INSIDER_CLUSTER_LABEL}</span></label>

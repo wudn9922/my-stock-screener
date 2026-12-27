@@ -1,3 +1,4 @@
+import { canFilterInsiderBuys } from '../../report/insiderBuys';
 import { monthlyYoYs } from '../../report/monthlyRevenue';
 import type { GroupItem } from '../../report/schema';
 import type { GrowthFile, GrowthRecord } from '../../fundamentals/GrowthProvider';
@@ -132,8 +133,12 @@ export function trendFlagUnavailable(flag: TrendFlag, availability: FilterAvaila
 export function insiderBuysUnavailable(context: Pick<FilterContext, 'market' | 'insiderBuys'>): string | null {
   if (context.market !== 'US') return '內部人集體買進條件僅適用美股';
   if (context.insiderBuys === undefined) return '內部人買進資料載入中…';
-  if (context.insiderBuys?.incomplete) return 'SEC 內部人申報尚未齊備，暫停集體買進篩選';
-  return context.insiderBuys ? null : 'SEC 內部人買進資料尚未產生或暫時無法取得';
+  if (!context.insiderBuys) return 'SEC 內部人買進資料尚未產生或暫時無法取得';
+  if (canFilterInsiderBuys(context.insiderBuys)) return null;
+  const reason = context.insiderBuys.filterCoverage?.reason;
+  if (reason === 'index-gap') return 'SEC 每日申報索引尚有缺日，暫停集體買進篩選';
+  if (reason === 'filing-limit') return 'SEC 未核實申報過多，暫停集體買進篩選';
+  return 'SEC 內部人申報尚未齊備，暫停集體買進篩選';
 }
 
 export function chartPatternsUnavailable(context: Pick<FilterContext, 'market' | 'chartPatterns'>): string | null {

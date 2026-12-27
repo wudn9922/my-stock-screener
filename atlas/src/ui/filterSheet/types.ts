@@ -23,7 +23,7 @@ export interface FilterSheetProps {
   growth: GrowthFile | null | undefined;
   growthLoading: boolean;
   monthlyRevenueNotice?: string | null;
-  insiderAsOf?: string;
+  insiderNotice?: string | null;
   /** Close date of the chart-pattern list. */
   patternsAsOf?: string;
   /** How many of the group's rows have the data a growth condition needs (the rest are excluded, or kept with `nd:keep`). */
