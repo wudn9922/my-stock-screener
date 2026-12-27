@@ -145,7 +145,7 @@ class FilingBoundaryTest(unittest.TestCase):
         p = company()
         ns = p["facts"]["ifrs-full"]
         points = ns["ProfitLossAttributableToOwnersOfParent"]["units"]["USD"]
-        last = [x for x in points if x["end"] == self.end and x["form"] == "20-F"][0]
+        last = next(x for x in points if x["end"] == self.end and x["form"] == "20-F")
         held = last["val"] + 1000
         ns["ProfitLoss"] = {"units": {"USD": [{**last, "val": held}]}}
         ns["ProfitLossAttributableToNoncontrollingInterests"] = {"units": {"USD": [{**last, "val": 1000}]}}
@@ -221,3 +221,19 @@ class FilingBoundaryTest(unittest.TestCase):
         foreign_filing_basis.retain(later, d)
         self.assertEqual(later["annual"]["values"]["netIncome"], [95])
         self.assertNotIn("attributionPending", later["quality"])
+
+    def test_newer_comparative_that_omits_parent_must_reconfirm_total_and_minority(self):
+        for new_minority, expected in ((5, 95), (7, 100), (None, 100)):
+            with self.subTest(new_minority=new_minority):
+                p, d = self.inputs()
+                self.put(p, "ProfitLoss", 100, a="A", filed="2026-01-01")
+                self.put(p, "NetIncomeLoss", 95, a="A", filed="2026-01-01")
+                self.put(p, "ProfitLoss", 100, a="B", filed="2026-06-01")
+                # An incomplete ordinary-share-only numerator never suffices.
+                self.put(p, "NetIncomeLossAvailableToCommonStockholdersBasic", 90, a="B", filed="2026-06-01")
+                if new_minority is not None:
+                    self.put(p, "NetIncomeLossAttributableToNoncontrollingInterest", new_minority, a="B", filed="2026-06-01")
+                changes = self.apply(d, p)
+                self.assertEqual(d["annual"]["values"]["netIncome"], [expected])
+                if changes:
+                    self.assertEqual(changes[0]["accn"], "A")

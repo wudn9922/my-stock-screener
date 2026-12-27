@@ -67,12 +67,25 @@ def decision(ledger, day, frequency, held, receipts=()):
             continue
         pair, reason = selector(row, held, taxonomy)
         candidates.append((ledger.filings[key[2]], key, pair, reason))
-    if candidates:
-        newest = max(c[0] for c in candidates)
-        current = [c for c in candidates if c[0] == newest]
-        if len({(k[0], p) for _, k, p, _ in current}) == 1 and current[0][2] is not None:
+    witnessed = [c for c in candidates if c[2] is not None]
+    if witnessed:
+        newest = max(c[0] for c in witnessed)
+        current = [c for c in witnessed if c[0] == newest]
+        if len({(k[0], p[0]) for _, k, p, _ in current}) == 1:
             _, key, (value, tag), reason = current[0]
-            return value, {**ledger.receipt([key], reason, tag), "accn": key[2]}
+            def still_same(k, pair):
+                if k[0] != key[0]:
+                    return False
+                if pair is not None:
+                    return pair[0] == value
+                # A later comparative often repeats total and NCI but OMITS the parent tag (e.g. HSBC,
+                # DEO). This veto check does not compute our replacement: it must still come from
+                # the older complete same-accession statement. A changed or ambiguous allocation vetoes.
+                row = ledger.rows[k]
+                return (frequency == "annual" and primary not in row and row.get(TOTAL) == held
+                        and row.get(MINORITY[taxonomy]) is not None and value + row[MINORITY[taxonomy]] == held)
+            if all(still_same(k, pair) for stamp, k, pair, _ in candidates if stamp >= newest):
+                return value, {**ledger.receipt([key], reason, tag), "accn": key[2]}
     # Untagged or poorly tagged statements: evidence in the reviewed source register must independently
     # identify the issuer, statement scope, currency, period, accession and both printed amounts.
     periods = ledger.rows_for(day, frequency)
