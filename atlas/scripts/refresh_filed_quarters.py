@@ -191,17 +191,24 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
     interrupted = dict(state.get("legacyResumeV1") or {})
     if not isinstance(interrupted.get("owner"), str):
         interrupted = {}
+    gap_items = (index.get("usSecGaps") or {}).get("items") or {}
     multiple = Counter(mapping.values())
     for path in sorted(directory.glob("*.json")):
         key = path.stem
         cik = mapping.get(key)
-        if not cik:
+        entry = gap_items.get(key)
+        pending = ((entry or {}).get("gaps") or {}).get("filing-list-pending", ())
+        if not cik and not pending:
             continue
         try:
             doc = json.loads(path.read_bytes())
         except (ValueError, OSError):
             continue
-        if not eligible(doc, key):
+        if not cik or not eligible(doc, key):
+            # A stock can disappear from the SEC symbol map or change eligibility
+            # after a prior run. It is no longer queued by this worker.
+            if pending:
+                queue.retire_ineligible(entry, recovery.holes(doc, era="legacy"), recovery.RECENT_FROM)
             continue
         symbols[key] = path
         recent = recovery.holes(doc, era="recent")
@@ -215,9 +222,10 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
             sigs[token] = queue.signature([(a, b)])
             if all_issuers or queue.due(rechecks, token, sigs[token], today):
                 legacy[token] = (key, a, b)
-            elif token in rechecks:
-                entry = ((index.get("usSecGaps") or {}).get("items") or {}).get(key)
-                queue.restore_reason(entry, queue.interval(a, b), rechecks[token])
+            if not all_issuers:
+                # Eligibility for a 90-day recheck does not invalidate a proven
+                # verdict while the worker waits for its next spare HTTP slot.
+                queue.restore_reason(entry, queue.interval(a, b), rechecks.get(token), sigs[token])
     rechecks = {k: v for k, v in rechecks.items() if k in sigs}
     if interrupted.get("owner") not in legacy:
         interrupted = {}

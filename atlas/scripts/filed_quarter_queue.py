@@ -28,9 +28,9 @@ def signature(holes, scope=()):
     """A changed date / actual SEC end / FY / FQ always gets a fresh turn."""
     return [list(a + b) for a, b in holes] + [list(r) for r in scope]
 
-def restore_reason(entry, target, note):
+def restore_reason(entry, target, note, signature_now):
     """The earlier companyfacts rotation can rebuild the gap ledger without the original filing receipt."""
-    if not isinstance(entry, dict) or not isinstance(note, list) or len(note) != 3:
+    if not isinstance(entry, dict) or not isinstance(note, list) or len(note) != 3 or note[0] != signature_now:
         return
     code = note[2]
     if code not in ("pre-listing", "predecessor", "calendar-change", "year-recast", "conflict",
@@ -39,3 +39,19 @@ def restore_reason(entry, target, note):
     groups = {k: [t for t in ts if t != target] for k, ts in (entry.get("gaps") or {}).items()}
     groups.setdefault(code, []).append(target)
     entry["gaps"] = {k: sorted(set(ts)) for k, ts in groups.items() if ts}
+
+def retire_ineligible(entry, historical, recent_from):
+    """Never advertise a disappeared CIK or excluded issuer as pending historical work."""
+    groups = entry["gaps"]
+    pending = groups["filing-list-pending"]
+    boundaries = {interval(a, b) for a, b in historical}
+    held = {t for t in pending if isinstance(t, str) and t.startswith("q:") and t.count("/") == 1
+            and (t in boundaries or (src.day(t.rsplit("/", 1)[1]) and t.rsplit("/", 1)[1] < recent_from))}
+    if not held:
+        return
+    groups["unproven"] = sorted(set(groups.get("unproven", ())) | held)
+    keep = [t for t in pending if t not in held]
+    if keep:
+        groups["filing-list-pending"] = keep
+    else:
+        del groups["filing-list-pending"]

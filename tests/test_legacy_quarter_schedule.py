@@ -105,6 +105,22 @@ class Rotation(unittest.TestCase):
         for name in ("https://other.example/filing.htm", "../old.htm", "issuer.xml", "issuer.txt?raw=1"):
             self.assertIsNone(progress.COVER_FILE.fullmatch(name))
 
+    def test_disappeared_cik_clears_old_pending_in_scheduled_index_without_http(self):
+        target = "q:2017-09-30/2018-03-31"
+        with TemporaryDirectory() as name:
+            root = Path(name)
+            entry = {"gaps": {"filing-list-pending": [target]}}
+            (root / "index.json").write_text(json.dumps({"usSecGaps": {"items": {"LOST": entry}}}))
+            d = doc()
+            d["symbol"] = "LOST"
+            (root / "LOST.json").write_text(json.dumps(d))
+            src = job.Source(fetch=lambda *_: self.fail("no CIK must never contact SEC"),
+                             user_agent="Test owner@example.org", sleep=lambda _: None, clock=lambda: 0)
+            job.run(root, object(), {}, src, date(2026, 12, 27))
+            got = json.loads((root / "index.json").read_bytes())["usSecGaps"]["items"]["LOST"]
+            self.assertEqual(got["gaps"], {"unproven": [target]})
+            self.assertEqual(src.n, 0)
+
     def test_invalid_cache_never_proves_a_missing_filing(self):
         self.assertEqual(progress.unpack("not a compressed object"), {})
         self.assertEqual(progress.unpack("X" * (progress.MAX_CHECKPOINT + 1)), {})
