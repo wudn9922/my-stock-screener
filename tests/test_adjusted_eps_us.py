@@ -333,6 +333,19 @@ class Boundary(unittest.TestCase):
         run.take_receipts(items, "EXAMPLE", d, run.receipts(self.root / run.RECEIPTS), "2026-12-29")
         self.assertEqual(items, {})
 
+    def test_a_figure_proven_by_a_second_table_keeps_both_tables(self):
+        d = financial()
+        d["quarterly"].update(end=["2026-07-31", "2026-10-31"], fy=[2027, 2027], fq=[2, 3], epsFiling=[None, None])
+        d["quarterly"]["values"] = {"epsDiluted": [2.1, 2.47], "netIncome": [None, None]}
+        header = "Three months ended July 31 2026"
+        for table, stated, taken in ((7, header, True), (1, header, False), (7, header.replace("July", "April"), False)):
+            proof = {"kind": "diluted-reconciliation", "digits": 2, "printed": 3.9, "table": table, "header": stated}
+            line = [3.9, "2026-08-27", ACC, URL, "Adjusted EPS", "2026-07-31", [proof], 1, "Three Months Ended July 31 2026"]
+            run.write(self.root / run.RECEIPTS, {"version": 1, "items": {"EXAMPLE": {"2026-07-31": [line]}}})
+            items = {}
+            run.take_receipts(items, "EXAMPLE", d, run.receipts(self.root / run.RECEIPTS), "2026-12-28")
+            self.assertEqual("EXAMPLE" in items, taken)
+
     def test_refusal_preserves_existing_bytes_and_queue_until_retry_after(self):
         out = self.root / run.OUTPUT
         d = financial()

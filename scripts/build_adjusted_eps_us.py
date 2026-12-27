@@ -102,7 +102,7 @@ def receipts(path):
     """Older quarters read once from the companies' own announcements: {symbol: [{"end", "sources"}]}.
 
     The same records as this job writes, reduced to what project() tests, so a quarter whose filed figures have
-    changed since is not taken."""
+    changed since is not taken. The table and header are only there for a figure proven by a second table."""
     if not Path(path).is_file():
         return {}
     items = {
@@ -116,9 +116,13 @@ def receipts(path):
                         "accession": accession,
                         "url": url,
                         "label": label,
-                        "evidence": {"sourceEnd": source_end, "witnesses": witnesses},
+                        "evidence": {
+                            "sourceEnd": source_end,
+                            "witnesses": witnesses,
+                            **dict(zip(("table", "header"), place, strict=False)),
+                        },
                     }
-                    for printed, filed, accession, url, label, source_end, witnesses in sources
+                    for printed, filed, accession, url, label, source_end, witnesses, *place in sources
                 ],
             }
             for end, sources in quarters.items()
