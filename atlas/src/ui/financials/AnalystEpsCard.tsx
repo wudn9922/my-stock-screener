@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { accessState } from '../../auth/access';
 import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { contextOf, eps } from '../../fundamentals/financialMetrics';
-import { analystEpsFor, analystEpsNext, analystEpsRows, loadAnalystEps, type AnalystEpsFile } from '../../report/analystEps';
+import { analystEpsNext, analystEpsRows, loadAnalystEps, type AnalystEps } from '../../report/analystEps';
 import { FinancialNote } from './FinancialNote';
 import '../chips.css';
 
@@ -9,17 +10,20 @@ const money = (value: number | null) => (value === null ? '—' : value.toFixed(
 const month = (end: string) => end.slice(0, 7).replace('-', '/');
 const percent = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(Math.abs(value) < 100 ? 1 : 0)}%`;
 
-/** US only: the EPS analysts follow, next to their estimate and the filed EPS. Hidden for a company nobody covers. */
+/** US only, and only for the owner of the site: the EPS analysts follow, next to their estimate and the filed EPS. */
 export function AnalystEpsCard({ history }: { history: FinancialHistory }) {
-  const [file, setFile] = useState<AnalystEpsFile | null>(null);
-  const covered = history.market === 'US' && history.currency === 'USD';
+  const { epoch } = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+  if (history.market !== 'US' || history.currency !== 'USD') return null;
+  return <OwnerCard key={`${epoch}:${history.symbol}`} history={history} epoch={epoch} />;
+}
+
+function OwnerCard({ history, epoch }: { history: FinancialHistory; epoch: number }) {
+  const [data, setData] = useState<AnalystEps | null>(null);
   useEffect(() => {
-    if (!covered) return;
-    let active = true;
-    void loadAnalystEps().then((next) => { if (active) setFile(next); });
-    return () => { active = false; };
-  }, [covered]);
-  const data = covered ? analystEpsFor(file, history.symbol) : null;
+    const controller = new AbortController();
+    void loadAnalystEps(history.symbol, epoch, controller.signal).then((next) => { if (!controller.signal.aborted) setData(next); });
+    return () => controller.abort();
+  }, [history.symbol, epoch]);
   const rows = useMemo(() => {
     if (!data) return [];
     const context = contextOf(history, 'quarterly');
@@ -30,7 +34,7 @@ export function AnalystEpsCard({ history }: { history: FinancialHistory }) {
   return <article className="card chip-card analyst-eps" aria-label="調整後 EPS 與法人預估">
     <header className="chip-head">
       <h3>調整後 EPS 與法人預估</h3>
-      <span className="chip-source">Yahoo · 美元</span>
+      <span className="chip-source">Yahoo · 美元 · 只有你看得到</span>
     </header>
     {rows.length > 0 && <table>
       <thead><tr><th scope="col">季度</th><th scope="col">調整後</th><th scope="col">預估</th><th scope="col">差距</th><th scope="col">GAAP</th></tr></thead>
