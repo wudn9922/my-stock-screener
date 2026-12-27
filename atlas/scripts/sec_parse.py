@@ -1602,6 +1602,15 @@ def _extract_periods(companyfacts, reference=None, bank_revenue=True):
         result.quarterly.append(item)
         result.period_concepts[("quarterly", item["end"])] = used
         result.period_issues[("quarterly", item["end"])] = issues
+    # Keep an internal receipt before the older heuristic can make a suspect
+    # revenue look plausible (e.g. scale repair / a different revenue tag).
+    # The final, offline filing gate consumes it before publication.
+    for item in (*result.annual, *result.quarterly):
+        values = item["values"]
+        revenue, gross = values.get("revenue"), values.get("grossProfit")
+        if revenue is not None and gross is not None and gross > revenue:
+            item["extra"]["grossInput"] = {"asOf": item["end"], "currency": "USD",
+                                           "values": [revenue, values.get("costOfRevenue"), gross]}
     _reconcile_revenue(facts, result, [concept for concept, _ in CONCEPTS["revenue"]
                                        if concept not in ARBITER_ONLY_CONCEPTS])
     _bank_revenue(facts, result, bank_revenue)

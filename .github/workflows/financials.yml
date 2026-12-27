@@ -82,6 +82,10 @@ jobs:
       - name: Install dependencies
         run: pip install --quiet 'curl_cffi>=0.7,<1'
 
+      # Keep the previous published US values before any producer changes them.
+      - name: Snapshot US revenue and gross profit before imports (offline)
+        run: PYTHONPATH=atlas/scripts python -m review_gross_profit --snapshot "$RUNNER_TEMP/gross-before.json"
+
       - name: Build financial statement history
         if: github.event_name != 'workflow_dispatch' || !inputs.sec_fill_all
         working-directory: atlas
@@ -205,7 +209,7 @@ jobs:
       - name: Verify gross profit after all US imports and rotations (offline)
         id: gross_review
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
-        run: python atlas/scripts/review_gross_profit.py --apply --tickers "$ATLAS_GROSS_TICKER_FILE"
+        run: python atlas/scripts/review_gross_profit.py --apply --tickers "$ATLAS_GROSS_TICKER_FILE" --previous-snapshot "$RUNNER_TEMP/gross-before.json"
 
       # 即使上一步中途失敗，也用已寫入的財報檔重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)
@@ -225,11 +229,11 @@ jobs:
         run: python -u scripts/financial_basis_review.py
 
       - name: Publish owned outputs to generated and durable records to main
-        if: (always()) && (steps.gross_review.outcome == 'success' || steps.gross_review.outcome == 'skipped') && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
+        if: (always()) && steps.gross_review.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
         run: python scripts/generated_branch.py publish financials
 
       - name: Commit and Push changes
-        if: (always()) && (steps.gross_review.outcome == 'success' || steps.gross_review.outcome == 'skipped') && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE != '1'
+        if: (always()) && steps.gross_review.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE != '1'
         run: |
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
