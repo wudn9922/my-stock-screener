@@ -488,9 +488,28 @@ def anchor_relation(coords, t, section, c, w, r, header, named, target):
     return None
 
 
+STATUTORY_INCOME = re.compile(
+    r"(?:condensed consolidated|consolidated(?: condensed)?) statements? of (?:operations|earnings|income)(?: \(unaudited\))?",
+    re.I,
+)
+
+
+def filed_income_statement(grid, section, until):
+    title = None
+    for row in grid[section:until]:
+        if list(numeric_cells(row)):
+            continue
+        text = clean(" ".join(t for t, _, _ in row if t))
+        if STATUTORY_INCOME.fullmatch(text):
+            title = text
+        elif ADJUSTED.search(text) or OTHER_BASIS.search(text) or VARIANT.search(text):
+            title = None
+    return title
+
+
 def supplemental(tables, grids, target, filed, factor, prose, operational_currency):
     """Additional proofs. No ordinal column joins, EPS calculations, or matching a naked number."""
-    candidates, witnesses, mismatches = [], [], []
+    candidates, witnesses, mismatches, unscaled = [], [], [], []
     # Do not let a definition in an outlook, relative/FX variant or hypothetical
     # paragraph bless an otherwise unlabeled historical number.
     definition = None
@@ -521,6 +540,13 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
             for m in UNITS.findall(text)
         }
         scale = q4.UNIT_FACTOR[next(iter(units))] if len(units) == 1 else None
+        undeclared_units = (
+            not finite(target.get("epsDiluted"))
+            and not scale
+            and not UNITS.search(
+                caption + " " + " ".join(t for row in table for t in row)
+            )
+        )
         title, prior, subbasis, section = None, "", None, None
         for ri, row in enumerate(grid):
             label, vals = cell_label(row), list(numeric_cells(row))
@@ -652,6 +678,30 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                     and agrees(value, digits, target.get("netIncome"), scale)
                 ):
                     kind = "gaap-net-income"
+                elif (
+                    undeclared_units
+                    and not is_eps
+                    and value != 0
+                    and re.match(r"^GAAP net ", raw_label, re.I)
+                    and labels_match(full, "net-income")
+                ):
+                    unscaled.append(
+                        (
+                            ti,
+                            si,
+                            col,
+                            width,
+                            role,
+                            {
+                                **meta,
+                                "printed": value,
+                                "digits": digits,
+                                "kind": "gaap-net-income",
+                                "label": raw_label,
+                            },
+                        )
+                    )
+                    continue
                 else:
                     continue
                 witness = {
@@ -664,6 +714,38 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                 if kind == "gaap-net-income":
                     witness["scale"] = scale
                 witnesses.append((ti, si, col, width, role, cross_ok, witness))
+
+    # A reconciliation may repeat a GAAP amount without repeating its units.
+    # Never infer a scale by magnitude. Match the *same printed nonzero amount
+    # and attribution label* to this exhibit's explicitly scaled, dated statutory
+    # statement. This narrowly handles a missing local EPS, not a contradictory one.
+    for ti, si, col, width, role, mirror in unscaled:
+        name = mirror["label"].removeprefix("GAAP ").casefold()
+        sources = []
+        for t, section, _, _, _, _, z in witnesses:
+            if t == ti or z["kind"] != "gaap-net-income" or "unitSource" in z:
+                continue
+            if (
+                z["label"].casefold() != name
+                or z["printed"] != mirror["printed"]
+                or z["digits"] != mirror["digits"]
+                or not same_stated_period(z["header"], mirror["header"], target)
+            ):
+                continue
+            if title := filed_income_statement(grids[t], section, z["row"]):
+                sources.append({**z, "statement": title})
+        if len({z["scale"] for z in sources}) == 1:
+            witnesses.append(
+                (
+                    ti,
+                    si,
+                    col,
+                    width,
+                    role,
+                    False,
+                    {**mirror, "scale": sources[0]["scale"], "unitSource": sources[0]},
+                )
+            )
 
     for value, meta, role, raw, width, si in candidates:
         ti, ri, col = (meta[k] for k in ("table", "row", "column"))

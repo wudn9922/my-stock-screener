@@ -547,3 +547,60 @@ class FiledLayoutRegression(TestCase):
         self.assertEqual(
             values(gaap("Third quarter 2026") + adjusted("Q3 FY26")), [0.87]
         )
+
+    def test_ttmi_unscaled_reconciliation_repeats_exact_statutory_gaap_line(self):
+        # TTMI 0001193125-19-029540: both tables say Fourth Quarter 2018.
+        # Only the statement of operations says "In thousands, except per share data".
+        target = {
+            **TARGET,
+            "end": "2018-12-31",
+            "fy": 2018,
+            "fq": 4,
+            "epsDiluted": None,
+            "netIncome": 52482000,
+        }
+
+        def check(html, t=target):
+            return extract(html, t, "2019-02-06")[0]
+
+        statement = "<p>(In thousands, except per share data)</p>" + table(
+            ["", "Fourth Quarter 2018"],
+            [
+                ["CONSOLIDATED CONDENSED STATEMENTS OF OPERATIONS", ""],
+                ["Net income attributable to stockholders", "52,482"],
+            ],
+        )
+        reconciliation = table(
+            ["", "Fourth Quarter 2018"],
+            [
+                ["GAAP net income attributable to stockholders", "52,482"],
+                [
+                    "Non-GAAP earnings per diluted share attributable to stockholders",
+                    "0.52",
+                ],
+            ],
+        )
+        hit = check(statement + reconciliation)
+        self.assertEqual([x["printed"] for x in hit], [0.52])
+        self.assertEqual(
+            hit[0]["evidence"]["witnesses"][0]["unitSource"]["scale"], 1000
+        )
+        for a, b in (
+            (statement.replace("Fourth Quarter", "Full Year"), reconciliation),
+            (
+                statement.replace("CONSOLIDATED CONDENSED", "PRO FORMA CONSOLIDATED"),
+                reconciliation,
+            ),
+            (statement.replace("thousands", "millions"), reconciliation),
+            (statement, reconciliation.replace("52,482", "52,483")),
+            (statement, reconciliation.replace("to stockholders", "to parent")),
+            (
+                statement,
+                reconciliation.replace("GAAP net income", "Pro forma net income"),
+            ),
+            (statement, "<p>(In billions)</p>" + reconciliation),
+        ):
+            self.assertEqual(check(a + b), [])
+        self.assertEqual(
+            check(statement + reconciliation, {**target, "epsDiluted": 0.63}), []
+        )
