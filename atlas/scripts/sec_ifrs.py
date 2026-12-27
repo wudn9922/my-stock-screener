@@ -485,7 +485,7 @@ def _build(companyfacts, key, now, basis, prefer_latest_filing=False):
         return None, result.skip
     document = _document(result, key, now, basis)
     from foreign_filing_basis import apply as apply_filed_basis
-    apply_filed_basis(document, companyfacts, basis, companyfacts.get("cik"), now.date().isoformat())
+    apply_filed_basis(document, companyfacts, basis, companyfacts.get("cik"), now.date().isoformat(), fresh_seed=True)
     if prefer_latest_filing:
         from sec_restatements import preserve_quality
         preserve_quality(document, None, getattr(result, "restatement_revisions", []), now.date().isoformat())
