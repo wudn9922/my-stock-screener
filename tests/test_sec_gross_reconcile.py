@@ -50,6 +50,18 @@ class StrictGross(unittest.TestCase):
         fin.keep_filed_loss_signs(d, DAY)
         self.assertEqual(d, after)
 
+    def test_clar_discontinued_scope_with_both_continuing_anchors(self):
+        d = doc("CLAR", (394000, None, 55564000))
+        d["annual"]["values"]["operatingIncome"] = [-2728000]
+        data = raw(Revenues=394000, SalesRevenueGoodsNet=145323000, CostOfGoodsSold=89759000,
+                   GrossProfit=55564000, OperatingIncomeLoss=-2728000,
+                   DisposalGroupIncludingDiscontinuedOperationRevenue=30554000)
+        process(d, data)
+        self.assertEqual(d["annual"]["values"]["revenue"], [145323000])
+        d = doc("CLAR", (394000, None, 55564000))
+        process(d, data)
+        self.assertEqual(d["annual"]["values"]["revenue"], [394000])
+
     def test_mtrn_intersegment_disclosure_does_not_block_exact_total(self):
         d = doc("MTRN", (5607000, None, 187978000))
         result, _ = process(d, raw(Revenues=5607000, RevenuesFromTransactionsWithOtherOperatingSegmentsOfSameEntity=5607000,
@@ -75,9 +87,18 @@ class StrictGross(unittest.TestCase):
         d = doc("HCTI", (11696000, 8806000, 1070000000))
         d["annual"]["values"]["operatingIncome"] = [-4751000]
         event, _ = process(d, raw(Revenues=11696000, CostOfRevenue=8806000, GrossProfit=1070000000,
-                                  OperatingIncomeLoss=-4751000))
+                                  OperatingIncomeLoss=-4751000, OperatingExpenses=7641000))
         self.assertEqual(event[0]["category"], "gross")
         self.assertEqual(d["annual"]["values"]["grossProfit"], [2890000])
+        # Operating income merely matching stored income does NOT prove gross
+        # wrong; the independent expense bridge is a mandatory witness.
+        d = doc("HCTI", (11696000, 8806000, 1070000000))
+        d["annual"]["values"]["operatingIncome"] = [-4751000]
+        event, _ = process(d, raw(Revenues=11696000, CostOfRevenue=8806000, GrossProfit=1070000000,
+                                  OperatingIncomeLoss=-4751000))
+        self.assertEqual(event[0]["reason"], "gross-disagrees-no-independent-bridge")
+        self.assertEqual(d["annual"]["values"]["grossProfit"], [1070000000])
+        self.assertNotIn("quality", d)
 
     def test_direct_operating_identity_requires_other_anchors(self):
         d = doc("sample", (2, None, 40))
@@ -215,7 +236,20 @@ class StrictGross(unittest.TestCase):
         self.assertLess(flow.index("--snapshot"), flow.index("scripts/build_financials.py"))
         self.assertLess(flow.index("refresh_financials_foreign.py"), flow.index("--previous-snapshot"))
         self.assertLess(flow.index("--previous-snapshot"), flow.index("generated_branch.py publish financials"))
-        self.assertIn("steps.gross_review.outcome", flow)
+        self.assertIn("steps.gross_review.outcome == 'success'", flow)
+        self.assertNotIn("steps.gross_review.outcome == 'skipped'", flow)
+
+    def test_publishability_checks_even_producers_not_reached_by_reviewer(self):
+        before = doc(vals=(100, 60, 40))
+        bad = doc(vals=(5, 60, 40))
+        with self.assertRaises(ValueError):
+            strict.assert_publishable(bad, strict.snapshot(before))
+        bad["annual"]["grossInput"] = [{"invalid": True}]
+        with self.assertRaises(ValueError):
+            strict.assert_publishable(bad, strict.snapshot(before))
+        negative = doc(vals=(100, -20, 120))
+        process(negative, raw(Revenues=100, CostOfRevenue=-20, GrossProfit=120), {}, True)
+        strict.assert_publishable(negative, {})
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ PARTIAL = frozenset(gp.PARTS) | {"NoninterestIncome", "InterestIncomeExpenseNet"
 FIELDS = gp.FIELDS
 KIND = gp.KIND
 OP, EXPENSE, GROSS = legacy.OPERATING, legacy.EXPENSE, legacy.GROSS
+OPEX = ("OperatingExpenses", "OperatingExpense")
 FORMS = {"10-K", "10-Q", "20-F", "40-F", "6-K"}
 MONEY = re.compile(r"[A-Z]{3}")
 ACC = legacy.ACC
@@ -47,7 +48,7 @@ def index(payload, cik, ends):
         return rows
     for tax in ("us-gaap", "ifrs-full"):
         for tag, concept in payload.get("facts", {}).get(tax, {}).items():
-            if tag not in (*REVENUE, *COST, *PARTIAL, GROSS, OP, EXPENSE, *legacy.INCOME) and not legacy.other_sales(tag):
+            if tag not in (*REVENUE, *COST, *PARTIAL, GROSS, OP, EXPENSE, *OPEX, *legacy.INCOME) and not legacy.other_sales(tag):
                 continue
             for unit, values in concept.get("units", {}).items():
                 if not MONEY.fullmatch(unit):
@@ -84,7 +85,7 @@ def receipt(cik, key, category, reason, changes=(), inputs=()):
                     f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}/{acc}-index.htm")
 
 
-def bridges(row, cik, acc):
+def bridges(row, cik, acc, allow_discontinued=False):
     """Candidate direct totals, never a sum of disjoint revenue components."""
     face = gp.FACE_ROLES.get((str(cik).lstrip("0"), acc))
     # Prefer a directly filed total cost. A product-only cost cannot override a
@@ -105,6 +106,10 @@ def bridges(row, cik, acc):
                 "RevenuesFromTransactionsWithOtherOperatingSegmentsOfSameEntity",
                 "CashFlowHedgeGainLossReclassifiedToRevenueNet",
             }
+            if allow_discontinued:
+                # The separately disclosed discontinued operation is outside
+                # the continuing-operation gross and operating-income anchors.
+                components.discard("DisposalGroupIncludingDiscontinuedOperationRevenue")
             if tag == "HealthCareOrganizationRevenue":
                 components -= legacy.HEALTH_SUBSETS
             # A tagged, identical broad total can establish that the legacy
@@ -122,7 +127,7 @@ def bridges(row, cik, acc):
 
 def decide(cik, filings, vals, operating=None, income=None, currency=None, standard=None):
     old_r, old_c, old_g = vals
-    candidates, partial, observed, alternative_unit, scale_hint, same_currency = [], [], [], [], [], []
+    candidates, partial, observed, alternative_unit, scale_hint, same_currency, gross_hint = [], [], [], [], [], [], []
     for key, facts in sorted(filings.items()):
         tax, unit, start, acc = key
         if standard in ("us-gaap", "ifrs") and tax != ("us-gaap" if standard == "us-gaap" else "ifrs-full"):
@@ -142,7 +147,7 @@ def decide(cik, filings, vals, operating=None, income=None, currency=None, stand
         income_anchor = income is not None and income == filed_ni
         # A same-period alternative in a different consolidation scope must
         # not win just because it is larger. Anchor to the stored statement.
-        for _tag, r, c, g, inputs in bridges(facts, cik, acc):
+        for _tag, r, c, g, inputs in bridges(facts, cik, acc, gross_anchor and op_anchor):
             bridge = "gross-identity" if GROSS in dict(inputs) else "operating-identity"
             if r == old_r and g == old_g and c is not None and c < 0 and bridge == "gross-identity":
                 changes = () if old_c in (None, c) else (("costOfRevenue", c),)
@@ -180,8 +185,20 @@ def decide(cik, filings, vals, operating=None, income=None, currency=None, stand
         if (old_r == r and old_c == c and c is not None and c >= 0
                 and filed_g == old_g and not has_component(facts, old_r)
                 and (op_anchor or income_anchor or face) and r - c != old_g):
-            candidates.append(receipt(cik, key, "gross", "filed-sales-less-total-cost",
-                                      (("grossProfit", r-c),), ((rt, r), (ct, c), (GROSS, old_g))))
+            # An inconsistent filed GrossProfit alone proves only that one of
+            # R/C/G is wrong. Independently establish G from filed operating
+            # expenses + operating income (or a filed total-cost identity).
+            # Existing face-role receipts cite the original statement itself.
+            xt, x = one(facts, OPEX)
+            et, expense = one(facts, (EXPENSE,))
+            proof = ((xt, x), (OP, filed_op)) if x is not None and filed_op is not None and x + filed_op == r - c else ()
+            if not proof and expense is not None and filed_op is not None and expense + filed_op == r:
+                proof = ((et, expense), (OP, filed_op))
+            if proof or face and face[1]:
+                candidates.append(receipt(cik, key, "gross", "filed-sales-less-total-cost",
+                                          (("grossProfit", r-c),), ((rt, r), (ct, c), (GROSS, old_g), *proof)))
+            else:
+                gross_hint.append((key, facts))
     if candidates and len({c.start for c in candidates}) > 1:
         return Evidence("other", "conflicting-period-starts")
     # Different valid totals/versions do not vote. Only one correction
@@ -198,6 +215,8 @@ def decide(cik, filings, vals, operating=None, income=None, currency=None, stand
     witnesses = observed
     if not candidates and scale_hint:
         category, reason, witnesses = "unit", "scaled-filing-hint-without-bridge", scale_hint
+    elif not candidates and gross_hint:
+        category, reason, witnesses = "other", "gross-disagrees-no-independent-bridge", gross_hint
     elif not candidates and alternative_unit:
         category, reason, witnesses = "currency", "different-currency-witness-not-convertible", alternative_unit
     elif not candidates and any(has_component(f, old_r) for _, f in observed):
@@ -206,7 +225,7 @@ def decide(cik, filings, vals, operating=None, income=None, currency=None, stand
         witnesses = same_currency
     if witnesses:
         key, row = witnesses[-1]
-        inputs = tuple((t, v) for t in (*REVENUE, *sorted(PARTIAL), GROSS, *COST, EXPENSE, OP)
+        inputs = tuple((t, v) for t in (*REVENUE, *sorted(PARTIAL), GROSS, *COST, EXPENSE, *OPEX, OP)
                        for v in row.get(t, ()) if v in vals or t == GROSS)
         return receipt(cik, key, category, reason, inputs=inputs)
     return Evidence(category, reason)
@@ -360,7 +379,7 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
                     changed = True
         if proof.reason == "filed-negative-cost":
             marker = {"category": "keep", "reason": proof.reason, "original": vals[2],
-                      "observed": list(row_values(sec, i)), "currency": currency, "asOf": asof, "source": proof.source}
+                      "observed": list(row_values(sec, i)), "currency": currency, "asOf": asof, "source": proof.source, "evidence": witness}
         elif not proof.changes:
             marker = {"category": "revenue-unverified", "reason": proof.reason,
                       "original": vals[2], "observed": list(vals), "currency": currency, "asOf": asof,
@@ -409,3 +428,39 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
                     block[key] = standalone[key]
         events.extend({**row, "period": "earlier-" + row["period"]} for row in subevents)
     return events, changed
+
+
+def assert_publishable(document, prior):
+    """One last fail-closed check, including rows a future producer may add."""
+    for kind in ("annual", "quarterly"):
+        sec = document.get(kind) or {}
+        pending = sec.get("grossInput")
+        if pending is not None and (not isinstance(pending, list) or any(v is not None for v in pending)):
+            raise ValueError("producer gross receipt was not reviewed")
+        for i, end in enumerate(sec.get("end", ())):
+            r, c, g = vals = row_values(sec, i)
+            if not (gp.number(r) and gp.number(g) and g > r and not gp.equal(g, r)):
+                continue
+            asof = gp.cell(sec, "secEnd", i) or end
+            old = previous_row(prior, document, kind, end, asof)
+            if old and tuple(old["values"]) == vals:
+                continue
+            marker = gp.cell(sec, "grossReview", i) or {}
+            evidence = marker.get("evidence") or {}
+            inputs = evidence.get("inputs") or {}
+            costs = [inputs[tag] for tag in COST if tag in inputs]
+            revenues = [inputs[tag] for tag in REVENUE if tag in inputs]
+            if (marker.get("category") == "keep" and marker.get("observed") == list(vals)
+                    and marker.get("currency") == document.get("currency") and marker.get("asOf") == asof
+                    and evidence.get("reason") == "filed-negative-cost"
+                    and evidence.get("source", "").startswith("https://www.sec.gov/Archives/")
+                    and r in revenues and inputs.get(GROSS) == g and len(costs) == 1 and costs[0] < 0
+                    and r - costs[0] == g and c in (None, costs[0])):
+                continue
+            raise ValueError(f"unverified new revenue / gross profit: {kind} {end}")
+    for block in document.get("earlier") or ():
+        if not isinstance(block, dict) or block.get("currency") is None:
+            continue
+        old = [p for p in (prior or {}).get("earlier", ())
+               if p.get("currency") == block.get("currency") and p.get("standard") == block.get("standard")]
+        assert_publishable(block, old[0] if len(old) == 1 else None)

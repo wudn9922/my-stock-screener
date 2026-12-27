@@ -372,18 +372,27 @@ def main(argv=None):
                 industry = industries.get(path.stem, "")
                 seen = datetime.now(timezone.utc).date().isoformat()
                 if doc["market"] == "US":
+                    unresolved_format = (not industry and not sic) or (
+                        industry in ("Investment Bankers/Brokers/Service", "Specialty Insurers") and sic is None)
                     financial = noncommercial(industry, "US", sic, cik=cik) or (
-                        not industry and not sic and doc.get("grossProfitNotApplicable", False))
+                        unresolved_format and doc.get("grossProfitNotApplicable", False))
                     if financial:
                         # Keep the independently established financial-format
                         # rule from the existing gate (including normal rows).
                         report, changed = review(doc, industry, cik, archive, mops, seen, sic)
-                        for kind in ("annual", "quarterly"):
-                            if (doc.get(kind) or {}).pop("grossInput", None) is not None:
-                                changed = True
+                        for block in (doc, *(doc.get("earlier") or ())):
+                            if not isinstance(block, dict):
+                                continue
+                            for kind in ("annual", "quarterly"):
+                                if (block.get(kind) or {}).pop("grossInput", None) is not None:
+                                    changed = True
                     else:
                         report, changed = strict.review(doc, cik, archive, seen,
                                                        (prior or {}).get(path.stem), prior is not None)
+                        if doc.pop("grossProfitNotApplicable", None):
+                            changed = True
+                    if prior is not None:
+                        strict.assert_publishable(doc, prior.get(path.stem))
                 else:
                     report, changed = review(doc, industry, cik, archive, mops, seen, sic, formats.get(path.stem))
             except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
