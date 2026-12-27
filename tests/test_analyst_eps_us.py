@@ -391,21 +391,25 @@ class EndToEnd(unittest.TestCase):
         base = Path(__file__).resolve().parents[1]
         config = json.loads((base / ".github/generated-paths.json").read_text())
         self.assertEqual(config["owners"]["analystEpsUs"], [str(job.OUTPUT)])
-        pages = (base / ".github/workflows/generated-pages.yml").read_text()
-        lane = pages.split("  analyst-eps:\n", 1)[1].split(
+        maintenance = (base / ".github/workflows/generated-squash.yml").read_text()
+        lane = maintenance.split("  analyst-eps:\n", 1)[1].split(
             "  notify-system-failure:\n", 1
         )[0]
-        self.assertIn("needs: deploy", lane)
-        self.assertIn("github.event.workflow_run.event == 'schedule'", lane)
-        self.assertIn("github.event.workflow_run.head_branch == 'main'", lane)
-        self.assertIn("github.event_name == 'workflow_run'", lane)
+        self.assertIn("needs: [delivery-slot, squash]", lane)
+        self.assertIn("needs['delivery-slot'].outputs.skip == 'true'", lane)
+        self.assertIn("needs.squash.result == 'success'", lane)
+        self.assertIn("github.event_name == 'schedule'", lane)
+        self.assertIn("github.ref == 'refs/heads/main'", lane)
         self.assertIn("group: analyst-eps-us", lane)
-        self.assertIn("group: assembled-pages", pages.split("  analyst-eps:\n")[0])
+        self.assertIn("continue-on-error: true", lane)
         self.assertIn(job.RIGHTS, lane)
-        self.assertIn(
-            "needs.settle.result != 'success' || needs.deploy.result != 'success'",
-            pages,
-        )
+        notifier = maintenance.split("  notify-system-failure:\n", 1)[1]
+        for result in ("needs['delivery-slot'].result", "needs.squash.result"):
+            self.assertIn(f"""contains(fromJSON('[\"failure\",\"cancelled\"]'), {result})""", notifier)
+        # The reusable Pages workflow stays contents:read and is never granted a publisher token.
+        pages = (base / ".github/workflows/generated-pages.yml").read_text()
+        self.assertNotIn("contents: write", pages)
+        self.assertNotIn("analyst-eps", pages)
         for unwanted in [
             "workflow_dispatch:",
             "pull_request:",

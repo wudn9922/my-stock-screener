@@ -128,65 +128,9 @@ jobs:
         id: deployment_retry
         if: steps.deployment.outcome == 'failure' && steps.retry_wait.outputs.superseded == 'false'
         uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
-  analyst-eps:
-    # Do not delay or share a lock with the Pages deployment or the daily screener.
-    # If a deploy fails this lane skips immediately, so existing failure reporting is not delayed.
-    needs: deploy
-    continue-on-error: true
-    concurrency:
-      group: analyst-eps-us
-      cancel-in-progress: false
-    if: >-
-      needs.deploy.result == 'success' &&
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      (github.event.workflow_run.name == 'Daily Stock Screener' ||
-       github.event.workflow_run.name == 'Saturday US Screener' ||
-       github.event.workflow_run.name == 'Data status') &&
-      github.event.workflow_run.event == 'schedule' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      vars.GENERATED_BRANCH_MODE == '1' &&
-      vars.ATLAS_ANALYST_EPS_RIGHTS_SCOPE == 'automated-collection+permanent-history+public-redistribution' &&
-      vars.ATLAS_ANALYST_EPS_LICENSE_REF != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    permissions:
-      contents: write
-    env:
-      GENERATED_BRANCH_MODE: '1'
-      ATLAS_ANALYST_EPS_RIGHTS_SCOPE: ${{ vars.ATLAS_ANALYST_EPS_RIGHTS_SCOPE }}
-      ATLAS_ANALYST_EPS_LICENSE_REF: ${{ vars.ATLAS_ANALYST_EPS_LICENSE_REF }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          ref: main
-      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .cache/analyst-eps-control.json
-          key: analyst-eps-control-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: analyst-eps-control-v1-
-      - id: plan
-        run: python3 -m scripts.build_analyst_eps_us --due "$GITHUB_OUTPUT"
-      - if: steps.plan.outputs.due == 'true'
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.12'
-      - if: steps.plan.outputs.due == 'true'
-        run: pip install --quiet 'curl_cffi>=0.7,<1'
-      - if: steps.plan.outputs.due == 'true'
-        run: python scripts/generated_branch.py restore
-      - if: steps.plan.outputs.due == 'true'
-        run: python -m scripts.build_analyst_eps_us
-      - if: steps.plan.outputs.due == 'true'
-        run: python scripts/generated_branch.py publish analystEpsUs
-      - if: always() && steps.plan.outputs.due == 'true' && hashFiles('.cache/analyst-eps-control.json') != ''
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .cache/analyst-eps-control.json
-          key: analyst-eps-control-v1-${{ github.run_id }}-${{ github.run_attempt }}
   notify-system-failure:
-    needs: ["settle", "deploy", "analyst-eps"]
-    if: ${{ always() && !inputs.suppress_failure_notice && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) && (needs.settle.result != 'success' || needs.deploy.result != 'success') }}
+    needs: ["settle", "deploy"]
+    if: ${{ always() && !inputs.suppress_failure_notice && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
       actions: read
