@@ -151,9 +151,9 @@ export function quotesUrl(proxyUrl: string, symbols: readonly string[]): string 
 /** A meta close alone cannot settle a daily candle. MIS supplies the whole regular
  * OHLC in one row; Yahoo must additionally repeat the daily high and low in metadata. */
 function corroboratedTaiwanRange(raw: unknown, result: BarResult, symbol: string): LiveDaily['taiwanRange'] {
-  const quote = result.quote, bar = result.bars.at(-1);
-  if (!/^\d{4,6}[A-Z]?\.TW(?:O)?$/.test(symbol) || !quote || !bar || quote.regularSessionPrint?.asOf !== quote.asOf
-      || calendarDate(quote.asOf, result.market) !== calendarDate(bar.time, result.market) || bar.close !== quote.price) return;
+  const quote = result.quote, bar = result.bars.at(-1), market = result.market;
+  if (!market || !/^\d{4,6}[A-Z]?\.TW(?:O)?$/.test(symbol) || !quote || !bar || quote.regularSessionPrint?.asOf !== quote.asOf
+      || calendarDate(quote.asOf, market) !== calendarDate(bar.time, market) || bar.close !== quote.price) return;
   const meta = (raw as {chart?:{result?:{meta?:Record<string,unknown>}[]}})?.chart?.result?.[0]?.meta;
   if (quote.source === TWSE_MIS_SOURCE || (meta?.regularMarketDayHigh === bar.high && meta?.regularMarketDayLow === bar.low
       && (meta.regularMarketOpen == null || meta.regularMarketOpen === bar.open))) return { asOf: quote.asOf, bar };
