@@ -4,7 +4,7 @@ import { isKnownFund } from '../market-data/fundIdentity';
 import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
-import { newestStockQuote, usDailyClose, waitingForStockClose } from '../market-data/stockClosingQuote';
+import { atTaiwanClose, newestStockQuote, taiwanCloseDue, usDailyClose } from '../market-data/stockClosingQuote';
 import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } from '../ui/StockHeaderIdentity';
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
@@ -711,6 +711,7 @@ export function App({
       }));
     }, {
       freshOnSubscribe: true,
+      awaitTaiwanClose: true,
       onError: () => setTaiwanQuote(previous => ({
         symbol, intradayPrint: previous?.symbol === symbol ? previous.intradayPrint : undefined,
       })),
@@ -911,9 +912,12 @@ export function App({
   const dedicatedQuote = quote?.symbol === symbol && quote.provider === providerId ? quote.quote : null;
   const barQuote = result?.quote?.symbol === symbol ? result.quote : null;
   const usIndexHeadline = isUsIndexDailyHeadline(symbol, tf, providerId);
+  const twStockQuote = useTaiwanQuoteFeed && !isIndex && !asset;
+  const nowForQuote = Date.now();
+  const closeDue = twStockQuote ? taiwanCloseDue(market, nowForQuote / 1000, marketCalendar.session(market, nowForQuote)) : null;
   const fallbackQuote = usIndexHeadline
     ? newestIndexQuote(symbol, dedicatedQuote, currentSeries ? barQuote : null)
-    : dedicatedQuote ?? barQuote;
+    : closeDue !== null ? newestStockQuote(dedicatedQuote, barQuote, closeDue) : dedicatedQuote ?? barQuote;
   const entryQuote = useTaiwanQuoteFeed && quoteAccess.status === 'ready' && taiwanQuote?.symbol === symbol ? taiwanQuote : null;
   const loadingTaiwanQuote = useTaiwanQuoteFeed && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
     && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
@@ -936,14 +940,12 @@ export function App({
       projectedCandle.current = null;
     }
   }, [taiwanHeadline, chartContext, result, currentSeries]);
-  const twStockQuote = useTaiwanQuoteFeed && !isIndex && !asset;
-  const chosenQuote = twStockQuote ? newestStockQuote(entryQuote?.quote, fallbackQuote) : entryQuote?.quote ?? fallbackQuote;
-  const nowForQuote = Date.now();
+  const chosenQuote = twStockQuote ? newestStockQuote(entryQuote?.quote, fallbackQuote, closeDue) : entryQuote?.quote ?? fallbackQuote;
   const witnessedAuction = taiwanHeadline && result?.bars.at(-1)?.time && result.bars.at(-1)!.volume > 0
     ? { asOf: result.bars.at(-1)!.time } : null;
-  const staleStockClose = twStockQuote && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready') &&
-    waitingForStockClose(witnessedAuction && witnessedAuction.asOf > (chosenQuote?.asOf ?? 0) ? witnessedAuction : chosenQuote ?? null, market, nowForQuote / 1000, marketCalendar.session(market, nowForQuote));
-  const pendingStockClose = staleStockClose && !entryQuote;
+  const staleStockClose = closeDue !== null && witnessedAuction?.asOf !== closeDue && !atTaiwanClose(chosenQuote, closeDue);
+  const pendingStockClose = staleStockClose && !entryQuote && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
+    && (!chosenQuote || calendarDate(chosenQuote.asOf, market) !== calendarDate(nowForQuote / 1000, market));
   const showTaiwanQuoteLoading = loadingTaiwanQuote && !taiwanHeadline;
   const regularOpen = inRegularSession(market, nowForQuote, 0);
   const closedUsDaily = active && stockView === 'chart' && providerId === 'market' && !asset && !regularOpen && currentSeries && result
@@ -1607,13 +1609,21 @@ export function App({
   const publishedQuote = taiwanHeadline?.tradeQuote ?? headerQuote;
   const dailyTime = tf === '1D' && currentSeries ? result?.bars.at(-1)?.time : undefined;
   const dailyDate = dailyTime === undefined ? undefined : calendarDate(dailyTime, market);
+  const today = calendarDate(clockNow / 1000, market);
+  const dailyRange = fullDaily?.symbol === symbol ? fullDaily.taiwanRange : undefined;
+  const drawnDay = tf === '1D' && currentSeries ? result?.bars.at(-1) : undefined;
+  const provisionalTwDay = closeDue !== null && dailyDate === today && !inactiveTaiwan && drawnDay
+    && !(result?.archive && result.archive.status !== 'split' && result.archive.lastDate >= today)
+    && (dailyRange?.asOf !== closeDue ||
+        (['open','high','low','close'] as const).some(key => dailyRange.bar[key] !== drawnDay[key]));
   const staleDaily = !inactiveTaiwan?.notice && !asset && providerId !== 'demo' && !isIndex
     ? staleDailyBarStatus(symbol, dailyDate, clockNow, currentSeries?.closedSessions) : null;
   const compactLiveStatus = staleDaily ?? (inactiveTaiwan
     ? [inactiveTaiwan.notice ? '曾公告停止買賣' : '近期無成交', inactiveTaiwan.lastTradedDay
       ? '最後成交 ' + formatDateTime(inactiveTaiwan.lastTradedDay, false) : '歷史參考價'].join(' · ')
     : pendingStockClose ? null : staleStockClose && headerQuote
-    ? `今日收盤尚未取得 · 舊報價 ${formatDateTime(headerQuote.asOf)}` : (regularOpen ? taiwanHeadline?.status : null) ?? (!asset && publishedQuote
+    ? headerQuote.dailyBucketTime ? `收盤價尚未取得 · ${formatDateTime(headerQuote.asOf, false).slice(5)} 日線，成交時間未確認`
+    : `收盤價尚未取得 · ${formatDateTime(headerQuote.asOf).slice(calendarDate(headerQuote.asOf, market) === today ? 11 : 5)} 報價` : (regularOpen ? taiwanHeadline?.status : null) ?? (!asset && publishedQuote
     ? usIndexHeadline ? usIndexHeadlineStatus(publishedQuote) : displayedTaiwanQuote?.text ?? quoteStatus(symbol, publishedQuote, undefined, clockNow)
     : !asset && !regularOpen && taiwanHeadline ? '已收盤' : null));
   // Keep the date-only label where no US extended session is shown, so the
@@ -1621,7 +1631,14 @@ export function App({
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
   const showExtendedQuote = !pendingUsDaily && market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactIsClosed = compactLiveStatus?.startsWith('已收盤');
-  const compactLiveShort = !staleDaily && !inactiveTaiwan && staleStockClose && headerQuote ? `舊價 ${formatDateTime(headerQuote.asOf, false).slice(5)}` : compactLiveStatus
+  const twPendingStamp = compactLiveStatus?.startsWith('收盤價尚未取得 · ');
+  // A pending stamp already names its basis. On phones avoid repeating 最近報價 and
+  // keep both the date and actual trade time when the most recent print is older.
+  const compactTwStamp = !twPendingStamp || !headerQuote ? compactLiveStatus : headerQuote.dailyBucketTime
+    ? `待收盤價 · ${formatDateTime(headerQuote.asOf, false).slice(5)} 時間未明`
+    : calendarDate(headerQuote.asOf, market) !== today
+      ? `待收盤價 · ${formatDateTime(headerQuote.asOf).slice(5)} 報價` : compactLiveStatus;
+  const compactLiveShort = compactTwStamp
     ?.replace(/^已收盤 · 尚待收盤價（最近報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北）$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
     .replace(/\s+·\s*$/, '')
@@ -1631,6 +1648,7 @@ export function App({
       showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
   const stampLabelsClosingPrice = compactQuoteState === '收盤價' && !pendingStockClose && !showTaiwanQuoteLoading
     && compactIsClosed && compactLiveShort?.includes('收盤');
+  const stampIncludesQuoteState = stampLabelsClosingPrice || twPendingStamp;
   const referenceSource = currentSeries && result ? referenceQuoteSource(symbol, tf, result, clockNow) : null;
   const sourceInfo = !currentSeries ? <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>
     : referenceSource ? <div key="reference" className="data-source-slot"><div className="data-source" data-testid="source-label" title={referenceSource}>{referenceSource}</div></div>
@@ -1714,7 +1732,7 @@ export function App({
           <div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote" title={closedUsDaily ? `紐約交易日 ${closedUsDaily.day} 收盤` : undefined}>
             {/* The compact timestamp already supplies the visual label. Keep the basis
                 associated with the announced price even after the timestamp arrives. */}
-            {stampLabelsClosingPrice && <span className="sr-only" data-testid="chart-data-state">{compactQuoteState}</span>}
+            {stampIncludesQuoteState && <span className="sr-only" data-testid="chart-data-state">{compactQuoteState}</span>}
             <b>{formatPrice(headerPrice, asset?.precision)}</b>
             <span>
               {headerChange !== null ? `${headerChange > 0 ? '▲ ' : headerChange < 0 ? '▼ ' : ''}${formatHeaderChange(Math.abs(headerChange), market.market)} (${formatPercent(headerChangePercent)})` : ''}
@@ -1722,8 +1740,8 @@ export function App({
             <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{unit}</small>
           </div>
           {worldSnapshot}
-          <div className={compactLiveStatus?.startsWith('已收盤 · 尚待收盤價') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
-            {!stampLabelsClosingPrice && <span className="ws-meta-item">{compactQuoteBadge}</span>}
+          <div className={twPendingStamp || compactLiveStatus?.startsWith('已收盤 · 尚待收盤價') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
+            {!stampIncludesQuoteState && <span className="ws-meta-item">{compactQuoteBadge}</span>}
             {compactLiveStatus !== null && (
               <span className="ws-meta-item">
                 {compactIsClosed ? <span className="ws-live-short" data-testid="live-time" title={compactLiveStatus}>{compactLiveShort}</span>
@@ -2017,6 +2035,9 @@ export function App({
           {active && <StockMaSyncNotice symbol={symbol} timeframe={tf} />}
           {inactiveTaiwan?.notice && <p className="archive-availability" role="status">
             近期日線由來源標記無成交，不當成新收盤價。<a href={inactiveTaiwan.notice.url} rel="noopener noreferrer" target="_blank">櫃買中心停止買賣公告</a>
+          </p>}
+          {provisionalTwDay && <p className="archive-availability" role="status" data-testid="provisional-tw-daily">
+            今日 K 棒暫定，尚待完整日線（開高低收）。
           </p>}
           {pendingCandleDay && <p className="archive-availability" role="status" data-testid="pending-index-candle">
             報價日 {pendingCandleDay} 的日 K 尚未顯示，圖例為較早交易日。

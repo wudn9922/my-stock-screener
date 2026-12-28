@@ -566,6 +566,7 @@ function normalizeParsed(result: YahooChartResult | undefined, asOf: number, tim
     changePercent: (quotePrice / previous - 1) * 100, asOf: quoteTime,
     source: mis ? TWSE_MIS_SOURCE : YAHOO_SOURCE, dataState, retrievedAt: asOf, cacheStatus: 'fresh' as const,
     market,
+    ...(market.market === 'TW' && /^\d{4,6}[A-Z]?\.TW(?:O)?$/.test(canonicalSymbol ?? '') && !useMeta ? { dailyBucketTime: true as const } : {}),
     ...(regularSessionPrint ? { regularSessionPrint } : {}),
     ...(market.market === 'US' ? { extended: Object.fromEntries((['pre', 'post'] as const).flatMap(mode => {
       const price = mode === 'pre' ? meta.preMarketPrice : meta.postMarketPrice;
