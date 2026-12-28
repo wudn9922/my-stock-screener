@@ -55,3 +55,57 @@ test('stale news separates the Wayback capture from the last successful publicat
   await expect(card.getByRole('button', { name: /放大截圖/ })).toHaveCount(0);
   await expect(card.getByRole('img')).toHaveCount(0);
 });
+
+test('six-day-old Barron’s capture is dated on the historical thumbnail and inside its viewer', async ({ page }) => {
+  await mockSite(page);
+  await page.clock.setFixedTime(new Date('2026-12-28T06:38:00Z'));
+  const archived = { source: "Barron's", file: 'barrons-20261223-204b024739e3.jpg',
+    snapshot: '2026-12-22T01:09:20Z', sentAt: '2026-12-23T09:40:15Z' };
+  await page.route('**/report/news-digest.json', route => route.fulfill({ json: { version: 1,
+    latest: { generatedAt: '2026-12-27T09:37:53Z', text: '本期', screenshots: [] },
+    history: [{ generatedAt: '2026-12-23T09:41:23Z', text: '歷史', screenshots: [archived] }],
+  } }));
+  await page.route('**/news/*.jpg', route => route.fulfill({ contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="200"/>' }));
+  await page.goto('./?page=markets&market=us');
+  await openNews(page);
+  const card = page.getByRole('region', { name: '華爾街新聞' });
+  await card.getByLabel('歷史新聞').selectOption('2026-12-23T09:41:23Z');
+  const label = '6 天前的截圖 · 12/22';
+  await expect(card.locator('figcaption').getByText(label, { exact: true })).toBeVisible();
+  await card.getByRole('button', { name: "Barron's 放大截圖" }).click();
+  const viewer = page.getByRole('dialog', { name: "Barron's 新聞截圖" });
+  await expect(viewer.getByText(label, { exact: true })).toBeVisible();
+  await viewer.getByRole('button', { name: '關閉' }).click();
+  await card.getByLabel('歷史新聞').selectOption('2026-12-27T09:37:53Z');
+  await expect(card.getByRole('img')).toHaveCount(0);
+});
+
+test('an open latest screenshot ages out without a refresh or another fetch', async ({ page }) => {
+  await mockSite(page);
+  await page.clock.install({ time: new Date('2026-12-23T13:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-12-23T13:05:00Z'));
+  let requests = 0;
+  await page.route('**/report/news-digest.json', route => {
+    requests++;
+    return route.fulfill({ json: { version: 1, latest: {
+      generatedAt: '2026-12-23T09:41:23Z', text: '本期', screenshots: [{
+        source: "Barron's", file: 'barrons-20261223-204b024739e3.jpg',
+        snapshot: '2026-12-22T01:09:20Z', sentAt: '2026-12-23T09:40:15Z',
+      }],
+    }, history: [] } });
+  });
+  await page.route('**/news/*.jpg', route => route.fulfill({ contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="200"/>' }));
+  await page.goto('./?page=markets&market=us');
+  await openNews(page);
+  const card = page.getByRole('region', { name: '華爾街新聞' });
+  await card.getByRole('button', { name: "Barron's 放大截圖" }).click();
+  const viewer = page.getByRole('dialog', { name: "Barron's 新聞截圖" });
+  await expect(viewer).toBeVisible();
+  await page.clock.fastForward(5 * 60_000);
+  await expect(viewer).toHaveCount(0);
+  await expect(card.getByRole('img')).toHaveCount(0);
+  await expect(card.getByRole('list', { name: '暫無可用的新聞截圖' })).toContainText('1 天前的截圖 · 12/22');
+  expect(requests).toBe(1);
+});
