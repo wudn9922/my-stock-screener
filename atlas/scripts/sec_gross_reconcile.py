@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import re
 
 import filing_gross_profit as gp
+import filed_review_arbitration as arb
 import fiscal_reconcile
 import sec_legacy_total_sales as legacy
 
@@ -304,6 +305,7 @@ def write_value(section, i, field, value, source=None):
 def restore(document, cik=None):
     """Never re-offer the old value refuted by this pass, even without today's archive."""
     changed = False
+    pins = arb.pinned_values(document)
     for r in reversed((document.get("quality") or {}).get("revisions") or []):
         if (r.get("kind") != KIND or not r.get("strictGross")
                 or cik and r.get("cik") and str(cik).lstrip("0") != str(r["cik"]).lstrip("0")):
@@ -315,6 +317,8 @@ def restore(document, cik=None):
         i = section["end"].index(r["end"])
         field = r.get("field")
         if field not in FIELDS or (gp.cell(section, "secEnd", i) or r["end"]) != r.get("asOf"):
+            continue
+        if arb.blocks_reverse(pins.get((r["period"], r["end"], field)), r.get("old"), r.get("new")):
             continue
         if gp.cell(section.get("values", {}), field, i) == r.get("old"):
             write_value(section, i, field, r.get("new"), "sec" if r.get("new") is not None else None)
@@ -392,6 +396,7 @@ def refresh_existing_year_holds(document, facts, day, years):
 
 def review(document, cik, archive, day, prior=None, guarded=False, financial=False, incoming=None):
     """Existing unresolved pairs are retained; new/changed pairs cannot leak through publication."""
+    pins = arb.pinned_values(document)
     changed = restore(document, cik)
     events, rows = [], []
     holds, rechecks, changed_years = gross_holds(document), set(), set()
@@ -452,6 +457,18 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
             proof = evaluate(cik, indexed.get((kind, asof), {}), vals,
                            gp.cell(sec.get("values", {}), "operatingIncome", i),
                            gp.cell(sec.get("values", {}), "netIncome", i), currency, standard)
+        locks = {field: r for field, value in zip(FIELDS, current, strict=True)
+                 if (r := pins.get((kind, end, field))) and r["new"] == value}
+        if any(arb.blocks_reverse(locks.get(f), current[FIELDS.index(f)], v) for f, v in proof.changes):
+            proof = Evidence("other", "filed-period-or-basis-conflict")
+        if ("revenue" in locks and current[2] is None and bad(vals) and
+                (not proof.changes or dict(proof.changes).get("grossProfit") is None)):
+            # The previous gate already withheld an unproved gross. Reusing
+            # the last published trio would revert the certified revenue or
+            # resurrect the incompatible gross. Keep its explicit hold.
+            if upstream:
+                changed = drop_receipt(sec, i) or changed
+            continue
         events.append({"symbol": document["symbol"], "market": "foreign" if document.get("foreignReporter") else "US",
                        "period": kind, "end": end, "revenue": vals[0], "cost": vals[1], "gross": vals[2],
                        "field": proof.changes[0][0] if proof.changes else "", "after": proof.changes[0][1] if proof.changes else "",
@@ -460,14 +477,14 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
         if (kind, end) in rechecks and not proof.changes:
             # Keep the explicit existing hold, but do record why the sales recheck had no proof.
             if upstream:
-                changed = drop_receipt(sec, i)
+                changed = drop_receipt(sec, i) or changed
             continue
         # The current pair makes sense: another step already proved the total, or the gross profit was blanked.
         # Only an exact same-filing answer may replace it; a missing proof never brings the refuted figures back.
         if current != vals and not bad(current) and not refused and (not proof.changes or any(v is None for _, v in proof.changes)):
             events.pop()
             if upstream:
-                changed = drop_receipt(sec, i)
+                changed = drop_receipt(sec, i) or changed
             continue
         witness = proof.public()
         marker = None
@@ -477,7 +494,7 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
                 and existing.get("currency") == currency and existing.get("asOf") == asof):
             # Exact prior proof remains applicable during an archive outage.
             if upstream:
-                changed = drop_receipt(sec, i)
+                changed = drop_receipt(sec, i) or changed
             continue
         if proof.changes:
             # Resolve only the proved cells. If an upstream import already
@@ -487,6 +504,9 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
                 changed_years.add(fy)
             retained = current if (kind, end) in rechecks else vals
             target = dict(zip(FIELDS, retained, strict=True))
+            for field, lock in locks.items():
+                if field not in dict(proof.changes):
+                    target[field] = lock["new"]  # not an unproved sibling from an earlier source
             target.update(proof.changes)
             if current[2] is None and (kind, end) in holds and "grossProfit" not in dict(proof.changes):
                 target["grossProfit"] = None
@@ -522,7 +542,11 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
             if guarded and (old is None or tuple(old["values"]) != current):
                 # Not a correction/claim of error: suppress new unverified
                 # candidates and retain the last published values, if any.
-                old_values = old["values"] if old else [None, None, None]
+                old_values = list(old["values"]) if old else [None, None, None]
+                for field, lock in locks.items():
+                    old_values[FIELDS.index(field)] = lock["new"]
+                if locks and bad(old_values) and (not old or old_values != old["values"]):
+                    old_values[2] = None  # no filing certifies this gross on the protected basis
                 for field, before, previous in zip(FIELDS, current, old_values, strict=True):
                     if before == previous:
                         continue
@@ -541,7 +565,7 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
                 and tuple(row_values(sec, i)) == vals):
             marker = existing
         if upstream:
-            changed = drop_receipt(sec, i)
+            changed = drop_receipt(sec, i) or changed
         if marker != existing:
             marks = sec.setdefault("grossReview", [None] * len(sec["end"]))
             marks[i] = marker

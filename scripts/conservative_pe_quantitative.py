@@ -886,8 +886,14 @@ def quarter_history(public, names, financials=None):
 
     columns = {name: column(name) for name in names}
     if "grossProfit" in columns:
-        columns["grossProfit"] = [g if g is not None else None if None in (r, c) else r - c for g, r, c in
-                                  zip(columns["grossProfit"], column("revenue"), column("costOfRevenue"), strict=True)]
+        # Match the financial page: a previously rejected gross is not a licence to
+        # recreate it from a different-period cost and a newly corrected revenue.
+        marks = data["quarterly"].get("grossReview") or []
+        columns["grossProfit"] = [
+            g if g is not None else None if None in (r, c) or (
+                i < len(marks) and (marks[i] or {}).get("category") in
+                ("unverified", "revenue-unverified", "basis-unverified")) else r - c
+            for i, (g, r, c) in enumerate(zip(columns["grossProfit"], column("revenue"), column("costOfRevenue"), strict=True))]
     if "pretaxIncome" in columns:
         columns["pretaxIncome"] = with_tax(columns["pretaxIncome"], column("netIncome"), column("taxProvision"))
     return days, [trailing_sums(days, columns[name]) for name in names]
