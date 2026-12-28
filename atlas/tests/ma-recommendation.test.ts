@@ -233,6 +233,15 @@ describe('ma-selector VERSION 3 optional fields', () => {
     expect(recommendedPeriods(parse(withSecond))).toEqual([33, 36, 66]);
   });
 
+  it('reads the VERSION 4 short-range rule and stays readable without it', () => {
+    const version4 = parse({ ...v3(), version: 4, shortRule: 'noise25+cross35+keep10x12m' });
+    expect(version4.shortRule).toBe('noise25+cross35+keep10x12m');
+    expect(version4.ranges).toEqual(parse(v3()).ranges);
+    expect(hasComparableMaWindow(version4)).toBe(hasComparableMaWindow(parse(v3())));
+    expect(parse(v3()).shortRule).toBeNull();
+    expect(parse({ ...v3(), shortRule: 4 }).shortRule).toBeNull();
+  });
+
   it('parses a VERSION 3 file with every new field', () => {
     const ranges = v3Ranges().map((range, index) => (index === 0 ? { ...range, unsuitable: true, held: true, previousFinal: 24, computedFinal: 20, final: 24 } : range));
     const data = parse(v3({ ranges }));
@@ -290,7 +299,7 @@ describe('ma-selector VERSION 3 optional fields', () => {
   it('shows the caution on an unsuitable range without hiding the recommended period', () => {
     const range = parse(v3({ ranges: v3Ranges().map((r, i) => (i === 1 ? { ...r, unsuitable: true } : r)) })).ranges[1]!;
     expect(notes(range)).toContain('反手回測為負，此區間均線僅供參考');
-    expect(notes(range)).not.toContain('沿用上次');
+    expect(notes(range)).not.toContain('沿用舊線');
     expect(range.final).toBe(34);
     expect(notes(parse(v3()).ranges[1]!)).toBe('');
   });
@@ -298,7 +307,7 @@ describe('ma-selector VERSION 3 optional fields', () => {
   it('shows the held note only when held and computedFinal differs from final', () => {
     const held = (extra: Record<string, unknown>) =>
       parse(v3({ ranges: v3Ranges().map((r, i) => (i === 0 ? { ...r, ...extra } : r)) })).ranges[0]!;
-    expect(notes(held({ held: true, previousFinal: 24, computedFinal: 20 }))).toContain('沿用上次（本次試算 MA20，差距未達換線門檻）');
+    expect(notes(held({ held: true, previousFinal: 24, computedFinal: 20 }))).toContain('沿用舊線（本次試算 MA20，差距未達換線門檻）');
     expect(notes(held({ held: true, computedFinal: 24 }))).toBe('');
     expect(notes(held({ held: true, computedFinal: undefined }))).toBe('');
     expect(notes(held({ held: false, computedFinal: 20 }))).toBe('');

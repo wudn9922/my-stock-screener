@@ -113,6 +113,8 @@ export const maRecommendationSchema = z.object({
   windowMode: z.unknown().optional().transform((value) => (typeof value === 'string' ? value : null)),
   /** VERSION 3: scoring mode identifier (absent/invalid: null). */
   scoring: z.unknown().optional().transform((value) => (typeof value === 'string' ? value : null)),
+  /** VERSION 4: short-range rule identifier (noise/tangle weighted more, older line kept); absent on files built before it. */
+  shortRule: z.unknown().optional().transform((value) => (typeof value === 'string' ? value : null)),
   suitability: z
     .unknown()
     .optional()

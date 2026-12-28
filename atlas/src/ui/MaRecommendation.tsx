@@ -99,7 +99,7 @@ export function MaRangeNotes({ range }: { range: MaRecommendationRange }) {
   if (!range.unsuitable && !heldNote) return null;
   return <>
     {range.unsuitable && <p className="ws-ma-reco-note ws-ma-reco-caution" role="note">反手回測為負，此區間均線僅供參考</p>}
-    {heldNote && <p className="ws-ma-reco-note ws-ma-reco-held">沿用上次（本次試算 MA{range.computedFinal}，差距未達換線門檻）</p>}
+    {heldNote && <p className="ws-ma-reco-note ws-ma-reco-held">沿用舊線（本次試算 MA{range.computedFinal}，差距未達換線門檻）</p>}
   </>;
 }
 
@@ -369,7 +369,7 @@ function DailyMaRecommendation({
           {data.v2 && <MaRecommendationV2 v2={data.v2} applied={applied} onToggle={toggle} onApply={apply} />}
           <HelpDisclosure label="建議均線與分數說明">
             {ranges.map((range) => `${MA_RANGE_LABELS[range.key]} ${range.min}–${range.max}`).join('、')}（每檔每 3 個月更新一次），括號內為結構分數。分數＝結構分數（0–100）：突破、二日、回測、雜訊、糾結等指標相對 {maReferenceDescription(data)}的百分位加權，越高越能分出多空。候選＝與最高分相差 ≤15 分；建議＝多空反手報酬距最佳
-            ≤5 個百分點者中分數最高，所以★不一定是分數最高的那條。反手報酬為歷史模擬，不代表未來績效。股票適合度{' '}
+            ≤5 個百分點者中分數最高，所以★不一定是分數最高的那條。{data.shortRule && '短期加重雜訊與糾結、二日不計分；新線沒有比舊線高出 10 分以上就沿用舊線（每月底檢查）。'}反手報酬為歷史模擬，不代表未來績效。股票適合度{' '}
             {data.suitability.short === null ? '—' : `${Math.round(data.suitability.short)} / 100`}。
             「贏過 X%」＝這檔的區間最高分（平滑後）在 {maReferenceDescription(data)}各自的區間最高分中贏過幾 %；「2年」＝同一個短期公式在近 2 年的分數，短期與中期可以用同一把尺比較。兩者只是參考，不影響選線。
           </HelpDisclosure>
