@@ -13,6 +13,7 @@
 .news-digest-images button{width:100%;padding:0;overflow:hidden}
 .news-digest-images img{display:block;width:100%;height:120px;object-fit:cover;object-position:top}
 .news-digest-images figcaption{font-size:11px;color:var(--text-3)}
+.news-digest-images .news-capture-age{font-size:13px;color:var(--text)}
 .news-viewer{position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:8px;border:0;background:var(--surface);color:var(--text)}
 .news-viewer-toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .news-viewer-toolbar button{min-height:44px;min-width:44px}
