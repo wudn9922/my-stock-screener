@@ -38,6 +38,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from scripts import held_kline_recovery as recovery  # noqa: E402
 from scripts import us_revision_evidence as us_revision  # noqa: E402
 import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
@@ -457,6 +458,7 @@ class Run:
         self.clock = clock
         self.sleep = sleep
         self.log = log
+        self.split_rewrites = set()
         self.started = clock()
         self.deadline = self.started + args.budget
         self.cache_dir = args.cache_dir
@@ -841,6 +843,7 @@ class Run:
         legacy_ohl_candidates = []
         self.early_ohl_rechecks = set()
         self.long_held = set()
+        self.tail_reviews = set()
         if "US" in self.markets and getattr(self.args, "archive_dir", None):
             self.adjustment_telemetry = AdjustmentTelemetry(self.state["symbols"], self.today)
         suspect_us = set()
@@ -869,12 +872,29 @@ class Run:
             completed_us = (market == "US" and latest and uc.session_done(latest, "US", self.now)
                             and latest in sessions.exchange_sessions("us", latest, latest))
             listing = self.listing.get(market) or {}
+            review_pool = set()
             if getattr(self.args, "archive_dir", None) and market in block_age.CALENDARS:
                 # Age runs on the exchange clock, not the file timestamp or the last quote.
                 held = {sym: self.entry(sym) for sym in listing if
                         self.state["symbols"].get(sym, {}).get("archiveAdjustmentBlocked")}
-                aged, _ = block_age.overdue_entries(held, market, self.now, closed, threshold=10)
-                self.long_held.update(sym for _, sym, _ in aged)
+                aged, _ = block_age.overdue_entries(held, market, self.now, closed)
+                self.long_held.update(sym for age, sym, _ in aged if age > 10)
+                # One early review per block, then respect normal backoff. Only
+                # consume a slot for a listed name with no outstanding proof.
+                reasons = ({"us-source-revision"} if market == "US"
+                           else {"inconsistent-history", "incomplete-history"})
+                candidates = []
+                for _, sym, started in aged:
+                    entry = held[sym]
+                    if ((entry.get("archiveAdjustmentBlockReason") in reasons or recovery.ATTEMPT in entry)
+                            and sym not in orphan_candidates and not entry.get(us_revision.STATE_KEY)
+                            and not entry.get(us_revision.MARK)
+                            and not (Path(self.cache_dir) / "archive-adjustments" / (sym + ".json")).exists()):
+                        review_pool.add(sym)
+                        last = block_age.parsed_stamp(entry.get(recovery.ATTEMPT))
+                        if (sym in self.long_held and not last) or uc.can_retry(entry, self.today):
+                            candidates.append((last or started, sym))
+                self.tail_reviews.update(sym for _, sym in sorted(candidates)[:recovery.LIMIT[market]])
             order = sorted(listing)
 
             if market == "US":
@@ -906,8 +926,11 @@ class Run:
                             tasks["adjusted"].append(symbol)
                         continue
                 if archive_dir and entry.get("archiveAdjustmentBlocked"):
-                    # A normal snapshot append/verify must not bypass the failing symbol's cooldown.
-                    if uc.can_retry(entry, self.today):
+                    if symbol in self.tail_reviews:
+                        tasks["adjusted"].append(symbol)
+                    elif symbol in review_pool:
+                        continue  # wait for a bounded review slot
+                    elif uc.can_retry(entry, self.today):
                         tasks["adjusted"].append(symbol)
                         if symbol in (snapshot.get("bars") or {}):
                             self.pending[symbol] = snapshot["bars"][symbol]
@@ -918,6 +941,10 @@ class Run:
                 if archive_dir and os.path.exists(receipt_path):
                     import kline_archive as archive
                     if archive.pending_adjustment(archive_dir, self.cache_dir, symbol):
+                        if recovery.SPLIT in (uc.read_json(receipt_path) or {}):
+                            # Restage the verified correction unchanged until acknowledged.
+                            self.split_rewrites.add(symbol)
+                            continue
                         if uc.can_retry(entry, self.today):
                             tasks["adjusted"].append(symbol)
                             if symbol in (snapshot.get("bars") or {}):
@@ -1089,6 +1116,10 @@ class Run:
         frame = pd.DataFrame([row[1:] for row in rows], index=pd.to_datetime([row[0] for row in rows]), columns=uc.PRICE_COLUMNS)
         if market_of(symbol) == "US" and range_ != RECENT_RANGE:
             frame.attrs[us_revision.ATTR] = us_revision.source_packet(payload,symbol)
+        if symbol in getattr(self, "tail_reviews", ()):
+            if market_of(symbol) == "TW":
+                frame.attrs[us_revision.ATTR] = us_revision.source_packet(payload, symbol, taiwan=True)
+            frame.attrs["splitEvents"] = events
         return frame
 
     def fetch_chart(self, symbol, range_, *, completed_market=None):
@@ -1138,6 +1169,8 @@ class Run:
                     observed = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
                 if us_revision.ATTR in raw.attrs:
                     observed.attrs[us_revision.ATTR] = raw.attrs[us_revision.ATTR]
+                if "splitEvents" in raw.attrs:
+                    observed.attrs["splitEvents"] = raw.attrs["splitEvents"]
                 if retry_packet is not None:
                     observed.attrs[us_revision.REFETCH_ATTR] = retry_packet
                 return observed
@@ -1230,7 +1263,7 @@ class Run:
         long_held = symbol in getattr(self, "long_held", ())
         retained = archive.symbol_rows(self.args.archive_dir, symbol)
         if not retained:
-            if long_held:
+            if long_held or symbol in getattr(self, "tail_reviews", ()):
                 raise AdjustmentHold("archive-unusable", "No retained prefix for long-held recovery")
             if recovering_revision:
                 raise AdjustmentHold("archive-unusable", "No retained prefix for a source-revision recovery")
@@ -1253,6 +1286,31 @@ class Run:
             return error
 
         fresh = observed(frame)
+        review = symbol in getattr(self, "tail_reviews", ())
+        split_retry = False
+        if review and not pending:
+            packet = frame.attrs.get(us_revision.ATTR)
+            accepted = list(fresh.values())
+            try:
+                if us_equity:
+                    proof, tail = us_revision.checked_candidate(
+                        symbol, retained, packet, self.now, accepted=accepted, version=us_revision.RECENT_PROOF)
+                else:
+                    tail = recovery.taiwan_tail(symbol, retained, packet, accepted, self.now, closed)
+                    proof = None
+                return uc.frame_from_rows(retained + tail), proof
+            except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
+                if not us_equity:
+                    reason = "incomplete-history" if not fresh or max(fresh) <= max(archived) else "inconsistent-history"
+                    raise diagnosed(reason, "Unverified Taiwan daily tail", archived, fresh) from exc
+                if str(exc) not in ("split-in-range", "ohl-outside-tolerance"):
+                    raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
+                # Recheck OHL-only differences under the existing full proof.
+                # A split requires a full history and a second observation.
+                split_retry = str(exc) == "split-in-range"
+                recovering_revision = True
+                entry[us_revision.RECOVERY] = True
+                long_held = True
         if archived.keys() - fresh.keys() or long_held:
             if self.time_left() < RETAINED_HISTORY_SECONDS:
                 raise AdjustmentHold("insufficient-budget", "Insufficient budget for retained daily history")
@@ -1327,6 +1385,14 @@ class Run:
                 raise AdjustmentHold("incomplete-history", "Missing or incomplete US daily tail")
         minor_source = us_equity and us_revision.policy.minor_overlap(archived, fresh)
         exact_recheck = recovering_revision and all(fresh[d] == row for d, row in archived.items())
+        if split_retry:
+            split = recovery.split_observation(symbol, retained, frame.attrs.get(us_revision.ATTR),
+                                               frame.attrs.get("splitEvents", ()), list(fresh.values()), self.now, entry)
+            if not split or len(self.split_rewrites) >= recovery.MAX_SPLITS:
+                raise AdjustmentHold("us-source-revision", "US source revision held: split-in-range")
+            frame = uc.frame_from_rows([r for r in fresh.values() if r[0] >= retained[0][0]])
+            frame.attrs[recovery.SPLIT] = split
+            return frame, archive.adjustment_comparison({"date": day, "oldClose": old, "newClose": new})
         if recovering_revision and not (minor_source or exact_recheck):
             # Neither cooldown expiry nor a Yahoo split indication authorizes
             # historical changes in this append-only lane. An official
@@ -1359,6 +1425,11 @@ class Run:
                 except (ArithmeticError, KeyError, TypeError, ValueError):
                     raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
                 self.log(f"US archive source revision proven by complete Yahoo refetch {symbol}: {accepted[-1][0]}")
+            if review:
+                try:
+                    us_revision.check_transition(retained, tail)
+                except ValueError as exc:
+                    raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
             receipt = proof["receipt"]
             if receipt.get("ohlBeyondMinor"):
                 self.log(f"Archive OHL-only revision kept {symbol}: {receipt['changedDays']} retained sessions differ, "
@@ -1428,6 +1499,8 @@ class Run:
                 entry[US_REVISION_RECHECK] = self.today
                 self.save()
                 self.stats["US.legacyOhlAttempted"] += 1
+            if symbol in getattr(self, "tail_reviews", ()):
+                entry[recovery.ATTEMPT] = block_age.stamp(self.observed_at())
             if reason == "adjusted" and symbol in getattr(self, "long_held", ()):
                 entry["archiveFullReviewAttemptedAt"] = block_age.stamp(self.observed_at())
             try:
@@ -1509,6 +1582,7 @@ class Run:
                     self.sleep(REQUEST_DELAY)
 
             archive_adjustment = None
+            bound = False
             archive_dir = getattr(self.args, "archive_dir", None)
             comparison = uc.compare_overlap(old, frame)
             pending_receipt = uc.read_json(os.path.join(self.cache_dir, "archive-adjustments", symbol + ".json")) if archive_dir else None
@@ -1520,12 +1594,14 @@ class Run:
                 import kline_archive as archive
                 try:
                     frame, archive_adjustment = self.adjustment_source(symbol, frame)
-                    if archive_adjustment and "packet" in archive_adjustment:
+                    bound = symbol in getattr(self, "tail_reviews", ())
+                    if bound or (archive_adjustment and "packet" in archive_adjustment):
                         expected = archive.frame_rows(frame)[-uc.KEEP_BARS:]
 
-                        def exact_rows(accepted, expected=expected, serialize=archive.frame_rows):
+                        def exact_rows(accepted, expected=expected, serialize=archive.frame_rows, symbol=symbol):
                             if serialize(accepted) != expected:
-                                raise AdjustmentHold("us-source-revision", "Verified source changed at cache acceptance")
+                                raise AdjustmentHold("us-source-revision" if market_of(symbol) == "US" else "inconsistent-history",
+                                                     "Verified source changed at cache acceptance")
 
                         written = uc.write_bars(path, frame, now=self.now, verify_accepted=exact_rows,
                                                 exclude_dates=self.closed_dates(market_of(symbol)))
@@ -1542,6 +1618,9 @@ class Run:
                     if not self.entry(symbol).get("archiveAdjustmentBlocked"):
                         self.entry(symbol)[block_age.BLOCKED_AT] = block_age.stamp(self.observed_at())
                     uc.record_failure(self.state, symbol, self.today, str(exc))
+                    if symbol in getattr(self, "tail_reviews", ()):
+                        # A transient malformed tail should not cost another two weeks.
+                        entry["retryAfter"] = min(entry["retryAfter"], (self.now + timedelta(days=2)).date().isoformat())
                     self.entry(symbol)["archiveAdjustmentBlocked"] = True
                     self.entry(symbol)["archiveAdjustmentBlockReason"] = (
                         exc.reason if isinstance(exc, AdjustmentHold) else
@@ -1579,7 +1658,7 @@ class Run:
                         break
                     continue
             minor = archive_adjustment and "packet" in archive_adjustment
-            if minor:
+            if minor or bound:
                 # Do not merge unverified pending/rolling rows into the tail or use another packet.
                 self.pending.pop(symbol, None)
             else:
@@ -1607,9 +1686,14 @@ class Run:
                     metrics.proofs.add(symbol)
             elif archive_adjustment:
                 archive.stage_adjustment(self.cache_dir, symbol, frame, archive_adjustment, self.now)
+                if recovery.SPLIT in frame.attrs:
+                    self.split_rewrites.add(symbol)
+                    entry.pop(us_revision.RECOVERY, None)
             if repairing:
                 if not minor:
                     self.entry(symbol).pop(us_revision.MARK, None)  # fully revalidated marker-only residue
+                entry.pop(recovery.ATTEMPT, None)
+                entry.pop(recovery.SPLIT, None)
                 self.entry(symbol).pop("archiveFullReviewAttemptedAt", None)
                 self.entry(symbol).pop(block_age.BLOCKED_AT, None)
                 self.entry(symbol).pop("archiveAdjustmentBlocked", None)

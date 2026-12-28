@@ -1,9 +1,14 @@
 """Age of observed K-line adjustment blocks (not source freshness or a retry policy)."""
 
 from bisect import bisect_right
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 import re
+
+if __package__:
+    from . import market_holds
+else:
+    import market_holds
 
 
 BLOCKED_AT = "archiveAdjustmentBlockedAt"
@@ -70,12 +75,30 @@ def overdue_entries(entries, market, now, closed_dates=(), *, threshold=THRESHOL
     return overdue, unknown
 
 
+def retry_date(value):
+    try:
+        return date.fromisoformat(value).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def hold_detail(symbol, age, started, entry):
+    reason = entry.get("archiveAdjustmentBlockReason")
+    if not isinstance(reason, str) or reason not in market_holds.ARCHIVE_REASONS:
+        reason = REASON
+    return {"symbol": symbol, "blockedSince": stamp(started), "overdueSessions": age,
+            "reason": reason, "retryAfter": retry_date(entry.get("retryAfter")),
+            **({"detail": market_holds.revision_detail(entry)} if reason == "us-source-revision" else {})}
+
+
 def measure(entries, market, now, closed_dates=()):
     aged, unknown = overdue_entries(entries, market, now, closed_dates, threshold=-1)
     overdue = [item for item in aged if item[0] > THRESHOLD_SESSIONS]
     samples = [{"symbol": symbol, "blockedSince": stamp(started), "overdueSessions": age, "reason": REASON}
                for age, symbol, started in overdue if SYMBOL.fullmatch(symbol)][:SAMPLE_LIMIT]
     return {"version": 1, "observedAt": stamp(now), "thresholdSessions": THRESHOLD_SESSIONS,
+            "holds": [hold_detail(sym, age, start, entries[sym]) for age, sym, start in aged
+                      if SYMBOL.fullmatch(sym)],
             "overdueCount": len(overdue), "unknownAgeCount": unknown, "samples": samples,
             "heldCount": len(aged) + unknown, "maxKnownSessions": aged[0][0] if aged else None, "overFiveSessions": sum(a > 5 for a, _, _ in aged)}
 
@@ -106,6 +129,22 @@ def validated(markets, market):
         if len(samples) >= SAMPLE_LIMIT:
             break
     metrics = {}
+    holds = age.get("holds")
+    if isinstance(holds, list):
+        metrics["holds"] = []
+        for item in holds:
+            if not isinstance(item, dict):
+                continue
+            sym, elapsed = item.get("symbol"), item.get("overdueSessions")
+            start = parsed_stamp(item.get("blockedSince"))
+            if (isinstance(sym, str) and SYMBOL.fullmatch(sym) and start and start <= observed
+                    and type(elapsed) is int and elapsed >= 0):
+                clean = hold_detail(sym, elapsed, start, {"archiveAdjustmentBlockReason": item.get("reason"),
+                                                         "retryAfter": item.get("retryAfter")})
+                detail = item.get("detail")
+                if "detail" in clean and isinstance(detail, str) and detail in market_holds.US_REVISION_DETAILS:
+                    clean["detail"] = detail
+                metrics["holds"].append(clean)
     maximum, five = age.get("maxKnownSessions"), age.get("overFiveSessions")
     if (type(five) is int and 0 <= five <= age["overdueCount"] and (
             (maximum is None and not age["overdueCount"]) or
