@@ -353,6 +353,30 @@ def explain_issue(row, cause):
     row["reason"] = cause + row["reason"].removeprefix(normal_window_reason(row))
 
 
+def fred_pending_reason(source, document, row, now):
+    """Separate a verified FRED release lag from an old or failed fetch."""
+    trace = document.get("fredDgs10Observation")
+    expected = row["expectedDate"]
+    if row["status"] not in ("late", "stale") or not isinstance(trace, dict):
+        return None
+    generated = row["generatedAt"]
+    if not generated or "T" not in generated or trace.get("latestUsable") != row["dataDate"]:
+        return None
+    checked = parsed_time(generated)
+    observed = trace.get("latestObservation")
+    try:
+        if (not isinstance(observed, str) or date.fromisoformat(observed).isoformat() != observed
+                or checked > now or expected_date(source, checked) != expected):
+            return None
+    except ValueError:
+        return None  # Invalid optional evidence must not change the date-only verdict.
+    checked_day = checked.astimezone(calendar_for(source.calendar, checked.year).tz).date().isoformat()
+    if not row["dataDate"] <= observed <= checked_day:
+        return None
+    return f"上次成功查詢時，FRED 來源尚未公布 {expected} 的 10 年期公債殖利率。"
+
+
+
 def incomplete_form4_reason(report, day):
     # New reports count distinct unavailable filings. Legacy reports have
     # disjoint counts for malformed and notFound; index days are not filings.
@@ -459,6 +483,10 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
             result["reason"] = normal_window_reason(result) if result["status"] == "ok" else f"最後有效資料日 {day}，{lag_reason}"
         history_reason = {"ok": "within-window", "late": "late-source",
                           "stale": "stale-source"}[result["status"]]
+        if source.id == "rates":
+            pending = fred_pending_reason(source, document, result, now)
+            if pending:
+                explain_issue(result, pending)
         if rotation is not None:
             state, requested, updated, held = rotation
             result["reason"] += (f"本輪 SEC 查詢 {requested:,} 檔，新增已驗證季度 {updated:,} 檔，"

@@ -439,6 +439,44 @@ class DataStatusTests(unittest.TestCase):
         row = evaluate(source, {"asOf": "2026-12-18", "generatedAt": "2026-12-22T09:37:34Z"}, now("2026-12-23T10:35:00Z"))
         self.assertEqual((row["status"], row["lagTradingDays"]), ("late", 2))
 
+    def test_fred_unpublished_observation_is_explained_without_changing_lag_thresholds(self):
+        source = next(s for s in SOURCES if s.id == "rates")
+        at = now("2026-12-28T12:00:00Z")
+        report = {
+            "asOf": "2026-12-22", "generatedAt": "2026-12-28T09:34:00Z",
+            "fredDgs10Observation": {"latestObservation": "2026-12-22", "latestUsable": "2026-12-22"},
+        }
+        row = evaluate(source, report, at)
+        self.assertEqual((row["status"], row["lagTradingDays"]), ("late", 2))
+        self.assertIn("FRED 來源尚未公布 2026-12-24", row["reason"])
+        self.assertIn("最後有效資料日 2026-12-22", row["reason"])
+        stale = evaluate(source, {**report, "asOf": "2026-12-21", "fredDgs10Observation": {
+            "latestObservation": "2026-12-24", "latestUsable": "2026-12-21",
+        }}, at)
+        self.assertEqual((stale["status"], stale["lagTradingDays"]), ("stale", 3))
+        self.assertIn("來源尚未公布", stale["reason"])
+
+    def test_fred_does_not_infer_pending_from_legacy_older_or_malformed_metadata(self):
+        source = next(s for s in SOURCES if s.id == "rates")
+        at = now("2026-12-28T12:00:00Z")
+        base = {"asOf": "2026-12-22", "generatedAt": "2026-12-28T09:34:00Z"}
+        proof = {"latestObservation": "2026-12-22", "latestUsable": "2026-12-22"}
+        cases = (
+            base,
+            base | {"generatedAt": "2026-12-23T09:34:00Z", "fredDgs10Observation": proof},
+            base | {"generatedAt": "2026-12-28T13:00:00Z", "fredDgs10Observation": proof},
+            base | {"fredDgs10Observation": proof | {"latestObservation": "2026-12-99"}},
+            base | {"fredDgs10Observation": proof | {"latestUsable": "2026-12-21"}},
+        )
+        for report in cases:
+            with self.subTest(report=report):
+                row = evaluate(source, report, at)
+                self.assertEqual((row["status"], row["lagTradingDays"]), ("late", 2))
+                self.assertNotIn("來源尚未公布", row["reason"])
+        unavailable = evaluate(source, base | {"fredDgs10Observation": proof}, at, error="來源未能取得")
+        self.assertEqual(unavailable["status"], "missing")
+        self.assertNotIn("來源尚未公布", unavailable["reason"])
+
     def test_insider_missing_is_not_evidence_of_zero_purchases(self):
         at = now("2026-12-16T12:00:00Z")
         with tempfile.TemporaryDirectory() as folder:
