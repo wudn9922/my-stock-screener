@@ -349,7 +349,10 @@ def _work(args):
         bars = load_bars(root, market, symbol)
         if bars.empty:
             raise ValueError('empty archived bars')
-        bars = bars.loc[:calendar[-1]]
+        # A backfill can reach years before the index: those bars have no session to be placed on.
+        bars = bars.loc[calendar[0]:calendar[-1]]
+        if bars.empty:
+            raise ValueError('no archived bars within the index history')
         volumes = liquidity.raw_volume(bars).reindex(volume_calendar)
         states = liquidity.classify_volume(volumes, market)
         events = [event for event in stock_events(bars, calendar, market, methods)

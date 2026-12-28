@@ -246,7 +246,10 @@ test('2382.TW: the foreign holding legend stays readable above the series', asyn
         }
         return { line, bar };
       };
-      return { caption: [pixel(5, 4), pixel(5, 21), pixel(12, 29)],
+      // The swatch is two rows tall. A pane of fractional height scales the canvas slightly, which
+      // blends one outer edge into the caption; the other row still has the exact line colour.
+      const line = '129,191,255,255', swatch = [pixel(12, 28), pixel(12, 29)];
+      return { caption: [pixel(5, 4), pixel(5, 21), swatch.find(color => color === line) ?? swatch.join(' / ')],
         above: series(3, 37), below: series(41, base.height / dpr) };
     })).toEqual({ caption: ['11,17,32,255', '11,17,32,255', '129,191,255,255'],
       above: { line: false, bar: false }, below: { line: true, bar: true } });
