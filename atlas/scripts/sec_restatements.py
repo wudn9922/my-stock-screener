@@ -622,7 +622,9 @@ def reconcile_revenue(document, facts, seen):
             if before == value:
                 continue
             result[kind]["values"]["revenue"][j] = value
-            result["quality"].setdefault("revisions", []).append({
-                "kind": "filed-revenue", "period": kind, "end": document[kind]["end"][j], "field": "revenue",
-                "old": before, "new": value, "seen": seen, "concept": tag, "accession": accn, "filed": date_filed})
+            journal = result["quality"].setdefault("revisions", [])
+            receipt = {"kind": "filed-revenue", "period": kind, "end": document[kind]["end"][j], "field": "revenue",
+                       "old": before, "new": value, "concept": tag, "accession": accn, "filed": date_filed}
+            if not any(all(r.get(k) == v for k, v in receipt.items()) for r in journal):
+                journal.append({**receipt, "seen": seen})
     return result

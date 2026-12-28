@@ -271,13 +271,19 @@ def provable_years(document, annual, quarterly):
 def fill_yahoo_totals(document, sections):
     """Give periods Yahoo published without its total revenue cost of revenue + gross profit, in place. Only Yahoo's: a
     filing may tag a gross profit that leaves some revenue out."""
+    # A rejected quarterly amount is not a missing total to be recovered from two vendor lines.
+    # The actual 12/28 US rotation recreated the exact cross-vintage SDA amount this way.
+    from filed_review_arbitration import rejected_vendor_amounts
+    rejected = rejected_vendor_amounts(document)
     only_yahoo = str(document.get("source") or "").startswith("Yahoo")
     for kind, rows in sections:
         sources = (document.get(kind) or {}).get("src")
         for row in rows:
             source = sources[row["i"]] if isinstance(sources, list) and row["i"] < len(sources) else None
             if row["rev"] is None and (source == "yahoo" or source is None and only_yahoo):
-                row["rev"] = statement_total(row)
+                candidate = statement_total(row)
+                if candidate != rejected.get((kind, row["end"], "revenue")):
+                    row["rev"] = candidate
 
 
 def repair_document(document, seen):

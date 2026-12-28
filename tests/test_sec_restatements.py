@@ -454,6 +454,13 @@ class FiledRevenueTests(unittest.TestCase):
         self.assertEqual({r["accession"] for r in revisions}, {"0000000042-26-000002"})
         self.assertIsNone(reconcile_revenue(fixed, self.facts, "2026-12-21"))
 
+    def test_replaying_a_rejected_vendor_amount_does_not_add_a_dated_duplicate_receipt(self):
+        fixed = self.repair()
+        again = copy.deepcopy(self.doc)
+        again["quality"] = copy.deepcopy(fixed["quality"])
+        repaired = reconcile_revenue(again, self.facts, "2026-12-22")
+        self.assertEqual(repaired, fixed)
+
     def test_incomplete_recast_does_not_fall_back_to_old_or_derived_q4(self):
         self.points.pop(-2)
         self.assertIsNone(self.repair())

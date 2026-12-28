@@ -500,6 +500,10 @@ def retain(document, previous=None):
         i = series["end"].index(r["end"])
         column = series.get("values", {}).get(r["field"])
         if column and column[i] == r["old"]:
+            if r.get("kind") == KIND and r.get("new") is None:
+                from filed_review_arbitration import independently_filed
+                if independently_filed(series, i, r["field"], r["end"], r):
+                    continue
             if r.get("kind") == attribution.KIND:
                 have = set((document.get("quality") or {}).get("issues", ()))
                 taxa = {sec_ifrs.IFRS_BASIS.code: "ifrs-full", sec_ifrs.US_GAAP_FOREIGN_BASIS.code: "us-gaap"}
