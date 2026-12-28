@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { fetchNewsDigest, newsImageUrl, newsSnapshotState, type NewsDigestResult, type NewsImage } from '../report/newsDigest';
+import { fetchBarronsPause, fetchNewsDigest, newsImageUrl, newsSnapshotState, type NewsDigestResult, type NewsImage } from '../report/newsDigest';
 import './newsDigest.css';
 
 function NewsThumbnail({ image, onOpen }: { image: NewsImage; onOpen: () => void }) {
@@ -69,17 +69,38 @@ export function NewsDigestCard() {
   // Collapsed by default so the digest does not push the market cards down; the report still loads in
   // the background, so opening it is instant.
   const [open, setOpen] = useState(false);
+  const [hasOpened, setHasOpened] = useState(false);
+  const readIndex = useRef(false);
+  const [indexPause, setIndexPause] = useState<string>();
   const bodyId = useId();
   useEffect(() => {
     const controller = new AbortController();
     void fetchNewsDigest(controller.signal).then(data => {
-      if (!controller.signal.aborted) setLoad(data);
+      if (controller.signal.aborted) return;
+      if ('images' in data) {
+        readIndex.current = true;
+        setIndexPause(data.pause);
+      }
+      setLoad(data);
     }).catch(() => {
       if (!controller.signal.aborted) setLoad({ status: 'error' });
     });
     // Even if an aborted fetch resolves later, only the current attempt may update the card.
     return () => controller.abort();
   }, [attempt]);
+  // A failed or slow status file must never block the independently published news.
+  // The fallback already read the index; on a healthy digest read it once when first opened.
+  useEffect(() => {
+    if (!hasOpened || load.status !== 'ready' || readIndex.current) return;
+    const controller = new AbortController();
+    void fetchBarronsPause(controller.signal).then(message => {
+      if (!controller.signal.aborted) {
+        readIndex.current = true;
+        setIndexPause(message);
+      }
+    }).catch(() => { /* optional capture status */ });
+    return () => controller.abort();
+  }, [load.status, hasOpened]);
   const retry = () => {
     setLoad({ status: 'loading' });
     setAttempt(value => value + 1);
@@ -88,6 +109,7 @@ export function NewsDigestCard() {
   const entry = entries?.find(row => row.generatedAt === selected) ?? entries?.[0];
   const snapshots = entry?.screenshots ?? ('images' in load ? load.images : []);
   const historical = !!entry && entry.generatedAt !== entries?.[0]?.generatedAt;
+  const pause = historical ? undefined : load.status === 'ready' ? indexPause : 'pause' in load ? load.pause : undefined;
   const [, refreshClock] = useState(0);
   const now = Date.now();
   const timed = snapshots.map(item => ({ item, ...newsSnapshotState(item, now, historical) }));
@@ -104,7 +126,7 @@ export function NewsDigestCard() {
   }, [nextChange]);
   const latestLabel = entry ? new Date(entry.generatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '';
   return <section className={`card news-digest-card${open ? ' open' : ''}`} aria-label="華爾街新聞">
-    <h2><button type="button" className="news-digest-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(value => !value)}>
+    <h2><button type="button" className="news-digest-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => { setOpen(value => !value); setHasOpened(true); }}>
       <span>華爾街新聞</span>
       {latestLabel && <small>{latestLabel}</small>}
       <span className="news-digest-chevron" aria-hidden="true" />
@@ -123,7 +145,8 @@ export function NewsDigestCard() {
       <p role="alert">{load.status === 'summary-error' ? (images.length ? '文字摘要載入失敗，以下是可用的公開新聞截圖。' : '文字摘要載入失敗，且沒有可用的公開截圖。') : '新聞載入失敗，請稍後重試。'}</p>
       <button type="button" className="ghost-button" onClick={retry}>重新載入新聞</button>
     </> : <p role="status">{load.status === 'ready' ? '目前沒有新聞報告。' : '正在載入新聞…'}</p>}
-    {hidden.length > 0 && <ul aria-label="暫無可用的新聞截圖">{hidden.map(({ item, label }) => <li key={item.file}>
+    {(hidden.length > 0 || pause) && <ul aria-label="暫無可用的新聞截圖">
+      {pause && <li>{pause}</li>}{hidden.map(({ item, label }) => <li key={item.file}>
       {item.source} · {label && item.snapshot
         ? <><strong>{label}</strong> · 快照 {new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })} · 超過 36 小時，已隱藏截圖</>
         : '快照時間未核實，已隱藏截圖'}

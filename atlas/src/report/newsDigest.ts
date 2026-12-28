@@ -74,8 +74,37 @@ export function publicNewsImages(body: unknown): NewsImage[] {
   }).sort((a,b) => Date.parse(b.sentAt) - Date.parse(a.sentAt));
 }
 
+// Independent of news-digest.json: the latest successful summary may contain only WSJ.
+// Read only the public capture state, never an error URL or message supplied by the archive.
+export function barronsPauseMessage(body: unknown): string | undefined {
+  const index = publicIndex.safeParse(body);
+  if (!index.success) return;
+  const result = z.object({
+    failStreak: z.number().int().positive(), failureCode: z.string(), lastFailure: timestamp,
+    lastCaptureAt: timestamp.nullish(), lastCaptureSnapshot: timestamp.nullish(),
+    sentAt: timestamp.nullish(), snapshot: timestamp.nullish(),
+  }).safeParse(index.data.sources["Barron's"]);
+  if (!result.success) return;
+  const row = result.data;
+  if (row.failStreak < 2 && !['access-denied', 'replay-rate-limited'].includes(row.failureCode)) return;
+  const lastSuccess = row.lastCaptureAt ?? row.sentAt;
+  if (lastSuccess && Date.parse(lastSuccess) > Date.parse(row.lastFailure)) return;
+  const reason = row.failureCode === 'archive-too-old' ? '公開存檔超過 36 小時'
+    : row.failureCode === 'access-denied' ? '公開存檔拒絕存取' : '尚未取得可用的公開存檔';
+  const date = lastSuccess ? '最後成功截圖 ' + snapshotDate.format(Date.parse(lastSuccess)) : '尚無成功截圖紀錄';
+  const captured = row.lastCaptureAt ? row.lastCaptureSnapshot : row.snapshot;
+  const snapshot = captured ? '；存檔日期 ' + snapshotDate.format(Date.parse(captured)) : '';
+  return `Barron's 截圖暫停：${reason}。${date}${snapshot}`;
+}
+
+const indexUrl = () => new URL('../news/state.json', reportUrl());
+export async function fetchBarronsPause(signal: AbortSignal) {
+  const response = await fetch(indexUrl(), { signal, cache: 'no-cache' });
+  return response.ok ? barronsPauseMessage(await response.json()) : undefined;
+}
+
 export type NewsDigestResult = { status: 'ready'; entries: NewsEntry[] }
-  | { status: 'unpublished' | 'summary-error'; images: NewsImage[] };
+  | { status: 'unpublished' | 'summary-error'; images: NewsImage[]; pause?: string };
 export async function fetchNewsDigest(signal?: AbortSignal): Promise<NewsDigestResult> {
   const init = { signal, cache: 'no-cache' as const };
   let response: Response | undefined;
@@ -89,10 +118,12 @@ export async function fetchNewsDigest(signal?: AbortSignal): Promise<NewsDigestR
   const unpublished = response?.status === 404;
   if (response && !unpublished && response.status < 500) throw new Error('news digest unavailable');
   signal?.throwIfAborted();
-  const index = await fetch(new URL('../news/state.json', reportUrl()), init);
+  const index = await fetch(indexUrl(), init);
   if (unpublished && index.status === 404) return { status: 'unpublished', images: [] };
   if (!index.ok) throw new Error('news index unavailable');
-  const images = publicNewsImages(await index.json());
-  if (!unpublished && !images.length) throw new Error('news digest unavailable');
-  return { status: unpublished ? 'unpublished' : 'summary-error', images };
+  const body: unknown = await index.json();
+  const images = publicNewsImages(body);
+  const pause = barronsPauseMessage(body);
+  if (!unpublished && !images.length && !pause) throw new Error('news digest unavailable');
+  return { status: unpublished ? 'unpublished' : 'summary-error', images, ...(pause ? { pause } : {}) };
 }

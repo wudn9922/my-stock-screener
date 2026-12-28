@@ -269,6 +269,20 @@ class WaybackSnapshotTest(unittest.TestCase):
         self.assertIn("HTTP 204", logs)
         self.assertIn("mimetype application/pdf", logs)
 
+    def test_barrons_refused_index_never_retries_or_falls_back(self):
+        for status in (401, 403, 429):
+            for position in range(3):  # CDX, available, or existing canonical fallback
+                with self.subTest(status=status, position=position):
+                    replies = [FakeResponse(cdx_payload([], now=self.now)),
+                               FakeResponse(snapshot_payload(90, now=self.now))][:position]
+                    with mock.patch.object(news_screenshots.requests, "get",
+                                           side_effect=[*replies, FakeResponse(status=status)]) as get, \
+                         mock.patch.object(news_screenshots.time, "sleep") as sleep:
+                        with self.assertRaisesRegex(news_screenshots.ArchiveAccessRefused, str(status)):
+                            news_screenshots.get_wayback_snapshot("barrons.com", "https://www.barrons.com/")
+                        self.assertEqual(get.call_count, position + 1)
+                        sleep.assert_not_called()
+
     def test_capture_at_max_age_is_accepted(self):
         with mock.patch.object(news_screenshots, "WAYBACK_MAX_AGE_HOURS", 12):
             with mock.patch.object(
@@ -353,7 +367,7 @@ class SequencedPage(FakePage):
 
 
 class CaptureFlowTest(unittest.TestCase):
-    def capture(self, page, state=None):
+    def capture(self, page, state=None, *, now=None):
         with mock.patch.object(
             news_screenshots, "sync_playwright", fake_playwright(page)
         ), mock.patch.object(
@@ -362,7 +376,7 @@ class CaptureFlowTest(unittest.TestCase):
         ), mock.patch.object(
             news_screenshots, "publish_screenshots"
         ) as publish, mock.patch.object(news_screenshots.os, "makedirs"):
-            captured, failures = dify_report.capture_and_upload_screenshots(state)
+            captured, failures = dify_report.capture_and_upload_screenshots(state, now=now)
 
         return captured, failures, publish
 
@@ -487,11 +501,12 @@ class CaptureFlowTest(unittest.TestCase):
                 state = {"sources": {"WSJ": {"snapshot": old_snapshot}}}
                 for attempt in range(1, 8):
                     page = FakePage([FakeFrame(content)], status=status)
-                    captured, failures, publish = self.capture(page, state)
+                    slot = now + timedelta(days=4 * attempt)  # independent scheduled attempts, outside cooldown
+                    captured, failures, publish = self.capture(page, state, now=slot)
                     self.assertEqual((captured, len(failures), len(page.goto_urls)), ([], 2, 2))
                     self.assertEqual(page.screenshots, [])
                     publish.assert_not_called()
-                    send, notices = news_screenshots.prepare_news_items(captured, failures, now, state)
+                    send, notices = news_screenshots.prepare_news_items(captured, failures, slot, state)
                     self.assertEqual(send, [])
                     self.assertEqual(state["sources"]["WSJ"]["snapshot"], old_snapshot)
                     notice = next(item for item in notices if item["name"] == "WSJ")
@@ -507,6 +522,67 @@ class CaptureFlowTest(unittest.TestCase):
         self.assertEqual(captured, [])
         self.assertEqual(len(failures), 2)
         self.assertEqual(page.screenshots, [])
+
+
+class BarronsPauseTest(unittest.TestCase):
+    def test_scheduled_entry_skips_index_browser_and_notifications_then_recovers(self):
+        start = datetime(2026, 12, 28, 9, 32, tzinfo=timezone.utc)
+        old = {"failStreak": 4, "failureCode": "archive-too-old", "lastFailure": start.isoformat(),
+               "sentAt": "2026-12-23T09:40:15+00:00", "snapshot": "2026-12-22T01:09:20+00:00"}
+        class Page(FakePage):
+            def screenshot(self, **kw):
+                super().screenshot(**kw)
+                Path(kw["path"]).write_bytes(kw["path"].encode())
+
+        def run(hours, available):
+            slot = start + timedelta(hours=hours)
+            page = Page([FakeFrame("News")])
+            lookups = []
+            def get(url, *, params, **kw):
+                lookups.append((params["url"], url))
+                if not available and "barrons" in params["url"]:
+                    return FakeResponse(status=503)
+                return FakeResponse(cdx_payload([(1, "200", "text/html")], now=slot))
+            with mock.patch.object(news_screenshots, "datetime", wraps=datetime) as clock, \
+                 mock.patch.object(news_screenshots, "sync_playwright", fake_playwright(page)), \
+                 mock.patch.object(news_screenshots.requests, "get", side_effect=get), \
+                 mock.patch.object(news_screenshots.time, "sleep") as sleep, \
+                 mock.patch.object(news_screenshots, "publish_screenshots"):
+                clock.now.return_value = slot
+                send, notices = news_screenshots.capture_prepare_and_publish(slot)
+            sleep.assert_not_called()
+            self.assertIn(("wsj.com", news_screenshots.WAYBACK_CDX_API), lookups)
+            return (news_screenshots.load_news_state()["sources"]["Barron's"],
+                    [url for host, url in lookups if "barrons" in host],
+                    [url for url in page.goto_urls if "barrons" in url],
+                    [i["name"] for i in send], [n for n in notices if n["name"] == "Barron's"])
+
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            news_screenshots.save_news_state({"version": 1, "sources": {"Barron's": old.copy()}})
+            current, calls, visits, send, notices = run(24, False)
+            self.assertEqual((current, calls, visits, send, notices), (old, [], [], ["WSJ"], []))
+            current, calls, visits, send, notices = run(72, False)
+            self.assertEqual(calls, [news_screenshots.WAYBACK_CDX_API, news_screenshots.WAYBACK_AVAILABLE_API])
+            self.assertEqual((current["failStreak"], visits, send, notices[0]["reason"]), (5, [], [], "failed"))
+            self.assertEqual((current["sentAt"], current["snapshot"]), (old["sentAt"], old["snapshot"]))
+            self.assertEqual(run(143, True), (current, [], [], [], []))  # skips must not slide the timeout
+            fixed, calls, visits, send, notices = run(144, True)
+            self.assertEqual((fixed["failStreak"], len(calls), len(visits), send, notices),
+                             (0, 1, 1, ["Barron's"], []))
+            same, calls, _, send, notices = run(168, True)
+            self.assertEqual((len(calls), send, notices[0]["reason"]), (1, [], "same"))
+            self.assertEqual(same["sentAt"], fixed["sentAt"])  # success != re-sending an identical picture
+            self.assertGreater(same["lastCaptureAt"], same["sentAt"])
+            self.assertGreater(same["lastCaptureSnapshot"], same["snapshot"])
+
+    def test_refusal_pauses_immediately_transient_needs_two_attempts(self):
+        last = "2026-12-28T09:32:00+00:00"
+        for code in ("access-denied", "replay-rate-limited", "timeout", "archive-too-old"):
+            row = {"lastFailure": last, "failureCode": code, "failStreak": 1}
+            self.assertEqual(bool(news_screenshots.barrons_next_probe(row)), code in {"access-denied", "replay-rate-limited"})
+            self.assertEqual(news_screenshots.barrons_next_probe({**row, "failStreak": 2}),
+                             datetime.fromisoformat(last) + timedelta(hours=72))
+            self.assertIsNone(news_screenshots.barrons_next_probe({**row, "failStreak": 0}))
 
 
 class LineMessagesTest(unittest.TestCase):
