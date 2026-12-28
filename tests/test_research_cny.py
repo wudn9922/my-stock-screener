@@ -82,6 +82,7 @@ class YuanWorldTests(unittest.TestCase):
         self.reference.assert_called_once()
         source = next(s for s in SOURCES if s.id == "world-usdcny")
         status = evaluate(source, read(self.out), NOW)
+        self.assertIn("Yahoo 市場日 K", source.name)  # Do not label the independent ECB primary quote stale.
         self.assertEqual(status["status"], "stale")
         self.assertIn("疑似停滯", status["reason"])
         self.assertNotIn("來源本次更新失敗", status["reason"])
@@ -169,6 +170,17 @@ class EcbReferenceTests(unittest.TestCase):
             self.assertEqual(value["asOf"], "2026-12-24")
             self.assertEqual(value["fetchedAt"], good["fetchedAt"])
             self.assertEqual(value["history"], good["history"])
+
+    def test_same_basis_backfill_and_late_feed_cannot_erase_prior_ecb_observations(self):
+        early = ECB_FIXTURE.replace(b'2026-12-24', b'2026-12-15').replace(b'2026-12-23', b'2026-12-14')
+        base = ecb_cny_reference(None, NOW.replace(day=15, hour=19), lambda: early)
+        result = ecb_cny_reference(base, NOW.replace(day=28, hour=19), lambda: ECB_FIXTURE)
+        self.assertEqual((result["asOf"], result["status"]), ("2026-12-24", "stale"))
+        self.assertEqual([d for d, _ in result["history"]],
+                         ["2026-12-14", "2026-12-15", "2026-12-23", "2026-12-24"])
+        self.assertEqual(result["history"][:2], base["history"])
+        self.assertEqual(result["history"][-1][1], 7.1433 / 1.0695)
+        self.assertEqual(ecb_cny_reference(result, NOW.replace(day=29), lambda: early)["history"], result["history"])
 
     def test_bad_xml_is_not_a_partial_cross(self):
         for invalid in (b"<html/>", ECB_FIXTURE.replace(b'1.0695', b'0'),

@@ -32,6 +32,13 @@ describe('read-only world asset workbench provider', () => {
       .toBe('資料日 2027-02-04 · 日線資料落後');
   });
 
+  it('never draws a close-only USD/CNY price as the market candle in an old bookmark', async () => {
+    const yuan = WORLD_ASSETS.find(asset => asset.id === 'usdcny')!;
+    // The real archived Yahoo 10/22 observation is flat with zero volume.
+    const provider = new WorldAssetProvider('/report/', fetcher());
+    await expect(provider.getBars(yuan.symbol, '1D')).rejects.toThrow('ECB 每日參考價折線');
+  });
+
   it('preserves every old drawing identity, source identity and human label without collisions', () => {
     expect(new Set(WORLD_ASSETS.map(asset => asset.symbol)).size).toBe(12);
     for (const asset of WORLD_ASSETS) {
@@ -43,7 +50,16 @@ describe('read-only world asset workbench provider', () => {
     expect(formatMarketVolume(0.125, WORLD_ASSETS[6]!.symbol)).toBe('0.125 BTC');
   });
   it('serves all real-shaped asset fixtures, matching daily quotes and aggregating weekly/monthly volume', async () => {
-    const provider = new WorldAssetProvider('/report/', fetcher());
+    // Use the last actual OHLC session for USD/CNY in this positive-path
+    // fixture. The two newer single-price days are tested separately above.
+    const yuanRows = JSON.parse(researchFixtureBody('candles/usdcny.json').toString()).bars as [string, number, number, number, number, number | null][];
+    const lastRange = yuanRows.filter(row => row[2] > row[3]).at(-1)!;
+    const provider = new WorldAssetProvider('/report/', fetcher((path, raw) => {
+      if (path === 'world-assets.json') {
+        const series = raw.series as Record<string, Record<string, unknown>>;
+        Object.assign(series.usdcny!, { asOf: lastRange[0], latest: lastRange[4] });
+      } else if (path === 'candles/usdcny.json') raw.bars = yuanRows.filter(row => row[0] <= lastRange[0]);
+    }));
     for (const asset of WORLD_ASSETS) {
       const daily = await provider.getBars(asset.symbol, '1D');
       expect(daily.bars.length).toBeGreaterThan(2);

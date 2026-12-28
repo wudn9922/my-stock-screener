@@ -181,9 +181,10 @@ test("USD/CNY keeps held Yahoo candles separate from the ECB reference line", as
   const yen = rows.getByRole("button", { name: /USD\/JPY/ });
   const reference = page.getByRole("article", { name: "美元／人民幣 ECB 參考匯率" });
   const line = reference.getByRole("img", { name: "ECB 美元／人民幣參考匯率折線" });
-  await expect(yuan).toContainText("資料日 2026-10-22");
-  await expect(yuan).toContainText("疑似停滯（截至 2026-12-24）");
-  await expect(yuan).not.toContainText("6.6791");
+  await expect(yuan).toContainText("參考價資料日 2026-12-24");
+  await expect(yuan).toContainText("ECB 每日參考價");
+  await expect(yuan).toContainText("6.6791");
+  await expect(yuan).not.toContainText("2026-10-22");
   await expect(yen).not.toContainText("疑似停滯");
   await expect(reference).toContainText("非市場收盤價");
   await expect(reference).toContainText("6.6791");
@@ -200,10 +201,13 @@ test("USD/CNY keeps held Yahoo candles separate from the ECB reference line", as
   await page.getByRole("button", { name: "重新讀取快照" }).click();
   await expect(reference).toContainText("ECB 參考匯率暫時無法取得。");
   await expect(reference).toContainText("6.6791");
+  await expect(yuan).toContainText("沿用上次參考價");
   await yuan.click();
-  await expect(page.getByTestId("world-quote-stamp")).toHaveText(
-    "資料日 2026-10-22 · 來源日 K 疑似停滯（截至 2026-12-24） · 沿用有效報價",
-  );
+  await expect(reference).toBeFocused();
+  await page.getByRole("button", { name: /連續看全部圖表/ }).click();
+  await expect(line).toBeVisible();
+  await expect(reference).toHaveCount(1);
+  await expect(page.locator('[data-chart-identity="world:FX-USDCNY"]')).toHaveCount(0);
 });
 
 test("Taiwan real chips, institutional units, volume structure and symbol separation", async ({
