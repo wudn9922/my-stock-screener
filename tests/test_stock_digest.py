@@ -13,10 +13,8 @@ import yaml
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_stock_digest as digest
 from artifact_outcomes import read_digest_outcome
-from research_store import MarketStore
 
 TODAY = date(2026, 11, 28)
-SESSIONS = ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27"]
 
 
 def financial(new=39):
@@ -26,26 +24,14 @@ def financial(new=39):
     }}
 
 
-def institutional(nets):
-    return {"symbol": "2330.TW", "rows": [
-        {"date": day, "foreign": {"net": net}, "trust": {"net": -net}}
-        for day, net in zip(SESSIONS, nets, strict=False)
-    ]}
-
-
 def fixture_inputs(report):
     (report / "financials").mkdir()
     file = report / "financials/AAPL.json"
-    file.write_text(json.dumps(financial()), encoding="utf-8")
-    (report / "market-calendar.json").write_text(json.dumps({
-        "version": 1, "markets": {"TW": {"sessions": dict.fromkeys(SESSIONS, {})}},
-    }), encoding="utf-8")
-    research = report / "research"
-    store = MarketStore(research, "institutions")
-    store.put("2330.TW", institutional([1, 2, 3, -1]))
-    (research / "institutions.json").write_text(json.dumps({
-        "version": 1, "storage": store.save(), "sources": {"TW": {"dates": SESSIONS}}
-    }), encoding="utf-8")
+    doc = financial()
+    doc["quality"] = {"revisions": [{
+        "kind": "restated", "accn": "new", "originalAccn": "old", "filed": "2026-11-01", "end": "2025-12-31",
+    }]}
+    file.write_text(json.dumps(doc), encoding="utf-8")
     return file
 
 
@@ -88,16 +74,27 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(rows[0]["date"], TODAY.isoformat())
         self.assertEqual(digest.restatement_events(doc, state, TODAY)[0], [])
 
-    def test_reversal_and_missing_session(self):
-        self.assertEqual([r["direction"] for r in digest.reversal_events(institutional([1, 2, 3, -1]), SESSIONS, TODAY)], ["sell", "buy"])
-        for nets in ([1, 0, 3, -1], [1, 2, 3, 0], [1, -2, 3, -1]):
-            self.assertEqual(digest.reversal_events(institutional(nets), SESSIONS, TODAY), [])
-        self.assertEqual(digest.reversal_events(institutional([1, 2, 3, -1]), SESSIONS + ["2026-11-28"], TODAY), [])
-        # The source misses a session for every stock, not only this stock.
-        missing = ["2026-11-23", *SESSIONS[1:]]
-        record = institutional([1, 2, 3, -1])
-        record["rows"][0]["date"] = missing[0]
-        self.assertEqual(digest.reversal_events(record, missing, TODAY, ["2026-11-23", *SESSIONS]), [])
+    def test_rebuild_purges_legacy_reversals_without_needing_institutional_or_calendar_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            fixture_inputs(report)
+            flow_rows = [{"kind": kind, "direction": direction, "date": "2026-11-27"}
+                         for kind, direction in (("foreign-reversal", "buy"), ("trust-reversal", "sell"))]
+            margins = [{"kind": "gross-margin", "date": "2026-11-27", "period": "2026Q3", "before": 40, "after": 35},
+                       {"kind": "operating-margin", "date": "2026-11-26", "period": "2026Q3", "before": 14, "after": 11}]
+            prior = {"version": 1, "generatedAt": "2026-11-27T00:00:00Z",
+                     "stocks": {"3105.TWO": flow_rows, "2382.TW": [*flow_rows, *margins]}}
+            output, state = report / "stock-digest.json", report / "private/state.json"
+            output.write_bytes(digest.serialized(prior))
+            self.assertEqual(digest.validated_stamp(prior), prior["generatedAt"])
+            self.assertEqual(digest.run_with_outcome(report, TODAY, state_path=state)["status"], "updated")
+            self.assertEqual(json.loads(output.read_bytes())["stocks"], {
+                "2382.TW": margins,
+                "AAPL": [{"kind": "sec-restatement", "date": "2026-11-01", "period": "2025-12-31"}],
+            })
+            first = output.read_bytes()
+            self.assertEqual(digest.run_with_outcome(report, TODAY, state_path=state)["status"], "unchanged")
+            self.assertEqual(first, output.read_bytes())
 
     def test_build_and_keep_output_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -115,7 +112,9 @@ class DigestTests(unittest.TestCase):
             self.assertEqual(state["latestQuarters"], {"AAPL": 2026 * 4 + 3})
             self.assertNotIn("undatedRestatements", state)
             state_before = state_path.read_bytes()
-            self.assertEqual(set(doc["stocks"]), {"2330.TW"})
+            self.assertEqual(doc["stocks"], {"AAPL": [
+                {"kind": "sec-restatement", "date": "2026-11-01", "period": "2025-12-31"},
+            ]})
             self.assertTrue(digest.run(report, TODAY, dry_run=True, state_path=state_path))
             self.assertEqual(output.read_bytes(), old)
             self.assertEqual(state_path.read_bytes(), state_before)
@@ -167,7 +166,9 @@ class DigestTests(unittest.TestCase):
                     candidate = json.loads(output.read_bytes())
                     self.assertEqual(outcome["status"], "updated")
                     self.assertEqual(outcome["artifactGeneratedAt"], digest.validated_stamp(candidate))
-                    self.assertEqual(set(candidate["stocks"]), {"2330.TW"})
+                    self.assertEqual(candidate["stocks"], {"AAPL": [
+                        {"kind": "sec-restatement", "date": "2026-11-01", "period": "2025-12-31"},
+                    ]})
                     self.assertEqual(json.loads(state_path.read_bytes())["latestQuarters"], {"AAPL": 2026 * 4 + 3})
 
     def test_write_failure_requires_verified_rollback(self):
@@ -303,14 +304,8 @@ python() {
                                           text=True, capture_output=True, check=True)
                     self.assertEqual(proc.stdout.splitlines(), ["publish", "status", *exclusions])
 
-    def test_flow_five_sessions_inclusive_and_financial_thirty_days(self):
-        calendar = ["2026-11-20", "2026-11-23", "2026-11-24", "2026-11-25",
-                    "2026-11-26", "2026-11-27", "2026-11-30"]
-        recent = digest.recent_flow_sessions(calendar, TODAY)
-        self.assertEqual(recent, set(calendar[1:6]))
-        for kind in ("foreign-reversal", "trust-reversal"):
-            self.assertTrue(digest.row_recent({"kind": kind, "date": "2026-11-23"}, TODAY, recent))
-            self.assertFalse(digest.row_recent({"kind": kind, "date": "2026-11-20"}, TODAY, recent))
-            self.assertFalse(digest.row_recent({"kind": kind, "date": "2026-11-28"}, TODAY, recent))
-        self.assertTrue(digest.row_recent({"kind": "gross-margin", "date": "2026-10-29"}, TODAY, recent))
-        self.assertFalse(digest.row_recent({"kind": "sec-restatement", "date": "2026-10-28"}, TODAY, recent))
+    def test_financial_thirty_days_inclusive(self):
+        self.assertTrue(digest.recent("2026-10-29", TODAY))
+        self.assertFalse(digest.recent("2026-10-28", TODAY))
+        self.assertTrue(digest.recent(TODAY.isoformat(), TODAY))
+        self.assertFalse(digest.recent("2026-11-29", TODAY))
