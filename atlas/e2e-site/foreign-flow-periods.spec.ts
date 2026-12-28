@@ -65,7 +65,8 @@ async function fixtures(page: Page, symbol: string, reported: string[]) {
     if (query.has('listedFlow')) {
       listedRequests.push(query.get('listedFlow')!);
       return route.fulfill({ json: { symbol, status: 'ok', flow: reported.map(date => ({ date, net: shares(date) })),
-        holdings: reported.map(date => ({ date, count: held(date), pct: 31.25 })) } });
+        holdings: reported.map(date => ({ date, count: symbol === '2382.TW' ? 844_915_000 - (held(lastReport) - held(date)) : held(date),
+          pct: symbol === '2382.TW' ? 20.56 : 31.25 })) } });
     }
     return query.get('symbol') === symbol ? route.fulfill({ json: chart(symbol, query.get('interval') ?? '1d') }) : route.fallback();
   });
@@ -211,3 +212,43 @@ for (const symbol of ['2330.TW', '1240.TWO']) {
     expect(requests).toEqual(symbol === '2330.TW' ? [symbol, symbol] : []);
   });
 }
+
+
+test('2382.TW: the foreign holding legend stays readable above the series', async ({ page }) => {
+  const symbol = '2382.TW';
+  await fixtures(page, symbol, sessions.filter(d => d >= '2025-12-24' && d <= lastReport));
+  await page.goto('./?page=chart&symbol=2382.TW&tf=1D');
+  const readout = page.getByRole('region', { name: '外資買賣超' }).locator('.foreign-pane-readout');
+  await expect(readout).toContainText('持股 844,915 張（20.56%）');
+  await settleLayout(page);
+  if (page.viewportSize()!.width <= 480) {
+    // Inspect the real composite canvas: neither a DOM-only label nor a translucent
+    // overlay that lets the native line and histogram show through is sufficient.
+    await expect.poll(() => page.locator('[data-atlas-pane="foreign"]').evaluate(pane => {
+      const layers = [...pane.querySelectorAll<HTMLCanvasElement>('td:nth-child(2) canvas')];
+      if (!layers.length) return null;
+      const base = layers[0]!, dpr = base.width / base.getBoundingClientRect().width;
+      const combined = document.createElement('canvas');
+      combined.width = base.width; combined.height = base.height;
+      const ctx = combined.getContext('2d')!;
+      for (const c of layers) ctx.drawImage(c, 0, 0);
+      const pixel = (x: number, y: number) => [...ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data].join(',');
+      // Sample the rest of the plot outside both captions: no series pixels through
+      // either row, while the holding line AND the net bars still exist underneath.
+      const series = (from: number, to: number) => {
+        const y = Math.round(from * dpr);
+        const bytes = ctx.getImageData(Math.round(200 * dpr), y, Math.round(70 * dpr), Math.round(to * dpr) - y).data;
+        let line = false, bar = false;
+        for (let i = 0; i < bytes.length; i += 4) {
+          const rgb = (bytes[i]! << 16) | (bytes[i + 1]! << 8) | bytes[i + 2]!;
+          if (rgb === 0x81bfff) line = true;
+          if (rgb === 0xff959e || rgb === 0x5be5bf) bar = true;
+        }
+        return { line, bar };
+      };
+      return { caption: [pixel(5, 4), pixel(5, 21), pixel(12, 29)],
+        above: series(3, 37), below: series(41, base.height / dpr) };
+    })).toEqual({ caption: ['11,17,32,255', '11,17,32,255', '129,191,255,255'],
+      above: { line: false, bar: false }, below: { line: true, bar: true } });
+  } else await expect(readout).toBeVisible();
+});

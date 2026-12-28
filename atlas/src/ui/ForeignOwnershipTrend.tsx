@@ -7,7 +7,7 @@ import { FLOW_UNIT, flowPeriodStart, type FlowTimeframe } from '../chart/Foreign
 import './foreignOwnershipTrend.css';
 import { useCompactForeignFlow, useNarrowForeignFlow } from './mobileForeignFlow';
 import type { ForeignSession } from './foreignSessionSelection';
-import { formatLots, lotAxisFormat, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
+import { belowForeignLegend, formatLots, lotAxisFormat, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
 import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadStockChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
 
 const title = '外資及陸資總持股（張）';
@@ -103,29 +103,34 @@ export function OwnershipPlot({ symbol, timeframe, bars, chart, histogram, legen
     // On a phone only the right scale is visible; give it to holdings if drawn
     // (including isolated points), otherwise keep the net histogram scale visible.
     const netScale = compact ? (showHoldingSeries ? 'foreign-net' : 'right') : listed && narrow ? 'listed-net' : 'left';
-    histogram.applyOptions({ priceScaleId: netScale });
+    const pane = histogram.getPane();
+    const inside = compact || !listed;
+    // The two independent scales must reserve the same band. Reserve it even on
+    // crosshair dates with a shorter caption, so moving the pointer cannot shift data.
+    const marginFor = (base?: AutoscaleInfoProvider) => inside
+      ? belowForeignLegend(() => pane.getHeight(), compact && enabled && hasTrend, base) : base;
+    histogram.applyOptions({ priceScaleId: netScale, autoscaleInfoProvider: marginFor() });
     histogram.priceScale().applyOptions({
       entireTextOnly: true,
       ...(!listed && !compact ? { ensureEdgeTickMarksVisible: true, tickMarkDensity: 1.5 } : {}),
-      scaleMargins: { top: compact ? 0.28 : listed ? 0.12 : 0.24, bottom: 0.12 },
+      scaleMargins: { top: inside ? 0 : 0.12, bottom: 0.12 },
     });
     if (!showHoldingSeries) return;
-    const pane = histogram.getPane();
     const lines = segments.map(segment => {
       const series = chart.addSeries(LineSeries, {
         priceScaleId: 'right', color: lineColor, lineWidth: 2,
         lastValueVisible: false, priceLineVisible: false, pointMarkersVisible: segment.length <= 3,
         pointMarkersRadius: 2.5,
-        ...(segment.length <= 3 ? { autoscaleInfoProvider: sparseHoldingScale } : {}),
+        autoscaleInfoProvider: marginFor(segment.length <= 3 ? sparseHoldingScale : undefined),
         priceFormat: holdingAxisFormat,
       }, pane.paneIndex());
       // On a phone the readout is drawn inside the pane, for a listed stock as well: keep the line below it.
-      series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: listed && !compact ? 0.12 : 0.34, bottom: 0.12 }, borderVisible: false });
+      series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: inside ? 0 : 0.12, bottom: 0.12 }, borderVisible: false });
       series.setData(segment.map(({ time, value }) => ({ time, value: toLots(value) })));
       return series;
     });
     return () => { lines.forEach(line => chart.removeSeries(line)); };
-  }, [chart, histogram, enabled, segments, listed, compact, narrow]);
+  }, [chart, histogram, enabled, segments, listed, compact, narrow, hasTrend]);
   // A phone's price axis is only as wide as its labels. Keep the width it had when the line is
   // hidden or shown, so the candles stay where they are; another stock starts afresh.
   const heldAxis = useRef<{ width: number; before: number } | null>(null);
@@ -151,7 +156,7 @@ export function OwnershipPlot({ symbol, timeframe, bars, chart, histogram, legen
       const point = time === undefined ? points.at(-1) : byTime.get(time);
       legend?.setHolding({ text: point
         ? `持股 ${formatLots(point.value)}${holding?.asOf === point.date && holding.pct != null ? `（${holding.pct.toFixed(2)}%）` : ''}`
-        : '持股 無紀錄', date: point?.date, color: lineColor });
+        : '持股 無紀錄', date: point?.date, color: palette.text, swatch: lineColor });
       if (readout.current) readout.current.value = point ? `${point.date} · ${formatLots(point.value)}` : `該${timeframe === '1D' ? '交易日' : FLOW_UNIT[timeframe]}無總持股紀錄`;
     });
     return () => {
