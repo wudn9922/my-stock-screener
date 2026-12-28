@@ -84,8 +84,16 @@ def ecb_cny_reference(previous, now, fetch):
     try:
         rows = ecb_cross_rates(fetch(), due)
         asof = rows[-1][0]
-        if asof < due.isoformat() and prior:
+        if prior and asof <= prior["asOf"] and asof < due.isoformat():
             raise SourceError(f"ECB 尚未公布 {due.isoformat()} 參考匯率，沿用上次資料。")
+        # A late release may nevertheless advance our previous observation. Keep
+        # previously verified ECB dates omitted by a later download in the same
+        # rolling window. Never invent a TARGET date or insert a Yahoo close.
+        if prior:
+            cutoff = (due - timedelta(days=90)).isoformat()
+            combined = {day: value for day, value in prior["history"] if cutoff <= day <= asof}
+            combined.update(rows)
+            rows = [[day, combined[day]] for day in sorted(combined)]
         return {
             **meta(ECB_SOURCE, ECB_PUBLIC_URL, asof, fetched=now.astimezone(timezone.utc).isoformat(),
                    status="ok" if asof == due.isoformat() else "stale",

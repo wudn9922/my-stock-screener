@@ -113,7 +113,7 @@ SOURCES = (
                  ("de-dax", "德國 DAX", "^GDAXI", "XETR"), ("fr-cac", "法國 CAC 40", "^FCHI", "XPAR"),
                  ("jp", "日經 225", "^N225", "XTKS"), ("kr", "KOSPI", "^KS11", "XKRX"),
                  ("hk", "恒生指數", "^HSI", "XHKG"), ("au", "澳洲 ASX 200", "^AXJO", "XASX"))),
-    *(Source("world-" + key, label, "全球", research.WORLD_PATH, f"series.{key}.asOf",
+    *(Source("world-" + key, label + "（Yahoo 市場日 K）" if key == "usdcny" else label, "全球", research.WORLD_PATH, f"series.{key}.asOf",
              research.ASSET_LAG, 3, calendar="24/7" if key == "btcusdt" else "24/5",
              publish_minutes=research.PUBLISH_HOURS * 60, generated_field="",
              source_status_field=f"series.{key}.status") for key, label in research.ASSET_NAMES.items()),

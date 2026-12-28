@@ -101,6 +101,14 @@ export class WorldAssetProvider implements MarketDataProvider {
     if (!last || payload.bars.at(-1)?.[0] !== asset.asOf ||
         new Date(last.time * 1000).toISOString().slice(0, 10) !== asset.asOf || last.close !== asset.latest)
       throw new Error('K線與報價快照正在更新，請重新載入。');
+    // Legacy chart bookmarks request market OHLC, not the primary ECB line. A
+    // zero-volume single price carries no evidence of the day's trading range.
+    if (definition.id === 'usdcny') {
+      const confirmedRange = bars.filter(bar => bar.high !== bar.low || bar.volume > 0);
+      if (confirmedRange.at(-1) !== last)
+        throw new Error('美元／人民幣只有單一價格，沒有可核實的市場日 K；請至全球匯率查看 ECB 每日參考價折線。');
+      return { asset, bars: confirmedRange };
+    }
     return { asset, bars };
   }
 
