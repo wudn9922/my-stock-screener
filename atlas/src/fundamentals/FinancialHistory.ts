@@ -139,8 +139,10 @@ export interface FinancialSeries {
   src: PeriodSource[];
   /** Per-period EPS grade and filing dates; absent in files written before grading. */
   epsQuality?: (EpsQuality | null)[];
-  /** Only fields listed here are incompatible across the fiscal year. */
-  yearBasis?: (Partial<Record<'revenue' | 'netIncome' | 'epsDiluted', string>> | null)[];
+  /** Co-filed comparison for a single pair of revenue cells. */
+  revenueComparison?: ({ end: string; baseEnd: string; value: number; stored: number; comparable: number } | null)[];
+  /** Field holds and the revenue presentation of earlier periods. */
+  yearBasis?: (Partial<Record<'revenue' | 'revenueScope' | 'netIncome' | 'epsDiluted', string>> | null)[];
   /** The fourth quarter's EPS is the year minus the first three quarters, not a figure of the company (markQ4Difference). */
   q4EpsDifference?: (Q4EpsDifference | null)[];
   values: Record<RawField, (number | null)[]>;
@@ -406,14 +408,21 @@ export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false): Fi
       const added = recordOf(lineTotals[index]);
       (out.addedEps ??= []).push([added.epsBasic, added.epsDiluted].some((tags) => typeof tags === 'string' && tags.includes('+')));
     }
+    if (Array.isArray(block.revenueComparison) && block.revenueComparison.length === ends.length) {
+      const proof = recordOf(block.revenueComparison[index]);
+      const current = validDateOnly(proof.end), baseEnd = validDateOnly(proof.baseEnd);
+      const value = finiteOrNull(proof.value), stored = finiteOrNull(proof.stored), comparable = finiteOrNull(proof.comparable);
+      (out.revenueComparison ??= []).push(current && baseEnd && value !== null && stored !== null && comparable !== null && comparable > 0
+        ? { end: current, baseEnd, value, stored, comparable } : null);
+    }
     if (Array.isArray(block.yearBasis) && block.yearBasis.length === ends.length) {
       const mark = recordOf(block.yearBasis[index]);
-      const fields: Partial<Record<'revenue' | 'netIncome' | 'epsDiluted', string>> = {};
-      for (const key of ['revenue', 'netIncome', 'epsDiluted'] as const) {
+      const fields: Partial<Record<'revenue' | 'revenueScope' | 'netIncome' | 'epsDiluted', string>> = {};
+      for (const key of ['revenue', 'revenueScope', 'netIncome', 'epsDiluted'] as const) {
         const reason = mark[key];
         if (typeof reason === 'string' && reason) fields[key] = reason;
       }
-      (out.yearBasis ??= []).push(fields.revenue || fields.netIncome || fields.epsDiluted ? fields : null);
+      (out.yearBasis ??= []).push(fields.revenue || fields.revenueScope || fields.netIncome || fields.epsDiluted ? fields : null);
     }
     const year = finiteOrNull(fy[index]);
     out.fy.push(year !== null && Number.isInteger(year) ? year : null);

@@ -214,3 +214,29 @@ it('identifies each card’s real fiscal period and both actual endpoints of EPS
   expect(metricPeriodText(view, 'operatingCashFlow')).toBe('FY2027 Q3 此欄位尚無資料，顯示 FY2027 Q2');
   expect(cagrPeriods(view.metrics.eps.cagr, view.labels)).toBe('FY2026 Q3 – FY2027 Q3');
 });
+
+describe('SEC revenue comparisons on the stock page', () => {
+  it.each([
+    ['HGTY', '2025-09-30', '2026-09-30', 391417000, 354242000, -9.5],
+    ['JEF', '2025-08-31', '2026-08-31', 2047432000, 2221934000, 8.5],
+  ] as const)('compares the same presentation for %s and rejects a stale receipt', (symbol, baseEnd, end, stored, value, expected) => {
+    const raw = JSON.parse(readFileSync(resolve(import.meta.dirname, 'fixtures/financials/us-full.json'), 'utf8'));
+    raw.symbol = symbol;
+    raw.quarterly = {
+      end: [baseEnd, end], fy: [2025, 2026], fq: [3, 3], src: ['sec', 'sec'], values: { revenue: [stored, value] },
+    };
+    const read = () => {
+      const result = parseFinancials(raw);
+      if (result.status !== 'ok') throw new Error(symbol);
+      return buildView(result.data, 'quarterly').metrics.revenue.changes.at(-1)?.value;
+    };
+    expect(read()).toBeCloseTo(expected, 1);
+    raw.quarterly.yearBasis = [{ revenueScope: 'earlier' }, null];
+    raw.quarterly.values.revenue[0] = 114000000;
+    expect(read()).toBeNull();
+    raw.quarterly.revenueComparison = [null, { baseEnd, end, stored: 114000000, value, comparable: stored }];
+    expect(read()).toBeCloseTo(expected, 1);
+    raw.quarterly.revenueComparison[1].stored += 1;
+    expect(read()).toBeNull();
+  });
+});

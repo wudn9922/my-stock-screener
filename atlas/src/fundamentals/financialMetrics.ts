@@ -805,12 +805,21 @@ function signLabel(current: number, base: number, profit: boolean): ChangeResult
  * Year over year against the period that ended 365 ± 25 days earlier. Money and EPS change in percent
  * (base ≤ 0 → null with a sign label); percentages and multiples change by their difference.
  */
-export function yoy(values: readonly (number | null)[], ends: readonly string[], index: number, unit: MetricUnit, line?: string): ChangeResult {
+export function yoy(values: readonly (number | null)[], ends: readonly string[], index: number, unit: MetricUnit, line?: string, series?: FinancialSeries): ChangeResult {
   const mode = unit === 'pct' || unit === 'times' ? 'diff' : 'growth';
   const baseIndex = yearAgoIndex(ends, index);
   if (baseIndex === null) return { value: null, mode, label: null, baseIndex, reason: '沒有一年前的同期資料' };
   const current = values[index] ?? null;
-  const base = values[baseIndex] ?? null;
+  let base = values[baseIndex] ?? null;
+  if (line === 'revenue' && series) {
+    const proof = series.revenueComparison?.[index];
+    const marks = series.yearBasis;
+    if (marks?.[index]?.revenue || marks?.[baseIndex]?.revenue) base = null;
+    else if (proof && proof.end === (series.secEnd?.[index] ?? ends[index])
+      && proof.baseEnd === (series.secEnd?.[baseIndex] ?? ends[baseIndex])
+      && current === proof.value && base === proof.stored) base = proof.comparable;
+    else if (marks?.[index]?.revenueScope !== marks?.[baseIndex]?.revenueScope) base = null;
+  }
   if (current === null || base === null) return { value: null, mode, label: null, baseIndex, reason: '本期或去年同期缺值' };
   if (mode === 'diff') return { value: current - base, mode, label: null, baseIndex };
   const label = signLabel(current, base, unit === 'eps' || PROFIT_LINES.has(line ?? ''));
