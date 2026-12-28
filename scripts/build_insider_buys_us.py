@@ -18,7 +18,6 @@ import gzip
 import http.client
 import io
 import json
-import os
 from pathlib import Path
 import re
 import socket
@@ -27,7 +26,6 @@ import ssl
 import sys
 import time
 import urllib.error
-import urllib.request
 import zlib
 from zoneinfo import ZoneInfo
 
@@ -41,8 +39,8 @@ from research_io import ROOT, read, stamp, write
 from sec_daily_index import company_rows
 
 sys.path.insert(0, str(ROOT / "atlas/scripts"))
-from sec_client import MIN_INTERVAL, UserAgentError, resolve_user_agent, sec_request
-from sec_edgar_throttle import ArchivesThrottle, REQUEST_GAP_SECONDS as SHARED_SEC_GAP, identified_agent
+from sec_client import MIN_INTERVAL, resolve_user_agent, sec_request
+from sec_edgar_throttle import ArchivesThrottle, REQUEST_GAP_SECONDS as SHARED_SEC_GAP, configured_agent, identified_agent
 
 
 ARCHIVES = "https://www.sec.gov/Archives/"
@@ -97,12 +95,6 @@ class LocalBudget(CollectionPending):
 
 class SavedProgress(CollectionPending):
     """Current progress was written for publication independently of the report."""
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Redirects would hide a second request from this collector's pacing.
-        return None
 
 
 class RequestFault(Exception):
@@ -170,17 +162,17 @@ def transport_fault(error):
 
 
 class Client:
-    def __init__(self, user_agent, opener=None, clock=time.monotonic, sleep=time.sleep, wall_clock=time.time):
+    def __init__(self, user_agent=None, opener=None, clock=time.monotonic, sleep=time.sleep, wall_clock=time.time):
         try:
-            self.user_agent = resolve_user_agent({"SEC_USER_AGENT": user_agent})
-        except UserAgentError as exc:
+            self.user_agent = configured_agent() if user_agent is None else resolve_user_agent({"SEC_USER_AGENT": user_agent})
+        except ValueError as exc:
             raise SourceError(str(exc)) from None
-        self.opener = opener or urllib.request.build_opener(NoRedirect()).open
+        self.throttle = ArchivesThrottle.network() if opener is None else ArchivesThrottle(clock=wall_clock)
+        self.opener = opener or self.throttle.opener(self.user_agent)
         self.clock, self.sleep, self.wall_clock = clock, sleep, wall_clock
         self.deadline = self.clock() + TIME_BUDGET_SECONDS
         self.last = float("-inf")
         self.requests = 0
-        self.throttle = ArchivesThrottle(clock=wall_clock)
 
     def _attempt(self, url, wait):
         if self.throttle.active():
@@ -788,8 +780,8 @@ def main(argv=None):
     now = datetime.now(NEW_YORK)
     expected = previous_edgar_date(now)
     try:
-        client = Client(os.environ.get("SEC_USER_AGENT", ""))
         try:
+            client = Client()
             identified_agent(client.user_agent)
         except ValueError as exc:
             raise SourceError(str(exc)) from None
