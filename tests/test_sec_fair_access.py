@@ -4,6 +4,7 @@ from functools import partial
 import io
 import json
 import math
+import multiprocessing
 import os
 from pathlib import Path
 import runpy
@@ -41,6 +42,19 @@ def response(code, **headers):
     return reply
 
 
+def compete(path, entered, release, done):
+    """The parent holds the SEC lock; this independent collector must never reach its wire."""
+    throttle = ArchivesThrottle(path, clock=lambda: 5000)
+    entered.set()
+    release.wait(10)
+    try:
+        throttle.admit(lambda: done.set(), sleep=lambda _: None)
+    except OSError as exc:
+        if getattr(exc, "code", None) == 429:
+            return
+        raise
+
+
 class FairAccess(unittest.TestCase):
     def setUp(self):
         self.dir = self.enterContext(TemporaryDirectory())
@@ -56,7 +70,7 @@ class FairAccess(unittest.TestCase):
                 self.state.unlink(missing_ok=True)
                 with patch("urllib.request.AbstractHTTPHandler.do_open", return_value=response(code, **{"Retry-After": hint})) as wire, \
                      patch.object(requests.Session, "get", side_effect=AssertionError("should be locally blocked")):
-                    with self.assertRaises(Cooldown):
+                    with self.assertRaisesRegex(Cooldown, f"SEC HTTP {code}"):
                         SecHttp({}).get(URL)
                     self.assertEqual(wire.call_args.args[-1].get_header("User-agent"), AGENT)
                     expiry = json.loads(self.state.read_text())["cooldownUntil"]
@@ -91,6 +105,26 @@ class FairAccess(unittest.TestCase):
                 SecHttp({}).get(URL)
             self.assertEqual(SecHttp({}).get(URL), b"{}")
             self.assertEqual(wire.call_count, 2)
+
+    def test_independent_process_sees_refusal_before_it_can_send(self):
+        ctx = multiprocessing.get_context("spawn")
+        entering, go, sent = (ctx.Event() for _ in range(3))
+        process = ctx.Process(target=compete, args=(self.state, entering, go, sent))
+        throttle = ArchivesThrottle(self.state, clock=lambda: 5000)
+        def first():
+            process.start()
+            self.assertTrue(entering.wait(10))
+            go.set()
+            return response(403)
+        try:
+            throttle.admit(first, sleep=lambda _: None).close()
+            process.join(10)
+            self.assertEqual(process.exitcode, 0)
+            self.assertFalse(sent.is_set())
+        finally:
+            if process.is_alive():
+                process.terminate()
+                process.join(10)
 
     def test_two_senders_share_one_rate_clock_and_corruption_fails_closed(self):
         mono = 10

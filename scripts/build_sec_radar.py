@@ -103,15 +103,16 @@ class SecHttp:
                     self.successful += 1
                     return body
             except urllib.error.HTTPError as exc:
-                if exc.code == 404:
+                instructed_wait = "Retry-After" in (exc.headers or {})
+                if exc.code == 404 and not instructed_wait:
                     raise NotPublished("SEC HTTP 404") from exc
-                if exc.code not in (403, 429):
+                if exc.code not in (403, 429) and not instructed_wait:
                     raise SourceError(f"SEC HTTP {exc.code}") from exc
                 endpoint = ("daily-index" if "/daily-index/" in url else "submissions" if "/submissions/" in url
                             else "ticker-map" if url == TICKERS_URL else "filing")
                 print(f"SEC {endpoint}: HTTP {exc.code}", flush=True)
-                limited = exc.code == 429
-                if not limited:
+                limited = exc.code == 429 or instructed_wait
+                if exc.code == 403 and not limited:
                     # SEC also answers 403 when its fair-access threshold is exceeded.
                     try:
                         limited = b"rate threshold exceeded" in exc.read(8192).lower()

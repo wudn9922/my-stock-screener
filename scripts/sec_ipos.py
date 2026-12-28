@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from functools import partial
+from urllib.error import HTTPError
 import html
 import json
 from pathlib import Path
@@ -103,6 +104,8 @@ class Edgar:
         headers = {'User-Agent': self.agent, **({'Range': f'bytes=0-{limit}'} if limit else {})}
         try:
             response = self.get(ARCHIVES + path, headers=headers, timeout=20, allow_redirects=False)
+        except HTTPError as exc:
+            raise SecIpoError(f'EDGAR HTTP {exc.code}; source requested a wait') from None
         except (requests.RequestException, OSError, ValueError) as exc:
             raise SecIpoError(f'EDGAR {type(exc).__name__}') from None
         try:

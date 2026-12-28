@@ -95,12 +95,12 @@ class Client:
             if self.throttle.active():
                 raise StopFetch("SEC shared EDGAR cooldown active")
             try:
-                response = self.throttle.requests_get(self.session.get, url, **opts)
+                context = self.throttle.requests_get(self.session.get, url, **opts)
             except (OSError, ValueError) as err:
                 raise StopFetch("SEC transport unavailable") from err
         else:
-            response = self.session.get(url, **opts)
-        with response:
+            context = self.session.get(url, **opts)
+        with context as response:
             if response.status_code in (403, 429):
                 raise StopFetch(f"SEC HTTP {response.status_code}: {url}")
             if response.status_code != 200:

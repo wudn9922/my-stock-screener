@@ -200,5 +200,5 @@ class ArchivesThrottle:
                 self._save(now + delay_for_throttle(headers, now))
                 if code not in (403, 429):
                     response.close()
-                    raise HTTPError(None, 429, "SEC requested a wait", headers, None)
+                    raise HTTPError(None, code, "SEC requested a wait", headers, None)
             return response
