@@ -83,8 +83,9 @@ test('six-day-old Barron’s capture is dated on the historical thumbnail and in
 
 test('an open latest screenshot ages out without a refresh or another fetch', async ({ page }) => {
   await mockSite(page);
-  await page.clock.install({ time: new Date('2026-12-23T13:00:00Z') });
-  await page.clock.pauseAt(new Date('2026-12-23T13:05:00Z'));
+  // Let startup timers and user interactions run; the 60s test budget cannot exhaust
+  // this five-minute margin before the deliberate clock jump.
+  await page.clock.install({ time: new Date('2026-12-23T13:04:20Z') });
   let requests = 0;
   await page.route('**/report/news-digest.json', route => {
     requests++;
@@ -103,7 +104,7 @@ test('an open latest screenshot ages out without a refresh or another fetch', as
   await card.getByRole('button', { name: "Barron's 放大截圖" }).click();
   const viewer = page.getByRole('dialog', { name: "Barron's 新聞截圖" });
   await expect(viewer).toBeVisible();
-  await page.clock.fastForward(5 * 60_000);
+  await page.clock.fastForward(6 * 60_000);
   await expect(viewer).toHaveCount(0);
   await expect(card.getByRole('img')).toHaveCount(0);
   await expect(card.getByRole('list', { name: '暫無可用的新聞截圖' })).toContainText('1 天前的截圖 · 12/22');
