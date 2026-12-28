@@ -168,13 +168,13 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   const chip = page.getByTestId('stock-volume-forecast');
   await expect(chip).toHaveAttribute('data-status','post_close');
-  await expect(chip).toContainText('收盤較昨 +100.0%');
+  await expect(chip).toContainText('收盤量較昨 +100.0%');
   await page.getByTestId('stock-tab-volume').click();
   const volume = page.getByRole('region', { name: '價量', exact: true });
   await expect(volume).toContainText('日 K 資料日 2026-11-05（已確認收盤）');
   await expect(volume).toContainText('6.17');
   const allDay = volume.getByRole('region', { name: '盤中收盤成交量', exact: true });
-  await expect(allDay).toContainText('收盤較昨 +100.0%');
+  await expect(allDay).toContainText('收盤量較昨 +100.0%');
   await expect(allDay).toContainText('實際收盤量2,160 張（2,160,000 股）');
   await expect(allDay).toContainText('不混用日 K 成交量');
   await expect(allDay).toContainText('累計至 13:30（台北）');

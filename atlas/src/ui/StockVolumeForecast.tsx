@@ -49,7 +49,7 @@ function Facts({ symbol, forecast: f }: { symbol: string; forecast: VolumeForeca
         {row('歷史累計進度 F(t)', percent(f.historicalProgressF))}
         {row('基準日', f.refDate ? formatDateTime(f.refDate, false) : '—')}
         {row('基準日正式盤總量', quantity(f.refFullDayVolume, symbol, true))}
-        {row(settled ? '收盤較基準日' : '估量較基準日', change ? `${change}（${multiple(f.vsRefRatio)}）` : '—')}
+        {row(settled ? '收盤量較基準日' : '估量較基準日', change ? `${change}（${multiple(f.vsRefRatio)}）` : '—')}
         {row('20 日同期量比', multiple(f.rvol20SameTime) + sampleSize(f))}
         {row('基準日同期量比', multiple(f.vsRefSameTimeRatio))}
         {row('有效正常歷史', `${f.validHistoryDays} 日（最多 20 日）`)}

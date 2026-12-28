@@ -123,7 +123,7 @@ class YahooEvidenceTest(unittest.TestCase):
         self.assertEqual((pending.status, pending.time_key), ("unavailable", "15:55"))
         self.assertRegex(volume.alert_volume_text("AAPL", 0.88, pending), r"^20日同期 \d\.\d\d 倍（至 15:55 ET）$")
         now, payload = yahoo_payload("US", "2026-12-16", "16:15:00", meta={"regularMarketTime": close}, row=(close, 0))
-        self.assertRegex(volume.alert_volume_text("AAPL", 0.88, read("US", payload, now)), r"^收盤較昨 [+-]\d+\.\d%$")
+        self.assertRegex(volume.alert_volume_text("AAPL", 0.88, read("US", payload, now)), r"^收盤量較昨 [+-]\d+\.\d%$")
 
     def test_taiwan_yahoo_compares_only_continuous_trading(self):
         now, payload = yahoo_payload("TW", "2026-12-16", "10:32:00")
@@ -210,6 +210,11 @@ class MessageTest(unittest.TestCase):
         self.assertEqual(self.discord("SPY", None, None), "量能｜無資料")
         self.assertEqual(self.discord("2330.TW", 0.88, None), "量能｜無資料")
         self.assertEqual(self.push("MSFT", 0.88, None), "現價 465.91（距 MA22 +1.04%）｜昨日同時段 0.88 倍")
+
+    def test_settled_volume_is_explicit_in_push_and_discord_after_reference_rollback(self):
+        closed = volume.VolumeForecast(status="post_close", change_pct=-26.3, ref_rolled_back=True, ref_date="2026-12-24")
+        self.assertEqual(self.push("MSFT", 0.88, closed), "現價 465.91（距 MA22 +1.04%）｜收盤量較 12/24 -26.3%")
+        self.assertEqual(self.discord("MSFT", 0.88, closed), "量能｜收盤量較 12/24 -26.3%")
 
     def test_index_keeps_its_labelled_same_time_ratio(self):
         self.assertEqual(self.discord("^GSPC", 0.88, None), "量能｜昨日同時段 0.88 倍")

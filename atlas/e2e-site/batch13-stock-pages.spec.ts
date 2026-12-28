@@ -26,10 +26,11 @@ test('B25–26: after the Taiwan close, top and chart do not label the confirmed
   await expect(page.getByTestId('chart-data-state')).not.toContainText('延遲');
   const ratio = page.getByTestId('stock-volume-forecast');
   await expect(ratio).toHaveAttribute('data-status', 'post_close');
-  await expect(ratio).toContainText('收盤較昨 +30.0%'); // 54 native slots, not the daily 12000/5000 (+140%).
+  await expect(ratio).toContainText('收盤量較昨 +30.0%'); // 54 native slots, not the daily 12000/5000 (+140%).
   await ratio.click();
   const details = page.getByRole('tooltip');
   await expect(details).toContainText('實際收盤量1,404 張（1,404,000 股）');
+  await expect(details).toContainText('收盤量較基準日+30.0%（1.30×）');
   await expect(details).not.toContainText('預估全日量');
   await page.keyboard.press('Escape');
   // The same latest-session ratio must not appear when the visible OHLC
