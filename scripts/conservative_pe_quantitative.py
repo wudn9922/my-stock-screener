@@ -888,11 +888,11 @@ def quarter_history(public, names, financials=None):
     if "grossProfit" in columns:
         # Match the financial page: a previously rejected gross is not a licence to
         # recreate it from a different-period cost and a newly corrected revenue.
-        marks = data["quarterly"].get("grossReview") or []
+        marks = (data["quarterly"].get("grossReview") or []) if data.get("market") == "US" else []
+        def filed_basis_conflict(i):
+            return i < len(marks) and (marks[i] or {}).get("reason") == "filed-period-or-basis-conflict"
         columns["grossProfit"] = [
-            g if g is not None else None if None in (r, c) or (
-                i < len(marks) and (marks[i] or {}).get("category") in
-                ("unverified", "revenue-unverified", "basis-unverified")) else r - c
+            g if g is not None else r - c if None not in (r, c) and not filed_basis_conflict(i) else None
             for i, (g, r, c) in enumerate(zip(columns["grossProfit"], column("revenue"), column("costOfRevenue"), strict=True))]
     if "pretaxIncome" in columns:
         columns["pretaxIncome"] = with_tax(columns["pretaxIncome"], column("netIncome"), column("taxProvision"))

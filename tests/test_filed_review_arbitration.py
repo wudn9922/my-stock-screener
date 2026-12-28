@@ -329,14 +329,22 @@ class FiledReviewArbitration(unittest.TestCase):
                     "revenue": [4, 5, 6, 65],
                     "costOfRevenue": [2, 2, 2, 3231],
                 },
-                "grossReview": [None, None, None, {"category": "unverified"}],
+                "grossReview": [
+                    None,
+                    None,
+                    None,
+                    {"category": "unverified", "reason": "filed-period-or-basis-conflict"},
+                ],
             }
 
-            def result():
-                p.write_text(json.dumps({"quarterly": q}))
+            def result(market="US"):
+                p.write_text(json.dumps({"market": market, "quarterly": q}))
                 return quarter_history({"symbol": "EXAMPLE"}, ["grossProfit"], folder)[1][0][-1]
 
             self.assertIsNone(result())
+            self.assertEqual(result("TW"), 2 + 3 + 4 + (65 - 3231))
+            q["grossReview"][-1] = {"category": "unverified", "reason": "other-existing-rule"}
+            self.assertEqual(result(), 2 + 3 + 4 + (65 - 3231))
             q["grossReview"][-1] = None
             self.assertEqual(result(), 2 + 3 + 4 + (65 - 3231))
 
