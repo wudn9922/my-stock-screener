@@ -45,7 +45,7 @@ Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financia
 
 在每日報告 → 全市場 → 晚間指標 → 資料狀態這條鏈上，晚間指標完成可先觸發 Pages；狀態快照發布後則直接呼叫同一個可重用的 Pages 工作，不再等待 GitHub 不會派發的第 4 層 `workflow_run`。兩邊沿用同一部署鎖，並在實際部署時讀取最新的 `generated`；不重跑每日報告，也不重送日報通知。
 
-美股公司自報的調整後稀釋 EPS：沿用 `generated-squash.yml` 每日台北 06:11 的自然維護時段，在既有快照工作成功後才逐批讀 SEC 8-K Item 2.02 的 EX-99，每晚最多 150 季、700 次請求、8 分鐘。不改日報、財報或其他發布流程，不新增失敗通知；僅 `adjustedEpsUs` 可發布 `docs/report/adjusted-eps/us.json`，未列入估值、選股或 UI。
+美股公司自報的調整後稀釋 EPS：沿用 `generated-squash.yml` 每日台北 06:11 的自然維護時段，在既有快照工作成功後才逐批讀 SEC 8-K Item 2.02 的 EX-99，每晚最多 150 季、700 次請求、8 分鐘。不改日報、財報或其他發布流程，不新增失敗通知；僅 `adjustedEpsUs` 可發布 `docs/report/adjusted-eps/us.json` 與個股頁用的 `us-view.json`，未列入估值或選股。較早的季度取自 `scripts/adjusted_eps_receipts.json`，與已存財報對不上時不採用。
 
 ## 定期資料更新
 

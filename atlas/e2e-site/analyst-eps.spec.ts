@@ -48,3 +48,16 @@ test('anyone else is refused once and sees the statements without the card; a vi
   await expect.poll(() => asked).toBe(1);
   await expect(page.getByRole('article', { name: '調整後 EPS 與法人預估' })).toHaveCount(0);
 });
+
+test('a visitor sees the company\'s own adjusted EPS next to the filed one, without estimates', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/report/financials/AAPL.json', route => route.fulfill({ contentType: 'application/json', body: statements }));
+  await page.route('**/report/adjusted-eps/us-view.json', route => route.fulfill({ json: { version: 1, stocks: { AAPL: [['2026-03-31', 2.01], ['2026-06-30', -1.92]] } } }));
+  await page.goto('./?page=financials&symbol=AAPL');
+  const card = page.getByRole('article', { name: '調整後 EPS', exact: true });
+  await expect(card.getByRole('row')).toHaveCount(3);
+  await expect(card.getByRole('columnheader')).toHaveText(['季度', '調整後', 'GAAP']);
+  await expect(card.getByRole('row').nth(1)).toContainText('−1.92');
+  await expect(card).toContainText('公司財報公告');
+  await expect(card).not.toContainText('Yahoo');
+});

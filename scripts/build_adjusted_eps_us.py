@@ -18,6 +18,8 @@ from scripts import adjusted_eps_sources as src
 from scripts import jsonio
 
 OUTPUT = Path("docs/report/adjusted-eps/us.json")
+VIEW = Path("docs/report/adjusted-eps/us-view.json")  # what the site reads: only the shown figures
+RECEIPTS = Path("scripts/adjusted_eps_receipts.json")
 STATE = Path(".cache/adjusted-eps-us-state.json")
 HTTP_CACHE = Path(".cache/adjusted-eps-sec")
 MAX_TARGETS = 150
@@ -37,7 +39,10 @@ def write(path, data):
 
 
 def public(path):
-    doc = read(path, {"version": 1, "items": {}})
+    return public_doc(read(path, {"version": 1, "items": {}}))
+
+
+def public_doc(doc):
     if (
         not isinstance(doc, dict)
         or doc.get("version") != 1
@@ -93,7 +98,61 @@ def stored_doc(root, symbol):
     return read(root / "docs/report/financials" / (symbol + ".json"), {})
 
 
-def observe(root, state, items, today):
+def receipts(path):
+    """Older quarters read once from the companies' own announcements: {symbol: [{"end", "sources"}]}.
+
+    The same records as this job writes, reduced to what project() tests, so a quarter whose filed figures have
+    changed since is not taken. The table and header are only there for a figure proven by a second table."""
+    if not Path(path).is_file():
+        return {}
+    items = {
+        symbol: [
+            {
+                "end": end,
+                "sources": [
+                    {
+                        "printed": printed,
+                        "filed": filed,
+                        "accession": accession,
+                        "url": url,
+                        "label": label,
+                        "evidence": {
+                            "sourceEnd": source_end,
+                            "witnesses": witnesses,
+                            **dict(zip(("table", "header"), place, strict=False)),
+                        },
+                    }
+                    for printed, filed, accession, url, label, source_end, witnesses, *place in sources
+                ],
+            }
+            for end, sources in quarters.items()
+        ]
+        for symbol, quarters in read(path)["items"].items()
+    }
+    return public_doc({"version": 1, "items": {k: {"quarters": v} for k, v in items.items()}})["items"]
+
+
+def take_receipts(items, symbol, doc, history, today):
+    """Only quarters this job has not read itself, and only while the filed figures still match."""
+    have = {row["end"] for row in items.get(symbol, {}).get("quarters", [])}
+    for row in history.get(symbol, {}).get("quarters", []):
+        if row["end"] in have:
+            continue
+        value = q.project(row, doc, today)
+        if value["adjusted"] is not None:
+            put(items, symbol, value, doc, today)
+
+
+def view(items):
+    stocks = {}
+    for symbol, item in sorted(items.items()):
+        rows = [[r["end"], r["adjusted"]] for r in item["quarters"] if r["adjusted"] is not None]
+        if rows:
+            stocks[symbol] = rows
+    return {"version": 1, "stocks": stocks}
+
+
+def observe(root, state, items, today, history=None):
     """At cutover snapshot latest keys. Never seed a historical crawl from a regenerated financial file."""
     folder = root / "docs/report/financials"
     paths = sorted(folder.glob("*.json"))
@@ -108,6 +167,9 @@ def observe(root, state, items, today):
         if symbol in items:
             for i, row in enumerate(items[symbol]["quarters"]):
                 items[symbol]["quarters"][i] = q.project(row, d, today)
+            found.add(symbol)
+        if history and symbol in history:
+            take_receipts(items, symbol, d, history, today)
             found.add(symbol)
         if not q.eligible(symbol, d):
             continue
@@ -241,7 +303,7 @@ def daily(root, now=None, factory=src.make_live):
     if state.get("attemptOn") == today or state.get("notBefore", 0) > now.timestamp():
         return {"result": "already-ran-or-cooling", "http": 0}
     items = copy.deepcopy(old["items"])
-    observe(root, state, items, today)
+    observe(root, state, items, today, receipts(root / RECEIPTS))
     # On denial discard ALL this batch's public changes. Retain the pending queue + refusal deadline.
     initial = copy.deepcopy(state)
     selected = order_pending(state, today)
@@ -312,6 +374,8 @@ def daily(root, now=None, factory=src.make_live):
             "published": False,
         }
     published = publish_if_changed(out, old, items, now)
+    if published or not (root / VIEW).is_file():
+        write(root / VIEW, view(items))
     state["attemptOn"] = today
     state.pop("notBefore", None)
     write(st, state)

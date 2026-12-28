@@ -29,10 +29,13 @@ def conflict(values, row):
     return False
 
 
-def filing(text, code, year, q):
+def filing(text, code, year, q, *, detailed=False):
     """Read one consolidated t164sb04 table. Map period titles to TWD, parent NI and basic EPS."""
-    identity = f"CO_ID={code}&SYEAR={year}&SSEASON={q}&REPORT_ID=C"
-    if (text.count("CO_ID=") != 1 or not any(identity + quote in text for quote in ("'", '"')) or "合併綜合損益表" not in text
+    prefix = f"CO_ID={code}&SYEAR={year}&SSEASON={q}&REPORT_ID="
+    individual = detailed and "個別綜合損益表" in text
+    identity = prefix + ("A" if individual else "C")
+    if (text.count("CO_ID=") != 1 or not any(identity + quote in text for quote in ("'", '"'))
+            or not individual and "合併綜合損益表" not in text
             or "單位：新台幣仟元" not in text or tw.detect_block(text)):
         raise ValueError("wrong MOPS filing")
     parser = tw._TableParser()
@@ -60,18 +63,42 @@ def filing(text, code, year, q):
             result.append(amount)
         return result
 
-    return dict(zip(labels, zip(amounts("營業收入合計", 1000), amounts("母公司業主(淨利/損)", 1000),
-                                amounts("基本每股盈餘", 1), strict=True), strict=True))
+    revenue = amounts("營業收入合計", 1000)
+    parent = amounts("本期淨利(淨損)" if individual else "母公司業主(淨利/損)", 1000)
+    eps = amounts("基本每股盈餘", 1)
+    if not detailed:
+        return dict(zip(labels, zip(revenue, parent, eps, strict=True), strict=True))
+    fields = {"revenue": revenue, "netIncome": parent, "epsBasic": eps}
+    for field, options in (
+        ("costOfRevenue", ("營業成本合計",)),
+        ("grossProfit", ("營業毛利(毛損)",)),
+        ("operatingIncome", ("營業利益(損失)",)),
+        ("pretaxIncome", ("稅前淨利(淨損)", "繼續營業單位稅前淨利(淨損)")),
+        ("taxProvision", ("所得稅費用(利益)合計", "所得稅費用(利益)")),
+        ("nonOperating", ("營業外收入及支出合計",)),
+    ):
+        for name in options:
+            try:
+                fields[field] = amounts(name, 1000)
+            except ValueError:
+                continue
+            break
+    return {label: {field: column[i] for field, column in fields.items()}
+            | {"reportId": "A" if individual else "C"} for i, label in enumerate(labels)}
 
 
 def reports(http, directory, deadline, sleep, clock):
     """Offline replay or bounded MOPS reads sharing the statement job's deadline."""
     remaining = 4
+    cache = {}
 
-    def read(code, year, q):
+    def read(code, year, q, *, detailed=False):
         nonlocal remaining
         roc = tw.roc_year(year)
-        if directory:
+        key = code, year, q
+        if key in cache:
+            text = cache[key]
+        elif directory:
             text = (directory / f"{code}-{roc}-{q:02d}.html").read_text(encoding="utf-8")
         else:
             if not http or not remaining or (deadline is not None and deadline - clock() < tw.MOPS_DELAY + 15):
@@ -85,7 +112,9 @@ def reports(http, directory, deadline, sleep, clock):
             if status != 200:
                 raise ValueError("MOPS unavailable")
             text = tw.decode(body, mime)
-        return filing(text, code, year, q)
+        result = filing(text, code, year, q, detailed=detailed)
+        cache[key] = text
+        return result
     return read
 
 

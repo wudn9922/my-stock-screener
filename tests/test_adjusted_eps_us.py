@@ -298,6 +298,54 @@ class Boundary(unittest.TestCase):
             self.assertEqual(out.read_bytes(), first)
             self.assertEqual(self.file.read_bytes(), raw)
 
+    def test_history_read_once_is_taken_only_while_its_filed_figures_match(self):
+        d = financial()
+        d["quarterly"].update(end=["2026-07-31", "2026-10-31"], fy=[2027, 2027], fq=[2, 3], epsFiling=[None, None])
+        d["quarterly"]["values"] = {"epsDiluted": [2.1, 2.47], "netIncome": [None, None]}
+        run.write(self.file, d)
+        for other in ("AFTER", "ZLAST"):
+            run.write(self.file.with_name(other + ".json"), {**d, "symbol": other})
+        line = [3.9, "2026-08-27", ACC, URL, "Non-GAAP diluted EPS", "2026-07-31"]
+        gaap = {"kind": "gaap-diluted-eps", "digits": 2, "printed": 2.1}
+        book = {"version": 1, "items": {s: {"2026-07-31": [[*line, [gaap]]]} for s in ("EXAMPLE", "GONE", "ZLAST")}}
+        run.write(self.root / run.RECEIPTS, book)
+        result = run.daily(self.root, now("2026-12-27"), lambda p: Fake())
+        self.assertEqual((result["published"], result["pending"]), (True, 0))
+        saved = run.public(self.root / run.OUTPUT)["items"]
+        self.assertEqual([(r["end"], r["adjusted"]) for r in saved["EXAMPLE"]["quarters"]], [("2026-07-31", 3.9)])
+        self.assertNotIn("GONE", saved)
+        self.assertEqual(
+            run.read(self.root / run.VIEW),
+            {"version": 1, "stocks": {s: [["2026-07-31", 3.9]] for s in ("EXAMPLE", "ZLAST")}},
+        )
+        before = (self.root / run.OUTPUT).read_bytes()
+        self.assertFalse(run.daily(self.root, now("2026-12-28"), lambda p: Fake())["published"])
+        self.assertEqual((self.root / run.OUTPUT).read_bytes(), before)
+        # What the job has read itself is never replaced, and a changed filing hides the old figure from the site.
+        items = {"EXAMPLE": {"quarters": [{"end": "2026-07-31", "adjusted": 4.0, "sources": []}]}}
+        run.take_receipts(items, "EXAMPLE", d, run.receipts(self.root / run.RECEIPTS), "2026-12-28")
+        self.assertEqual(items["EXAMPLE"]["quarters"][0]["adjusted"], 4.0)
+        d["quarterly"]["values"]["epsDiluted"][0] = 1.8
+        run.write(self.file, d)
+        run.daily(self.root, now("2026-12-29"), lambda p: Fake())
+        self.assertEqual(set(run.read(self.root / run.VIEW)["stocks"]), {"ZLAST"})
+        items = {}
+        run.take_receipts(items, "EXAMPLE", d, run.receipts(self.root / run.RECEIPTS), "2026-12-29")
+        self.assertEqual(items, {})
+
+    def test_a_figure_proven_by_a_second_table_keeps_both_tables(self):
+        d = financial()
+        d["quarterly"].update(end=["2026-07-31", "2026-10-31"], fy=[2027, 2027], fq=[2, 3], epsFiling=[None, None])
+        d["quarterly"]["values"] = {"epsDiluted": [2.1, 2.47], "netIncome": [None, None]}
+        header = "Three months ended July 31 2026"
+        for table, stated, taken in ((7, header, True), (1, header, False), (7, header.replace("July", "April"), False)):
+            proof = {"kind": "diluted-reconciliation", "digits": 2, "printed": 3.9, "table": table, "header": stated}
+            line = [3.9, "2026-08-27", ACC, URL, "Adjusted EPS", "2026-07-31", [proof], 1, "Three Months Ended July 31 2026"]
+            run.write(self.root / run.RECEIPTS, {"version": 1, "items": {"EXAMPLE": {"2026-07-31": [line]}}})
+            items = {}
+            run.take_receipts(items, "EXAMPLE", d, run.receipts(self.root / run.RECEIPTS), "2026-12-28")
+            self.assertEqual("EXAMPLE" in items, taken)
+
     def test_refusal_preserves_existing_bytes_and_queue_until_retry_after(self):
         out = self.root / run.OUTPUT
         d = financial()
@@ -456,7 +504,8 @@ class Boundary(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         manifest = run.read(root / ".github/generated-paths.json")
         self.assertEqual(
-            set(manifest["owners"]["adjustedEpsUs"]), {str(run.OUTPUT), str(run.STATE)}
+            set(manifest["owners"]["adjustedEpsUs"]),
+            {str(run.OUTPUT), str(run.VIEW), str(run.STATE)},
         )
         s = (root / ".github/workflows/generated-squash.yml").read_text()
         part = s.split("  adjusted-eps:\n", 1)[1].split("  notify-system-failure:", 1)[

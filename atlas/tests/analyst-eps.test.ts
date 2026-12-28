@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accessState } from '../src/auth/access';
 import { marketProxyAccess } from '../src/market-data/marketProxyAccess';
 import { analystEpsNext, analystEpsRows, loadAnalystEps } from '../src/report/analystEps';
+import { issuerEpsFor } from '../src/report/issuerEps';
 
 const amd = {
   symbol: 'AMD',
@@ -23,6 +24,20 @@ describe('analyst EPS', () => {
     const rows = (actual: number, estimate: number) => analystEpsRows({ quarters: [{ end: '2026-09-30', actual, estimate }] }, []);
     expect(rows(-0.5, -1)[0]!.surprise).toBeCloseTo(50);
     expect(rows(0.05, 0.01)[0]!.surprise).toBeNull();
+  });
+  it('adds the company\'s own figures only for quarters the analysts\' source does not have', () => {
+    const issuer = [{ end: '2025-12-27', actual: 1.53 }, { end: '2026-06-27', actual: 1.7 }];
+    const rows = analystEpsRows(amd, [{ end: '2025-12-27', eps: 0.92 }], issuer);
+    expect(rows.map(({ end, actual, estimate, filed }) => [end, actual, estimate, filed]))
+      .toEqual([['2026-09-30', 2.09, 1.9, null], ['2026-06-30', 1.66, 1.61, null], ['2025-12-27', 1.53, null, 0.92]]);
+    expect(analystEpsRows({ quarters: [] }, [], issuer).map((row) => row.actual)).toEqual([1.7, 1.53]);
+  });
+  it('reads one company of the public file and nothing from a malformed one', () => {
+    const file = { version: 1, stocks: { AMD: [['2026-09-26', 2.09]] } };
+    expect(issuerEpsFor(file, 'AMD')).toEqual([{ end: '2026-09-26', actual: 2.09 }]);
+    expect(issuerEpsFor(file, 'toString')).toEqual([]);
+    expect(issuerEpsFor({ ...file, stocks: { AMD: [['2026-09-26', null]] } }, 'AMD')).toEqual([]);
+    expect(issuerEpsFor(null, 'AMD')).toEqual([]);
   });
   it('orders the estimates', () => {
     expect(analystEpsNext(amd).map((item) => item.label)).toEqual(['下次公布', '下年度']);
