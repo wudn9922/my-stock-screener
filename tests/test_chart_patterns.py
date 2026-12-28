@@ -51,6 +51,14 @@ class DetectorTests(unittest.TestCase):
                 checked += len(known)
         self.assertGreater(checked, 0)
 
+    def test_v_turn_back_at_the_60_day_average_is_not_low(self):
+        rebound = [66, 70, 74, 77, 77.2, 76.9, 77.1, 77]
+        data = frame(list(np.linspace(80, 100, 90)) + list(np.linspace(100, 64, 40)) + rebound, spread=0.6)
+        found = cp.scan_frame(data)
+        self.assertTrue({"v", "vbox"} & set(found))
+        with mock.patch.dict(cp.PARAMS, vb_below_ma60_atr=50):
+            self.assertFalse({"v", "vbox"} & set(cp.scan_frame(data)))
+
     def test_unadjusted_split_is_not_judged(self):
         closes = box_closes()
         closes[:60] = [value * 5 for value in closes[:60]]
@@ -70,6 +78,29 @@ class DetectorTests(unittest.TestCase):
         self.assertIsNotNone(detect(self.flat_frame()))
         self.assertIsNone(detect(self.flat_frame(quiet=2_000_000)))
         self.assertIsNone(detect(self.flat_frame(peak=36)))
+
+    def test_flat_line_must_be_thin_on_the_whole_chart_and_no_longer_falling(self):
+        def detect(data):
+            weeks = cp.weekly(data)
+            return cp.detect_flat(weeks, len(weeks) - 1)
+        data = self.flat_frame()
+        with mock.patch.dict(cp.FLAT, thickness=0.05):
+            self.assertIsNone(detect(data))
+        closes = data.Close.to_numpy().copy()
+        closes[-65:] = np.linspace(31.5, 27.5, 65)  # 最近 13 週緩跌，但仍在 20% 的箱子裡
+        data[["Open", "Close"]] = np.column_stack([closes, closes])
+        data["High"], data["Low"] = closes + 0.2, closes - 0.2
+        self.assertIsNone(detect(data))
+        with mock.patch.dict(cp.FLAT, recent_fall=1, min_touches=0):
+            self.assertIsNotNone(detect(data))
+
+    def test_flat_line_needs_two_tops_and_two_bottoms_like_a_box(self):
+        self.assertEqual(cp._edge_touches([10, 7, 10, 7], [8, 5, 8, 5], 10, 5, 0.25), 4)
+        self.assertEqual(cp._edge_touches([10, 10, 7, 7], [8, 8, 5, 5], 10, 5, 0.25), 2)  # 只是由上往下滑
+        self.assertEqual(cp._edge_touches([10, 10], [5, 5], 10, 5, 0.25), 0)  # 一根長 K 不算兩邊
+        weeks = cp.weekly(self.flat_frame())
+        with mock.patch.dict(cp.FLAT, min_touches=99):
+            self.assertIsNone(cp.detect_flat(weeks, len(weeks) - 1))
 
     def test_flat_breakout_is_found_on_any_day_after_the_week(self):
         data = self.flat_frame()

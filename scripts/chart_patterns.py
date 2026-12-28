@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 PARAMS = {
-    "version": "patterns-v8",
+    "version": "patterns-v9",
     "atr_len": 14,
     # 箱型
     "box_tol_atr": 0.1,          # 你的定義：±0.1 ATR
@@ -68,6 +68,7 @@ PARAMS = {
     "dow_zz_atr": 3.0,           # v6：道氏結構用 3 ATR 的大波段看頂頂低、底底低
     "trend_gap": -0.03,          # 底部當時 20MA 比 60MA 低 3% 以上才算下跌趨勢（V轉、W、ABC 共用）
     # V轉分兩階段
+    "vb_below_ma60_atr": 0.7,    # v9：收盤至少低於 60MA 0.7 ATR；更近＝已反彈到均線，不在低檔（HP、GE）
     "vb_retest": 0.90,           # 反彈後回吐超過 90% = 回測 V 底，不算 V 轉
     "vb_edge_tol": 0.10,         # v6：小箱上下緣各要 2 個以上的高／低點連成水平線，誤差 ±0.1 ATR
     "vb_edge_min": 3,            #   小箱至少 3 根
@@ -420,7 +421,7 @@ def detect_vbox(df: pd.DataFrame, a: np.ndarray, T: int, P=PARAMS) -> Hit | None
         return None
     if bbot < vlow + 0.5 * (btop - vlow):
         return None
-    if not c[T] < ma60[T]:
+    if not c[T] < ma60[T] - P["vb_below_ma60_atr"] * A:
         return None
     # 小箱可能剛被突破：往前幾根找小箱，之後第一根收盤要站上上緣，而且現在沒有跌回箱內
     formed, broke, tol = False, 0, P["vb_edge_tol"] * A
@@ -538,7 +539,7 @@ def scan_frame(df: pd.DataFrame, T: int | None = None, a: np.ndarray | None = No
 
 # ---------------------------------------------------------------- 一字型（台股週線）
 FLAT = {
-    "version": "flat-v3",
+    "version": "flat-v5",
     "min_weeks": 13,             # 至少橫 3 個月
     "amp": 0.20,                 # 振幅 20% 以內
     "max_out": 2,                # 允許一兩週超出
@@ -547,6 +548,10 @@ FLAT = {
     "vol_ratio": 0.25,           # 當時的量至少是現在的 4 倍
     "vol_pct": 0.65,             # 現在的量在歷史上偏低
     "drift": 0.10,               # 整理期間總斜率
+    "thickness": 0.16,           # v4：箱高 ÷ 全圖高低差；太厚就不是「一」（茂生農經 1240）
+    "recent_fall": 0.10,         # v4：最近 13 週還跌超過 10% = 還在緩跌，不是橫盤（愛之味 1217）
+    "edge": 0.25,                # v5：一字型＝時間較久的箱型：要有兩頂兩底交錯，碰到箱子最外側 1/4 才算
+    "min_touches": 4,
     "jump": 0.115,               # 台股漲跌停 10%：隔夜跳動超過就是減資／分割，往前還原
 }
 
@@ -599,6 +604,31 @@ def _flat_box(h, l, c, T, P):
     return s, h[s:T + 1][inside].max(), l[s:T + 1][inside].min()
 
 
+def _edge_touches(h, l, top, bot, edge):
+    """依序碰上緣、下緣的交錯次數；同一週兩邊都碰到不算。"""
+    last, count = 0, 0
+    for high, low in zip(h, l, strict=True):
+        side = int(high >= top - edge * (top - bot)) - int(low <= bot + edge * (top - bot))
+        if side and side != last:
+            last, count = side, count + 1
+    return count
+
+
+def _is_long_box(h, l, c, T, peak, P):
+    """歷史高點之後、到今天為止，有任一段整理符合箱型：夠橫、不斜，且兩頂兩底交錯。"""
+    for n in range(P["min_weeks"], T - peak):
+        part = slice(T - n + 1, T + 1)
+        low, high = np.quantile(c[part], [0.025, 0.975])
+        if high / low - 1 > P["amp"]:
+            continue
+        top, bot = np.sort(h[part])[-2], np.sort(l[part])[1]  # 各容許一週影線跑出去
+        tilt = np.polyfit(np.arange(n), c[part], 1)[0] * n
+        if (abs(tilt) <= PARAMS["box_max_drift"] * (top - bot)
+                and _edge_touches(h[part], l[part], top, bot, P["edge"]) >= P["min_touches"]):
+            return True
+    return False
+
+
 def detect_flat(w: pd.DataFrame, T: int, P=FLAT) -> Hit | None:
     """w 是週線；T 是最後一根已完成的週線。"""
     h, l, c, v = w.High.values, w.Low.values, w.Close.values, w.Volume.values
@@ -619,8 +649,15 @@ def detect_flat(w: pd.DataFrame, T: int, P=FLAT) -> Hit | None:
     pump_volume = np.sort(v[i:min(s, j + 5)])[-13:].mean()
     volume = np.median(v[s:T + 1])
     drift = np.polyfit(np.arange(n), c[s:T + 1], 1)[0] * n / c[s:T + 1].mean()
+    recent = c[T - 12:T + 1]
+    falling = np.polyfit(np.arange(13), recent, 1)[0] * 12 < -P["recent_fall"] * recent.mean()
+    thickness = (top - bot) / (h[:T + 1].max() - l[:T + 1].min())
+    if falling or thickness > P["thickness"]:
+        return None
     if (rise < P["pump"] or volume > P["vol_ratio"] * pump_volume or abs(drift) > P["drift"]
             or (v[:s] < volume).mean() > P["vol_pct"] or top > h[:s].max() or top / bot - 1 <= 0.01
             or not (v[max(s, T - 3):T + 1] > 0).all()):
+        return None
+    if not _is_long_box(h, l, c, T, int(np.argmax(h[:s])), P):
         return None
     return Hit("flat", top, bot, f"橫盤 {n} 週，曾漲 {rise:.1f} 倍")
