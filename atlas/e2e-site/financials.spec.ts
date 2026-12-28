@@ -6,6 +6,7 @@ import { test } from '../e2e-support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { mockSite, yahooChart } from './mocks';
 import { mockMissingTaiwanArchiveIndex } from './financials-fixture';
+import { mockForecastCalendar } from './volume-forecast-fixture';
 
 /** Synthetic financials files (made-up numbers in the builder's format), keyed by file name. */
 const fixtures: Record<string, string> = Object.fromEntries(
@@ -1507,6 +1508,30 @@ test('stock digest displays only current-symbol recent rows and hides missing da
   await page.goto('./?page=financials&symbol=JPM');
   await response;
   await expect(page.locator('.fin-title')).toContainText('JPM');
+  await expect(banner).toHaveCount(0);
+});
+
+test('stock digest ignores legacy reversals on listed and OTC Taiwan financial pages', async ({ page }) => {
+  const date = '2026-11-27';
+  await page.clock.setFixedTime(new Date(date + 'T17:00:00+08:00'));
+  const reports = Object.fromEntries(['2382.TW', '3105.TWO'].map(symbol =>
+    [symbol, JSON.stringify({ ...JSON.parse(fixtures['2330.TW']!), symbol })]));
+  await mockFinancials(page, {}, reports);
+  await mockForecastCalendar(page);
+  const legacy = [{ kind: 'foreign-reversal', date, direction: 'buy' }, { kind: 'trust-reversal', date, direction: 'sell' }];
+  await page.route('**/report/stock-digest.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: date + 'T00:00:00Z', stocks: {
+      '2382.TW': [...legacy, { kind: 'operating-margin', date, period: '2026Q3', before: 7, after: 11 }],
+      '3105.TWO': legacy,
+    },
+  } }));
+  const banner = page.getByRole('region', { name: '近期異動摘要' });
+  await page.goto('./?page=financials&symbol=2382.TW');
+  await expect(banner.locator('li')).toHaveText(['2026-11-27 · 2026Q3 營益率 7.0% → 11.0%（+4.0pp）']);
+  const response = page.waitForResponse(r => r.url().endsWith('/stock-digest.json'));
+  await page.goto('./?page=financials&symbol=3105.TWO');
+  await response;
+  await expect(page.locator('.fin-title')).toContainText('3105');
   await expect(banner).toHaveCount(0);
 });
 

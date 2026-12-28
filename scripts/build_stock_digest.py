@@ -1,4 +1,4 @@
-"""Offline digest of public financial and institutional observations."""
+"""Offline digest of public financial observations."""
 import argparse
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
@@ -10,14 +10,11 @@ from zoneinfo import ZoneInfo
 
 from artifact_outcomes import read_digest_outcome, utc_timestamp
 from research_io import semantic
-from market_sessions import read_policy, verified_closures
 import os
 import tempfile
-from research_store import MarketStore
 
 MARGIN_PP_THRESHOLD = Decimal("3")
-STREAK_DAYS = 3
-FLOW_MAX_AGE_SESSIONS = 5
+FINANCIAL_KINDS = ("sec-restatement", "gross-margin", "operating-margin")
 STATE_PATH = Path('.cache/stock-digest-state.json')
 DIGEST_MAX_AGE_DAYS = 30
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,17 +43,6 @@ def number(value):
 def recent(stamp, today):
     d = day(stamp)
     return d is not None and today - timedelta(days=DIGEST_MAX_AGE_DAYS) <= d <= today
-
-
-def recent_flow_sessions(calendar_sessions, today):
-    """Exactly the last five exchange sessions through the Taipei calendar date."""
-    return set(sorted(d for d in calendar_sessions if d <= today.isoformat())[-FLOW_MAX_AGE_SESSIONS:])
-
-
-def row_recent(row, today, flow_sessions):
-    if row["kind"] in ("foreign-reversal", "trust-reversal"):
-        return row["date"] in flow_sessions
-    return recent(row["date"], today)
 
 
 def latest_quarter(document):
@@ -144,44 +130,14 @@ def restatement_events(document, previous, today):
     return rows, sorted(undated)
 
 
-def reversal_events(record, sessions, today, calendar_sessions=None):
-    rows = sorted(record.get("rows", []), key=lambda r: r["date"])
-    sample = rows[-(STREAK_DAYS + 1):]
-    if len(sample) != STREAK_DAYS + 1:
-        return []
-    stamps = [r["date"] for r in sample]
-    # Missing stock observations are not consecutive exchange sessions.
-    if stamps != sorted(set(sessions))[-(STREAK_DAYS + 1):] or not recent(stamps[-1], today):
-        return []
-    # The exchange calendar also catches a missing day in the entire market source.
-    if calendar_sessions is not None and stamps != sorted(d for d in calendar_sessions if stamps[0] <= d <= stamps[-1]):
-        return []
-    result = []
-    for role in ("foreign", "trust"):
-        nets = [number(r.get(role, {}).get("net")) for r in sample]
-        if any(v is None or v == 0 for v in nets):
-            continue
-        signs = [v > 0 for v in nets]
-        if all(s == signs[0] for s in signs[:-1]) and signs[-1] != signs[0]:
-            result.append(dict(kind=role + "-reversal", date=stamps[-1],
-                               direction="buy" if signs[-1] else "sell"))
-    return result
-
-
 def build(report, today, previous, state):
     if previous and previous.get("version") != 1:
         raise ValueError("Unsupported previous digest")
     if state and state.get("version") != 1:
         raise ValueError("Unsupported digest state")
-    calendar = read(report / "market-calendar.json")
-    if calendar.get("version") != 1:
-        raise ValueError("Invalid trading calendar")
-    if not calendar.get("validFrom", today.isoformat()) <= today.isoformat() <= calendar.get("validTo", today.isoformat()):
-        raise ValueError("Trading calendar outside coverage")
-    closed = set(verified_closures("tw")) | set(read_policy(report / "market-closures.json").get("tw", {}))
-    calendar_sessions = set(calendar["markets"]["TW"]["sessions"]) - closed
-    flow_sessions = recent_flow_sessions(calendar_sessions, today)
-    entries = {symbol: [r for r in rows if row_recent(r, today, flow_sessions)]
+    # A v1 digest may still contain institutional reversals. Keep only financial
+    # rows when carrying observations forward into the next public artifact.
+    entries = {symbol: [row for row in rows if row["kind"] in FINANCIAL_KINDS]
                for symbol, rows in previous.get("stocks", {}).items()}
     quarters = dict(state.get("latestQuarters", {}))
     undated = {k: v for k, v in state.get("undatedRestatements", {}).items() if v}
@@ -209,19 +165,9 @@ def build(report, today, previous, state):
             undated[symbol] = seen
         else:
             undated.pop(symbol, None)
-    research = report / "research"
-    index = read(research / "institutions.json")
-    if index.get("version") != 1:
-        raise ValueError("Invalid institution index")
-    for market, records in MarketStore(research, "institutions").records.items():
-        sessions = index.get("sources", {}).get(market, {}).get("dates", [])
-        for symbol, record in records.items():
-            if not SYMBOL.fullmatch(symbol) or record.get("symbol") != symbol:
-                raise ValueError("Institution symbol mismatch")
-            entries.setdefault(symbol, []).extend(reversal_events(record, sessions, today, calendar_sessions))
     stocks = {}
     for symbol, rows in sorted(entries.items()):
-        unique = {json.dumps(r, sort_keys=True): r for r in rows if row_recent(r, today, flow_sessions)}
+        unique = {json.dumps(r, sort_keys=True): r for r in rows if recent(r["date"], today)}
         if unique:
             stocks[symbol] = sorted(unique.values(), key=lambda r: (r["date"], r["kind"], r.get("period", "")), reverse=True)
     public = dict(version=1, generatedAt=datetime.now(timezone.utc).isoformat(), stocks=stocks)
@@ -285,6 +231,7 @@ def validated_stamp(digest):
                 valid = (re.fullmatch(r"\d{4}Q[1-4]", row["period"])
                          and number(row["before"]) is not None and number(row["after"]) is not None)
             else:
+                # Still accept old v1 artifacts as a verified fallback on rebuild failure.
                 valid = kind in ("foreign-reversal", "trust-reversal") and row["direction"] in ("buy", "sell")
             if not valid:
                 raise ValueError("Invalid digest observation")
@@ -339,7 +286,7 @@ def run_with_outcome(report, today, dry_run=False, state_path=None):
         stamp = validated_stamp(result)
         public_bytes, state_bytes = old if unchanged else serialized(result), serialized(new_state)
         counts = Counter(kind for rows in result["stocks"].values() for kind in {r["kind"] for r in rows})
-        for kind in ("sec-restatement", "gross-margin", "operating-margin", "foreign-reversal", "trust-reversal"):
+        for kind in FINANCIAL_KINDS:
             counts.setdefault(kind, 0)
         print("Digest stocks by condition:", json.dumps(dict(sorted(counts.items()))))
         print("Digest bytes:", json.dumps({"stock-digest.json": len(public_bytes), "stock-digest-state.json": len(state_bytes)}))

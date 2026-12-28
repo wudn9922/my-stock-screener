@@ -15,24 +15,27 @@ describe('stock digest', () => {
     expect(visible).toHaveLength(1);
     expect(digestText(visible[0]!)).toBe('2026Q3 毛利率 42.1% → 38.6%（-3.5pp）');
     expect(visibleDigest(data, 'MSFT', '2026-11-28')).toEqual([]);
-    expect(digestText(visibleDigest(data, '2330.TW', '2026-11-28', ['2026-11-27'])[0]!)).toBe('投信連買 3 日後轉為賣超');
+    expect(visibleDigest(data, '2330.TW', '2026-11-28')).toEqual([]);
     expect(stockDigestSchema.safeParse({ ...data, version: 2 }).success).toBe(false);
     expect(stockDigestSchema.safeParse({ ...data, stocks: { AAPL: [{ kind: 'sec-restatement', date: '2026-02-30', period: '2025-12-31' }] } }).success).toBe(false);
   });
-  it('keeps exactly five TW sessions across a weekend; missing calendar hides only flows', () => {
-    const dates = ['2026-11-20', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27', '2026-11-30'];
-    const data = stockDigestSchema.parse({ version: 1, generatedAt: '2026-11-28T00:00:00Z', stocks: {
-      '2330.TW': [
-        ...dates.map(date => ({ kind: 'foreign-reversal', date, direction: 'buy' })),
-        { kind: 'trust-reversal', date: '2026-11-23', direction: 'sell' },
-        { kind: 'trust-reversal', date: '2026-11-20', direction: 'sell' },
-        { kind: 'gross-margin', date: '2026-10-29', period: '2026Q3', before: 42, after: 39 },
-      ],
-    } });
-    const rows = visibleDigest(data, '2330.TW', '2026-11-28', dates);
-    expect(rows.filter(row => row.kind === 'foreign-reversal').map(row => row.date)).toEqual(dates.slice(1, 6));
-    expect(digestText(rows.find(row => row.kind === 'foreign-reversal')!)).toBe('外資連賣 3 日後轉為買超');
-    expect(rows.filter(row => row.kind === 'trust-reversal').map(row => row.date)).toEqual(['2026-11-23']);
-    expect(visibleDigest(data, '2330.TW', '2026-11-28').map(row => row.kind)).toEqual(['gross-margin']);
+  it('reads old v1 reports without passing institutional rows on to display', () => {
+    const date = '2026-11-27';
+    const legacy = [{ kind: 'foreign-reversal', date, direction: 'buy' }, { kind: 'trust-reversal', date, direction: 'sell' }];
+    const report = { version: 1, generatedAt: '2026-11-28T00:00:00Z', stocks: {
+      '3105.TWO': legacy,
+      '2382.TW': [...legacy, { kind: 'gross-margin', date, period: '2026Q3', before: 42, after: 39 },
+        { kind: 'operating-margin', date, period: '2026Q3', before: 7, after: 11 }],
+      AAPL: [{ kind: 'sec-restatement', date, period: '2025-12-31' }],
+    } };
+    const data = stockDigestSchema.parse(report);
+    expect(data.stocks['3105.TWO']).toEqual([]);
+    expect(visibleDigest(data, '2382.TW', date).map(digestText)).toEqual([
+      '2026Q3 毛利率 42.0% → 39.0%（-3.0pp）',
+      '2026Q3 營益率 7.0% → 11.0%（+4.0pp）',
+    ]);
+    expect(visibleDigest(data, 'AAPL', date).map(digestText)).toEqual(['SEC 財報重編：2025-12-31 期間']);
+    expect(stockDigestSchema.safeParse({ ...report, stocks: { '3105.TWO': [{ ...legacy[0], direction: 'unknown' }] } }).success).toBe(false);
+    expect(stockDigestSchema.safeParse({ ...report, stocks: { AAPL: [{ kind: 'unknown-event', date }] } }).success).toBe(false);
   });
 });
