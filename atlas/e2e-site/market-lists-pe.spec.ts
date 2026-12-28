@@ -394,6 +394,8 @@ test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E cha
   await expect(fund.getByRole('button', { name: '重新載入本益比' })).toHaveCount(0);
   // Only the help button follows the quote time, so no separator dot is drawn for it.
   await expect(page.getByTestId('valuation-help-toggle')).toBeVisible();
+  // The ETF classification can arrive while the closing quote is still pending.
+  await expect(page.getByTestId('live-time')).toHaveText(/\S/);
   expect(await page.locator('.ws-price-meta .ws-meta-item').evaluateAll(items => items.map(item => getComputedStyle(item, '::after').content)
     .slice(-2).filter(content => content.includes('·')))).toEqual([]);
   await page.getByTestId('valuation-help-toggle').click();
