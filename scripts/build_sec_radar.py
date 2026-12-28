@@ -111,7 +111,7 @@ class SecHttp:
                 endpoint = ("daily-index" if "/daily-index/" in url else "submissions" if "/submissions/" in url
                             else "ticker-map" if url == TICKERS_URL else "filing")
                 print(f"SEC {endpoint}: HTTP {exc.code}", flush=True)
-                limited = exc.code == 429 or instructed_wait
+                limited = exc.code == 429 or (exc.code != 403 and instructed_wait)
                 if exc.code == 403 and not limited:
                     # SEC also answers 403 when its fair-access threshold is exceeded.
                     try:
