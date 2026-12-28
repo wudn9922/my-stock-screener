@@ -386,6 +386,26 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(us["methods"]["ema20"]["rows"], everything)
             self.assertEqual(max(row["n"] for row in everything) % (signals + 3), 0)
 
+    def test_stock_bars_older_than_the_index_do_not_change_the_result(self):
+        days = pd.bdate_range("2021-01-04", periods=420)
+        older = pd.bdate_range(end="2020-12-31", periods=260)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bw, "MIN_STOCKS", 1):
+            write_symbol(tmp, "tw", "^TWII", trend_frame(days, 1), "index")
+            for i in range(bw.PARAMS["minSignals"]):
+                write_symbol(tmp, "tw", f"{1101 + i}.TW", trend_frame(days, 15))
+            expected = bw.build_market(tmp, "tw", 1)
+            self.assertTrue(expected["methods"]["ema20"]["rows"])
+            for i in range(bw.PARAMS["minSignals"]):
+                write_symbol(tmp, "tw", f"{1101 + i}.TW", trend_frame(older, 15))
+            write_symbol(tmp, "tw", "9999.TW", trend_frame(older, 15))
+            deeper = bw.build_market(tmp, "tw", 1)
+            self.assertEqual(deeper.pop("stocks"), expected.pop("stocks") + 1)
+            # Only the stock without a single bar in the index's own years is a gap.
+            self.assertEqual((expected.pop("failedStocks"), deeper.pop("failedStocks")), (0, 1))
+            for result in (expected, deeper):
+                result.pop("liquidity")
+            self.assertEqual(deeper, expected)
+
     def test_both_markets_failing_keeps_the_old_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "breakout-warning.json"
