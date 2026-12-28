@@ -201,26 +201,28 @@ def mark_recast_boundary(doc, sec, i, r, indexed):
     return changed
 
 
-def vendor_holds(doc):
+def rejected_vendor_amounts(doc):
     """Enforce unresolved exact old amounts only on the same scope, unless a field-specific
     filing supersedes the hold. Newly offered third values remain subject to normal checks."""
     latest = {}
     for r in (doc.get("quality") or {}).get("revisions", ()):
         if r.get("kind") in ("foreign-filing-basis", "q4-filing-basis"):
             latest[r.get("period"), r.get("end"), r.get("field")] = r
-    changed = False
+    rejected = {}
     for (period, end, field), r in latest.items():
-        if r.get("new") is not None or not number(r.get("old")) or period != "quarterly" or field.startswith("eps"):
+        if (
+            r.get("new") is not None
+            or not number(r.get("old"))
+            or period != "quarterly"
+            or not isinstance(field, str)
+            or field.startswith("eps")
+        ):
             continue
         sec = doc.get(period) or {}
         if end not in sec.get("end", ()):
             continue
         i = sec["end"].index(end)
-        if (
-            (cell(sec, "secEnd", i) or end) != end
-            or independently_filed(sec, i, field, end, r)
-            or cell(sec.get("values", {}), field, i) != r["old"]
-        ):
+        if (cell(sec, "secEnd", i) or end) != end or independently_filed(sec, i, field, end, r):
             continue
         if r["kind"] == "foreign-filing-basis":
             accns = r.get("accessions") or ()
@@ -250,8 +252,18 @@ def vendor_holds(doc):
                 != (r["originalAccn"], r["nineMonthAccn"], r["restatedAccn"])
             ):
                 continue
-        sec["values"][field][i] = None
-        changed = True
+        rejected[period, end, field] = r["old"]
+    return rejected
+
+
+def vendor_holds(doc):
+    changed = False
+    for (period, end, field), old in rejected_vendor_amounts(doc).items():
+        sec = doc[period]
+        i = sec["end"].index(end)
+        if cell(sec.get("values", {}), field, i) == old:
+            sec["values"][field][i] = None
+            changed = True
     return changed
 
 

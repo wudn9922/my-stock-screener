@@ -381,3 +381,29 @@ class FiledReviewArbitration(unittest.TestCase):
         self.assertEqual(rows["epsBasic"]["classification"], "floating-point-same-published-precision")
         records(d, base, {**base, "kind": "foreign-statement-attribution", "old": 100, "new": 80})
         self.assertEqual(next(audit.scan(d, 1207179, None))["classification"], "explicit-subsequent-correction")
+
+    def test_sda_real_rotation_entry_does_not_rebuild_a_disproved_total_from_vendor_components(self):
+        from revenue_consistency import repair_document
+
+        d = doc("SDA", (None, 76078000, 69264000), "2026-06-30", "quarterly")
+        d["foreignReporter"] = True
+        d["quarterly"].update(src=["yahoo"], fy=[2026], fq=[2])
+        records(
+            d,
+            {
+                "kind": "foreign-filing-basis",
+                "period": "quarterly",
+                "field": "revenue",
+                "end": "2026-06-30",
+                "new": None,
+                "old": 145342000,
+                "currency": "USD",
+                "why": "cross-vintage-or-perimeter-subtraction",
+                "accessions": ["0001213900-26-061369", "0001213900-26-102191"],
+                "contexts": ["2026-01-01/2026-03-31", "2026-01-01/2026-06-30"],
+            },
+        )
+        self.assertIsNone(repair_document(d, DAY))
+        self.assertIsNone(repair_document(d, DAY))
+        d["quality"]["revisions"] = []
+        self.assertEqual(repair_document(d, DAY)["quarterly"]["values"]["revenue"], [145342000])
