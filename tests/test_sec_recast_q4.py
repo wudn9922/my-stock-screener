@@ -79,6 +79,54 @@ class RecastFourthTest(unittest.TestCase):
         replay["quarterly"]["values"]["revenue"][-1] = 5006*M
         self.assertEqual(fin.keep_filed_loss_signs(replay, TODAY)["quarterly"]["values"]["revenue"][-1], 5006*M)
 
+    def test_bdx_retained_gross_profit_uses_both_filing_pairs(self):
+        doc, payload = sample()
+        cost = "CostOfGoodsAndServicesSold"
+        amounts = (2933, 5948, 3015, 8823, 2875, 11915, 2933, 5155, 2619, 7646, 2491, 10285)
+        payload["facts"]["us-gaap"][cost] = {"units": {"USD": [
+            {**row, "val": value*M} for row, value in zip(points(payload), amounts, strict=True)]}}
+        doc["annual"]["values"].update(costOfRevenue=[10285*M], grossProfit=[9925*M])
+        doc["quarterly"]["values"].update(costOfRevenue=[2536*M, 2619*M, 2491*M, 4269*M],
+                                           grossProfit=[None, None, 2235*M, 2799*M])
+        result, _ = review(doc, payload, TODAY)
+        self.assertEqual(result["annual"]["values"]["grossProfit"], [8259*M])
+        self.assertEqual(result["quarterly"]["values"]["grossProfit"], [None, None, 2235*M, 2366*M])
+        revisions = result["quality"]["revisions"]
+        gross = [r for r in revisions if r["field"] == "grossProfit"]
+        self.assertEqual([(r["old"], r["new"]) for r in gross], [(9925*M, 8259*M), (2799*M, 2366*M)])
+        self.assertEqual(gross[1]["components"]["costOfRevenue"]["concept"], cost)
+        self.assertEqual(gross[1]["nineMonthAccn"], points(payload)[9]["accn"])
+        self.assertEqual(gross[1]["accn"], points(payload)[11]["accn"])
+        self.assertEqual(review(result, payload, TODAY)[0], result)
+        # An earlier review may already have fixed the other lines.
+        legacy = deepcopy(result)
+        legacy["quality"]["revisions"] = [r for r in revisions if r not in gross]
+        for freq in ("annual", "quarterly"):
+            legacy[freq]["values"]["grossProfit"] = doc[freq]["values"]["grossProfit"]
+        migrated, _ = review(legacy, payload, TODAY)
+        self.assertCountEqual(migrated["quality"]["revisions"], revisions)
+        for freq in ("annual", "quarterly"):
+            self.assertEqual(migrated[freq], result[freq])
+        # A normal refresh drops the untagged gross profit. Reuse the receipt
+        # only with both original operands intact, and never duplicate it.
+        replay = deepcopy(result)
+        for freq in ("annual", "quarterly"):
+            del replay[freq]["values"]["grossProfit"]
+        for _ in range(2):
+            replay = fin.keep_filed_loss_signs(replay, TODAY, result)
+            replay, _ = review(replay, payload, TODAY)
+            self.assertEqual(replay["annual"]["values"]["grossProfit"], [8259*M])
+            self.assertEqual(replay["quarterly"]["values"]["grossProfit"][-1], 2366*M)
+            self.assertEqual(replay["quality"]["revisions"], revisions)
+        replay["quarterly"]["values"]["costOfRevenue"][-1] += M
+        replay["quarterly"]["values"]["grossProfit"][-1] = None
+        self.assertIsNone(fin.keep_filed_loss_signs(replay, TODAY, result)["quarterly"]["values"]["grossProfit"][-1])
+        payload["facts"]["us-gaap"]["GrossProfit"] = {"units": {"USD": [{**points(payload)[11], "val": 9000*M}]}}
+        held, _ = review(doc, payload, TODAY)
+        for freq in ("annual", "quarterly"):
+            self.assertIsNone(held[freq]["values"]["grossProfit"][-1])
+        self.assertIn("conflicting-gross-profit", [r.get("reason") for r in held["quality"]["revisions"]])
+
     def test_two_disclosed_fourths_and_later_unchanged_annual(self):
         doc, payload = sample()
         del payload["facts"]["us-gaap"]["OperatingIncomeLoss"]
@@ -152,7 +200,7 @@ class RecastFourthTest(unittest.TestCase):
             doc["quarterly"]["values"]["revenue"] = [x, y, z, round(interim*M)-nine]
             self.assertEqual(full*M - nine, round(invalid*M))
             self.assertEqual(review(doc, payload, TODAY)[0], doc)
-            self.assertNotIn("revenue", parsed(payload)["values"])
+            self.assertEqual(parsed(payload)["values"]["revenue"], round(interim*M)-nine)
 
     def test_only_an_independently_verified_residual_can_change(self):
         for fault in ("missing-peer", "interim", "no-nine", "wrong-start", "wrong-cycle", "ambiguous",
@@ -198,7 +246,7 @@ class RecastFourthTest(unittest.TestCase):
                 self.assertEqual(review(doc, payload, TODAY)[0], doc)
 
     def test_wait_for_comparative_annual_even_without_ytd_then_update(self):
-        _, payload = sample()
+        doc, payload = sample()
         old = fin.period(END, {"revenue": 5891*M, "netIncome": 100*M}, "sec", {"derived": 1})
         for fallback in (False, True):
             early = deepcopy(payload)
@@ -207,20 +255,23 @@ class RecastFourthTest(unittest.TestCase):
                 rows.pop()
                 if fallback:
                     del rows[9], rows[3]
+            # Keep main's extraction, including the YTD fallback. The offline
+            # reviewer cannot replace this residual until it has the new 10-K.
             row = parsed(early)
-            self.assertNotIn("revenue", row["values"])
+            self.assertEqual(row["values"]["revenue"], 8301*M)
             self.assertEqual(row["values"]["netIncome"], 100*M)
-            held, revisions, *_ = sec_merge._merge_section([old], [row], "quarterly", TODAY)
-            self.assertEqual(held[0]["values"]["revenue"], 5891*M)
+            merged, revisions, *_ = sec_merge._merge_section([old], [row], "quarterly", TODAY)
+            self.assertEqual(merged[0]["values"]["revenue"], 8301*M)
             self.assertFalse(revisions)
-        new = parsed(payload)
-        self.assertEqual(new["values"]["revenue"], 5005*M)
-        updated, revisions, *_ = sec_merge._merge_section([old], [new], "quarterly", TODAY)
-        self.assertEqual(updated[0]["values"]["revenue"], 5005*M)
-        self.assertEqual(revisions[0]["old"], 5891*M)
-        self.assertEqual(revisions[0]["accn"], points(payload)[-1]["accn"])
+            self.assertEqual(review(doc, early, TODAY)[0], doc)
+        self.assertEqual(parsed(payload)["values"]["revenue"], 5005*M)
+        updated, _ = review(doc, payload, TODAY)
+        self.assertEqual(updated["quarterly"]["values"]["revenue"][-1], 5005*M)
+        revision = next(r for r in updated["quality"]["revisions"] if r["field"] == "revenue")
+        self.assertEqual(revision["old"], 8301*M)
+        self.assertEqual(revision["accn"], points(payload)[-1]["accn"])
         del payload["facts"]["us-gaap"]["OperatingIncomeLoss"]
-        self.assertNotIn("revenue", parsed(payload)["values"])
+        self.assertEqual(review(doc, payload, TODAY)[0], doc)
 
     def test_refresh_before_then_after_10k_with_year_basis_lock(self):
         _, payload = sample()
@@ -240,6 +291,10 @@ class RecastFourthTest(unittest.TestCase):
 
         before = refresh(None, original)
         held = refresh(before, interim)
+        self.assertEqual(held["quarterly"]["values"]["revenue"], [4333*M, 4480*M, 4726*M, 8301*M])
+        # Also cover an older retained original Q4 under the fiscal lock.
+        held["quarterly"]["values"]["revenue"][-1] = before["quarterly"]["values"]["revenue"][-1]
+        held = reconcile(held, interim, TODAY)[0]
         self.assertEqual(held["quarterly"]["values"]["revenue"], [4333*M, 4480*M, 4726*M, 5891*M])
         self.assertEqual(held["annual"]["yearBasis"][-1]["revenue"], "quarter-versions")
         after = refresh(held, payload)
@@ -259,7 +314,8 @@ class RecastFourthTest(unittest.TestCase):
         result, audit = review(doc, payload, TODAY)
         self.assertEqual(result, doc)
         self.assertIn("costOfRevenue", audit[0]["reason"])
-        self.assertNotIn("revenue", parsed(payload)["values"])
+        self.assertEqual(parsed(payload)["values"]["revenue"], 5005*M)
+        self.assertFalse(any(r["new"] != r["old"] for r in audit))
 
     def test_offline_nightly_and_second_pass(self):
         doc, payload = sample()
@@ -274,3 +330,75 @@ class RecastFourthTest(unittest.TestCase):
             fixed = path.read_bytes()
             self.assertEqual(run(path.parent, archive, {"TEST": CIK}, TODAY, apply=True).get("files", 0), 0)
             self.assertEqual(path.read_bytes(), fixed)
+
+
+def series(fy, amounts, focus):
+    """Q1, Q2, Q3, nine months and year, in thousands. May be a later comparison."""
+    first, second, third, nine, full = amounts
+    rows = []
+    for n, month, value in [(1, 1, first), (2, 4, second), (3, 7, third), (3, 1, nine), (4, 1, full)]:
+        if value is None:
+            continue
+        rows.append(dict(start=f"{fy}-{month:02}-01", end=f"{fy}-{QUARTER_ENDS[n-1]}", val=value*1000,
+                         form="10-K" if n == 4 else "10-Q", fp="FY" if n == 4 else f"Q{n}", fy=focus,
+                         filed=f"{focus+1}-02-10" if n == 4 else f"{focus}-{n*3+2:02}-05",
+                         accn=f"{CIK}-{focus-2000}-{n:06}"))
+    return rows
+
+
+class SharedReaderTest(unittest.TestCase):
+    """Comparative Q4 checks must not change coverage or series-wide concept choice."""
+
+    def assert_outputs(self, symbol, end, data, expected):
+        gaap = {tag: {"units": {"USD": rows}} for tag, rows in data.items()}
+        result = sec_parse.extract_periods({"cik": int(CIK), "facts": {"us-gaap": gaap}})
+        fresh, _ = sec_merge.merge_into_document(None, result, symbol, NOW)
+        refreshed, _ = sec_merge.merge_into_document(fresh, result, symbol, NOW)
+        for doc in (fresh, refreshed):
+            self.assertIsNotNone(doc, result.skip)
+            q = doc["quarterly"]
+            for name, amount in expected.items():
+                self.assertEqual(q["values"][name][q["end"].index(end)], amount*1000)
+        return result
+
+    def test_ess_total_revenue_wins_over_management_fees(self):
+        # Losing the 2019 Q4 residual introduces a cross-check mismatch on
+        # Revenues. That used to change the winning tag even seven years later.
+        fees = "RevenueFromContractWithCustomerExcludingAssessedTax"
+        data = {
+            "Revenues": [*series(2019, (None, None, None, None, 1460155), 2019),
+                         *series(2019, (356223, 361635, 366932, 1084790, 1460155), 2020),
+                         *series(2025, (None, None, None, None, 1800000), 2025),
+                         *series(2026, (484756, 489049, None, None, None), 2026)],
+            fees: [*series(2019, (2335, 2260, 2428, 7023, 9527), 2020),
+                   *series(2026, (2313, 2318, None, None, None), 2026)],
+        }
+        result = self.assert_outputs("ESS", "2026-06-30", data, {"revenue": 489049})
+        quarters = {p["end"]: p["values"] for p in result.quarterly}
+        self.assertEqual(quarters["2019-12-31"]["revenue"], 375365000)
+        self.assertEqual(quarters["2026-03-31"]["revenue"], 484756000)
+        self.assertEqual(result.period_concepts["quarterly", "2026-06-30"]["revenue"], ["Revenues"])
+
+    def test_vyx_and_mye_retain_existing_fourth(self):
+        tag = "RevenueFromContractWithCustomerExcludingAssessedTax"
+        for symbol, amounts, recast, result in [
+            ("VYX", (617000, 666000, 684000, 1967000, 2687000), (612000, 660000, 677000, 1949000, None),
+             {"revenue": 738000, "operatingIncome": 20000}),
+            ("MYE", (206750, 209583, 205435, 621768, 825742), (161667, 163232, 158474, 483373, None),
+             {"revenue": 342369}),
+        ]:
+            with self.subTest(symbol=symbol):
+                data = {tag: [*series(2024, (None, None, None, None, amounts[-1]-1), 2024),
+                              *series(2025, amounts, 2025), *series(2025, recast, 2026)]}
+                if symbol == "VYX":
+                    data["OperatingIncomeLoss"] = [*series(2025, (-20000, 14000, 15000, 9000, 26000), 2025),
+                                                   *series(2025, (-21000, 13000, 14000, 6000, None), 2026)]
+                self.assert_outputs(symbol, "2025-12-31", data, result)
+
+    def test_wsc_later_consistent_difference_is_retained(self):
+        rows = series(2020, (-3544, 11490, 16252, 24198, 70666), 2020)
+        rows.append({**rows[-1], "start": "2020-10-01", "val": 46468000})
+        rows.extend(series(2020, (91785, -15473, -6051, 70261, None), 2021))
+        rows.extend(series(2020, (None, None, None, None, 74000), 2023))
+        rows.extend(series(2023, (None, None, None, None, 95000), 2023))
+        self.assert_outputs("WSC", "2020-12-31", {"NetIncomeLoss": rows}, {"netIncome": 3739})

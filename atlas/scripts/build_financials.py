@@ -738,10 +738,14 @@ def keep_filed_loss_signs(document, seen, previous=None):
                         for r in (document.get("quality") or {}).get("revisions") or []):
         from sec_gross_reconcile import restore
         restore(document)
-    if document and any(r.get("kind") in ("filed-fiscal-comparison", "q4-recast-cycle") for source in (document, previous or {})
+    if document and any(r.get("kind") == "filed-fiscal-comparison" for source in (document, previous or {})
                         for r in (source.get("quality") or {}).get("revisions") or []):
         from fiscal_reconcile import protect
         protect(document, previous)
+    if document and any(r.get("kind") == "q4-recast-cycle" for source in (document, previous or {})
+                        for r in (source.get("quality") or {}).get("revisions") or []):
+        from sec_recast_q4 import protect as protect_recast
+        protect_recast(document, previous)
     return document
 
 

@@ -528,16 +528,11 @@ def _cluster(counts):
 class _Facts:
     """Indexed facts of the CONCEPTS of one companyfacts payload."""
 
-    def __init__(self, companyfacts, unfiltered=None):
+    def __init__(self, companyfacts):
         facts = companyfacts.get("facts") if isinstance(companyfacts, dict) else None
         facts = facts if isinstance(facts, dict) else {}
         gaap = facts.get("us-gaap") if isinstance(facts.get("us-gaap"), dict) else {}
         self.debt = sec_total_debt.Debts(companyfacts)
-        # A newer, rejected 10-K is still a conflict when pairing comparative filings.
-        self.gaap = unfiltered if isinstance(unfiltered, dict) else gaap
-        self.interim_since = {}
-        self.q4_cycles = {}
-        self.q4_review = {}
         self.has_gaap = bool(gaap)
         self.has_ifrs = bool(facts.get("ifrs-full"))
         self.foreign_forms = False
@@ -659,12 +654,6 @@ class _Facts:
                 (concept, key) for key, items in groups["cumulative"].items()
                 if len({fact.value for fact in items if _within(fact.days(), YTD_DAYS)}) > 1
             }
-            for key, items in groups["cumulative"].items():
-                chosen = tables["cumulative"][key]
-                # A later 10-Q repeating the original amount does not change its basis.
-                since = min(f.filed for f in items if f.value == chosen.value)
-                identity = (concept, key[1])
-                self.interim_since[identity] = max(since, self.interim_since.get(identity, ""))
             self.annual[concept], self.quarter[concept] = tables["annual"], tables["quarter"]
             self.cumulative[concept] = tables["cumulative"]
             self.annual_versions[concept] = groups["annual"]
@@ -861,36 +850,6 @@ class _Facts:
             return None
         return value, filed
 
-    def _comparative_fourth(self, concept, end, total, prior, previous):
-        """None means ordinary derivation. False means wait for a complete comparative cycle."""
-        from sec_recast_q4 import evidence
-        from sec_q4_repair import _index
-
-        first = min((f.filed for f in self.annual_versions[concept][end]
-                     if f.start == total.start and f.filed >= f.end.isoformat()), default=total.filed)
-        ends = self.chain(previous, total.start)
-        changed = any(self.interim_since.get((concept, d), "") > first for d in (ends or [previous]))
-        if not changed:
-            return None
-        if self.quarter.get(concept, {}).get(end) is not None:
-            return False  # keep a disclosed fourth quarter
-        self.q4_review[concept, end] = None
-        if not prior or not ends or len(ends) != 3 or prior.filed > total.filed:
-            return False
-        dates = tuple(d.isoformat() for d in [*ends, end])
-        if dates not in self.q4_cycles:
-            periods = _index(self.gaap, set(dates), "9999-12-31")
-            self.q4_cycles[dates] = evidence(periods, dates)[0]
-        line = next((v for v in self.q4_cycles[dates].values() if v["concept"] == concept), None)
-        if not line or (line["start"], line["annual"], line["nineMonth"]) != (
-                total.start.isoformat(), _norm(concept, total.value), _norm(concept, prior.value)):
-            return False
-        parts = [self._quarter(concept, d) for d in ends]
-        if any(part is None for part in parts) or [_norm(concept, p[0]) for p in parts] != line["parts"]:
-            return False
-        self.q4_review[concept, end] = line
-        return True
-
     def _derived_quarter(self, concept, end):
         """(value, filed) of the quarter as a difference of year-to-date / annual values, or None."""
         is_q4 = end in self.annual_set
@@ -912,8 +871,6 @@ class _Facts:
             start = self.start_of[total.start]
             # Year-to-date difference: both values must start on the same day
             prior = self.cumulative.get(concept, {}).get((start, previous))
-            if is_q4 and self._comparative_fourth(concept, end, total, prior, previous) is False:
-                continue
             if prior is not None and prior.start == total.start:
                 if is_q4 and not self._q4_consistent(concept, total, prior, previous):
                     continue            # mixed versions: no Q4 rather than a fabricated one
@@ -1438,15 +1395,7 @@ def _quarter_period(facts, end, orders):
     _instant_fields(facts, end, pools, values, used, issues, orders, extra)
     if derived and is_q4:
         issues.add("q4-derived")
-    item = period(end.isoformat(), values, SRC, extra)
-    # Transient merge instructions, never a persisted period column.
-    if is_q4:
-        for name in ADDITIVE_FIELDS:
-            for concept in used.get(name, orders[name]):
-                if (concept, end) in facts.q4_review:
-                    item.setdefault("q4Review", {})[name] = facts.q4_review[concept, end]
-                    break
-    return item, used, issues, filed
+    return period(end.isoformat(), values, SRC, extra), used, issues, filed
 
 
 def _drop_colliding_quarters(built):
@@ -1475,10 +1424,8 @@ def _drop_colliding_quarters(built):
 def extract_periods(companyfacts, reference=None, prefer_latest_filing=False, current=None):
     """Legacy selection by default; opt in to material later-filing restatements."""
     from fiscal_reconcile import guard_comparatives
-    original = companyfacts
-    companyfacts = guard_comparatives(original)
-    unfiltered = original["facts"]["us-gaap"] if original is not companyfacts else None
-    result = _extract_periods(companyfacts, reference, unfiltered=unfiltered)
+    companyfacts = guard_comparatives(companyfacts)
+    result = _extract_periods(companyfacts, reference)
     if not prefer_latest_filing:
         return result
     from sec_restatements import filings, select_rows
@@ -1552,7 +1499,7 @@ def _reconcile_revenue(facts, result, order):
         previous = facts.previous_quarter(end)
         ends = facts.chain(previous, fact.start) if fact is not None and previous is not None else None
         quarters = [quarterly.get(day) for day in [*ends, end]] if ends is not None and len(ends) == 3 else [None]
-        if None not in quarters and rescaled & set(ends) and "revenue" not in quarters[3]["item"].get("q4Review", {}):
+        if None not in quarters and rescaled & set(ends):
             rest = revenue - sum(q["rev"] or 0 for q in quarters[:3])
             if revenue_consistency.close(rest, revenue_consistency.statement_total(quarters[3]), revenue_consistency.EXACT):
                 quarters[3]["rev"] = quarters[3]["item"]["values"]["revenue"] = clean_value(rest)
@@ -1620,7 +1567,7 @@ def _bank_revenue(facts, result, fill):
                         result.period_issues[kind, item["end"]].add("q4-derived")
 
 
-def _extract_periods(companyfacts, reference=None, bank_revenue=True, unfiltered=None):
+def _extract_periods(companyfacts, reference=None, bank_revenue=True):
     """
     SEC companyfacts payload → SecResult (pure, deterministic; see the module docstring for the
     rules). When result.skip is set the payload must not produce a document; annual / quarterly may
@@ -1640,7 +1587,7 @@ def _extract_periods(companyfacts, reference=None, bank_revenue=True, unfiltered
         )
         name = companyfacts.get("entityName")
         result.entity = name.strip() if isinstance(name, str) and name.strip() else None
-    facts = _Facts(companyfacts, unfiltered)
+    facts = _Facts(companyfacts)
     orders, result.arbiter = _concept_orders(facts, reference if isinstance(reference, dict) else None)
     result.lp_unit_eps = lp_unit_eps(companyfacts)
 

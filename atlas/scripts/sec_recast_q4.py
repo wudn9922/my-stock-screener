@@ -9,7 +9,7 @@ from datetime import timedelta
 import build_financials as fin
 from financial_basis_evidence import day, finite
 from sec_parse import NON_NEGATIVE_FIELDS
-from sec_q4_repair import CORE, TAGS, _at, _groups, _index, _original
+from sec_q4_repair import CORE, TAGS, _at, _end, _groups, _index, _original
 from sec_restatements import BASIS
 
 KIND = "q4-recast-cycle"
@@ -33,6 +33,15 @@ def _rounded(parts, nine):
     gap = abs(sum(parts) - nine)
     return not gap or (gap in (1000, 10000, 100000, 1000000) and
                        all(v % gap == 0 for v in (*parts, nine)))
+
+
+def _consolidated(gaap):
+    # Keep the extra scope checks local to this review, outside SEC selection.
+    for tags in TAGS.values():
+        for tag in tags:
+            rows = ((gaap.get(tag) or {}).get("units") or {}).get("USD") or []
+            yield tag, {"units": {"USD": [r for r in rows if isinstance(r, dict) and
+                                         not any(r.get(k) for k in ("dimensions", "axis", "coreg"))]}}
 
 
 def evidence(periods, ends):
@@ -158,11 +167,53 @@ def _decision(doc, i, js, line, name, reason, direct):
     return "confirmed"
 
 
+def _gross_bridge(doc, i, js, ends, lines, decisions, periods):
+    """A retained gross profit can survive a disposal when GrossProfit stops being tagged.
+
+    Verify the exact old identity on both dates. Rebuild from matched income
+    statement lines only, never from a margin, a subtotal or a different period.
+    """
+    if any(decisions[name] not in ("confirmed", "already-current") for name in ("revenue", "costOfRevenue")):
+        return None
+    sales, cost = lines["revenue"], lines["costOfRevenue"]
+    if sales["concept"] not in ("Revenues", "SalesRevenueNet", "RevenueFromContractWithCustomerExcludingAssessedTax"):
+        return None
+    old = sales["originalAnnual"] - cost["originalAnnual"]
+    old9 = sales["originalNineMonth"] - cost["originalNineMonth"]
+    a, q = doc["annual"], doc["quarterly"]
+    if (_at(a["values"], "grossProfit", i) != old or _at(q["values"], "grossProfit", js[-1]) != old - old9
+            or (_at(a, "fieldSrc", i) or {}).get("grossProfit", "sec") != "sec"
+            or decisions["grossProfit"] in ("confirmed", "already-current", "reported-fourth")):
+        return None
+    full = sales["annual"] - cost["annual"]
+    nine = sales["nineMonth"] - cost["nineMonth"]
+    if full == old and full - nine == old - old9:
+        return None
+    # Never publish an old-basis margin or force a bridge through a
+    # contradictory co-filed total.
+    conflict = False
+    for span, accn, expected in (((sales["start"], ends[-1]), sales["accn"], full),
+                                 ((sales["start"], ends[-2]), sales["nineMonthAccn"], nine),
+                                 ((_next(ends[-2]), ends[-1]), sales["accn"], full - nine)):
+        for filing, row in periods.get(span, {}).items():
+            if filing.accn == accn and row.get("GrossProfit", expected) != expected:
+                conflict = True
+    keys = ("start", "originalAccn", "originalNineMonthAccn", "halfYearAccn", "nineMonthAccn", "accn", "filed")
+    inputs = ("concept", "originalAnnual", "originalNineMonth", "annual", "nineMonth")
+    return dict({k: sales[k] for k in keys}, concept="grossProfit", formula="revenue-costOfRevenue",
+                reason="conflicting-gross-profit" if conflict else "matched-sales-and-cost",
+                originalAnnual=old, originalNineMonth=old9, annual=full, nineMonth=nine,
+                components={name: {k: lines[name][k] for k in inputs} for name in ("revenue", "costOfRevenue")})
+
+
 def candidates(doc):
     if (doc.get("currency") != "USD" or doc.get("market") != "US" or doc.get("adrRatio")
             or doc.get("foreignReporter") or doc.get("currencyHistory")):
         return
     a, q = doc.get("annual") or {}, doc.get("quarterly") or {}
+    history = [r for r in (doc.get("quality") or {}).get("revisions") or [] if r.get("kind") == KIND]
+    reviewed = {r.get("secEnd") for r in history if r.get("field") == "revenue" and r.get("period") == "quarterly"}
+    reviewed -= {r.get("secEnd") for r in history if r.get("field") == "grossProfit"}
     for i, js, ends in _groups(doc):
         differences = []
         for name in CORE:
@@ -170,6 +221,10 @@ def candidates(doc):
             parts = [_at(q["values"], name, j) for j in js]
             if finite(full) and all(map(finite, parts)) and full != sum(parts):
                 differences.append(name)
+        # A previous run may already have repaired sales but left an old untagged gross profit.
+        if (ends[-1] in reviewed and "revenue" not in differences and
+                finite(_at(a["values"], "grossProfit", i)) and finite(_at(q["values"], "grossProfit", js[-1]))):
+            differences.append("grossProfit")
         if differences and _at(q, "derived", js[-1]) == 1:
             yield i, js, ends, differences
 
@@ -181,7 +236,7 @@ def review(doc, payload, today):
         return doc, []
     a, q = doc["annual"], doc["quarterly"]
     gaap = (payload.get("facts") or {}).get("us-gaap") or {}
-    periods = _index(gaap, {e for _, _, ends, _ in pending for e in ends}, today)
+    periods = _index(dict(_consolidated(gaap)), {e for _, _, ends, _ in pending for e in ends}, today)
     result, audit = doc, []
     for i, js, ends, differences in pending:
         lines, reason = evidence(periods, ends)
@@ -192,6 +247,12 @@ def review(doc, payload, today):
                             for name, line in lines.items()):
             approved = False
             decisions = {name: "companion-conflict" if why == "confirmed" else why for name, why in decisions.items()}
+        if approved or ("grossProfit" in differences and decisions["revenue"] == "already-current"):
+            gross = _gross_bridge(doc, i, js, ends, lines, decisions, periods)
+            if gross:
+                decisions["grossProfit"] = "confirmed"
+                lines["grossProfit"] = gross
+                approved = True
         for name, decision in decisions.items():
             if not approved and name not in differences:
                 continue
@@ -199,18 +260,23 @@ def review(doc, payload, today):
             new = old
             proof = lines.get(name)
             if approved and decision == "confirmed":
-                new = proof["annual"] - proof["nineMonth"]
+                full = proof["annual"]
+                new = full - proof["nineMonth"]
+                if proof.get("reason") == "conflicting-gross-profit":
+                    full = new = None
                 if result is doc:
                     result = deepcopy(doc)
                 block = result["quarterly"]
-                for period, index, value in (("annual", i, proof["annual"]), ("quarterly", js[-1], new)):
+                for period, index, value in (("annual", i, full), ("quarterly", js[-1], new)):
                     target = result[period]
                     before = target["values"][name][index]
                     if before == value:
                         continue
                     rev = fin.revision(KIND, period, target["end"][index], name, before, value, today)
                     rev.update(secEnd=ends[-1], **proof)
-                    result.setdefault("quality", {}).setdefault("revisions", []).append(rev)
+                    history = result.setdefault("quality", {}).setdefault("revisions", [])
+                    if not any(_same_revision(r, rev) for r in history):
+                        history.append(rev)
                     target["values"][name][index] = value
                 for section, j in [(result["annual"], i), *((block, j) for j in js)]:
                     marks = _at(section, "yearBasis", j)
@@ -220,5 +286,52 @@ def review(doc, payload, today):
                             marks.pop("epsDiluted", None)
             audit.append(dict(symbol=doc["symbol"], fy=a["fy"][i], field=name, end=ends[-1],
                               old=old, new=new, oldAnnual=_at(a["values"], name, i),
-                              newAnnual=_at(result["annual"]["values"], name, i), reason=decision, evidence=proof))
+                              newAnnual=_at(result["annual"]["values"], name, i),
+                              reason=(proof or {}).get("reason", decision), evidence=proof))
     return result, audit
+
+
+def _same_revision(r, other):
+    return all(r.get(k) == other.get(k) for k in
+               ("kind", "period", "secEnd", "field", "old", "new", "accn", "nineMonthAccn"))
+
+
+def protect(doc, previous=None):
+    """Only receipts issued by this review can affect a subsequent source refresh."""
+    if doc.get("market") != "US" or doc.get("currency") != "USD":
+        return
+    history = doc.setdefault("quality", {}).setdefault("revisions", [])
+    prior = ((previous or {}).get("quality") or {}).get("revisions") or []
+    records = [r for r in [*history, *prior] if r.get("kind") == KIND and r.get("accn") and r.get("nineMonthAccn")]
+    # Restore gross profit last, after verifying the sales and cost amounts.
+    for r in sorted(records, key=lambda r: r["field"] == "grossProfit"):
+        b = doc.get(r["period"]) or {}
+        name = r["field"]
+        for j in range(len(b.get("end") or [])):
+            if _end(b, j) != r["secEnd"]:
+                continue
+            current = _at(b["values"], name, j)
+            if name == "grossProfit" and r.get("formula") == "revenue-costOfRevenue":
+                # Main has no gross tag to carry forward. Fill a dropped value
+                # only while BOTH verified input cells still have the same scope.
+                if current not in (None, r["old"]) or any(
+                        _at(b["values"], field, j) != amounts["annual"] - (
+                            amounts["nineMonth"] if r["period"] == "quarterly" else 0)
+                        for field, amounts in r["components"].items()):
+                    continue
+            elif current not in (r["old"], r["new"]):
+                # A retained original Q4 and the old-year/new-nine residual
+                # are distinct stale inputs for the same approved transition.
+                if r["period"] != "quarterly" or current not in residuals(r):
+                    continue
+            b["values"].setdefault(name, [None] * len(b["end"]))[j] = r["new"]
+            if not any(_same_revision(saved, r) for saved in history):
+                history.append(r)
+            # The annual selector can return to the original tag (FMC).
+            # Only reject the exact original total paired with the proven Q4.
+            if (r["period"] == "quarterly" and name in CORE and j >= 3 and
+                    b["values"][name][j-3:j] == r["parts"]):
+                a = doc.get("annual") or {}
+                for i in range(len(a.get("end") or [])):
+                    if _end(a, i) == r["secEnd"] and _at(a["values"], name, i) == r["originalAnnual"]:
+                        a["values"][name][i] = r["annual"]
