@@ -1,15 +1,33 @@
 import type { CanvasRenderingTarget2D } from 'fancy-canvas';
-import type { IPanePrimitive, IPanePrimitivePaneView, IPrimitivePaneRenderer, PaneAttachedParameter } from 'lightweight-charts';
+import type { AutoscaleInfoProvider, IPanePrimitive, IPanePrimitivePaneView, IPrimitivePaneRenderer, PaneAttachedParameter } from 'lightweight-charts';
 import { palette } from '../app/palette';
 import { compactAxisCount } from './format';
 import { isCompactForeignFlow } from './mobileForeignFlow';
 import { AXIS_FONT_FAMILY, axisFontSize } from '../chart/AxisAppearance';
 
-export type LegendPart = { text: string; color: string; date?: string; isDataDate?: boolean;
+export type LegendPart = { text: string; color: string; swatch?: string; date?: string; isDataDate?: boolean;
   /** A week's Monday or a month, shown instead of `date` (then only the last session inside it). */
   period?: string };
 
 export const FOREIGN_INFO_SPACE = 52;
+const LEGEND_Y = 3;
+const swatchWidth = 10, swatchGap = 4;
+const rowHeight = () => axisFontSize() + 5;
+const fitsTwoRows = (height: number) => height >= LEGEND_Y + rowHeight() * 2 + 12;
+
+/** Reserve CSS pixels, not a percentage of the pane: a second line takes the same space on
+ * a short phone pane as on a tall one. Leave a plot on a manually collapsed pane. */
+export function belowForeignLegend(height: () => number, mayWrap: boolean,
+  base: AutoscaleInfoProvider = original => original()): AutoscaleInfoProvider {
+  return original => {
+    const info = base(original);
+    if (!info?.priceRange) return info;
+    const h = height();
+    const rows = mayWrap && fitsTwoRows(h) ? 2 : 1;
+    const above = Math.min(LEGEND_Y + rowHeight() * rows + 4, Math.max(0, h * 0.75));
+    return { ...info, margins: { above: Math.max(above, info.margins?.above ?? 0), below: info.margins?.below ?? 0 } };
+  };
+}
 const fullDate = (date: string) => date.replaceAll('-', '/');
 
 const lot = 1000;
@@ -88,24 +106,30 @@ export class ForeignPaneLegend implements IPanePrimitive {
       context.save();
       context.font = `600 ${size}px ${AXIS_FONT_FAMILY}`;
       context.textBaseline = 'middle';
-      const gap = context.measureText(' · ').width, padX = 5, height = size + 6, x = 4, y = 3;
+      const gap = context.measureText(' · ').width, padX = 5, height = rowHeight(), x = 4, y = LEGEND_Y;
       const rowWidth = (row: readonly LegendPart[]) => row.reduce((width, part) =>
-        width + context.measureText(part.text).width, padX * 2 + gap * (row.length - 1));
+        width + context.measureText(part.text).width + (part.swatch ? swatchWidth + swatchGap : 0), padX * 2 + gap * (row.length - 1));
       const available = mediaSize.width - (this.hasInfo() ? FOREIGN_INFO_SPACE : 2);
       // A lagged flow can carry a different holding date, and a week or month its
       // coverage. If there is room vertically, keep both legible instead of squeezing them.
-      const rows = this.hasInfo() && (this.flow?.isDataDate || this.flow?.period) && parts.length > 1
-        && rowWidth(parts) + x > available && mediaSize.height >= y + height * 2
+      const rows = this.hasInfo() && parts.length > 1
+        && rowWidth(parts) + x > available && fitsTwoRows(mediaSize.height)
         ? parts.map(part => [part]) : [parts];
       rows.forEach((row, n) => {
         context.save();
         const width = rowWidth(row);
         const top = y + n * height;
         context.scale(Math.max(0, Math.min(1, available / (width + x))), 1);
-        context.fillStyle = palette.overlay;
+        // The top-layer caption must hide even a high-contrast histogram and grid.
+        context.fillStyle = palette.bg;
         context.fillRect(x, top, width, height);
         let left = x + padX;
         row.forEach((part, i) => {
+          if (part.swatch) {
+            context.fillStyle = part.swatch;
+            context.fillRect(left, Math.round(top + height / 2) - 1, swatchWidth, 2);
+            left += swatchWidth + swatchGap;
+          }
           context.fillStyle = part.color;
           context.fillText(part.text, left, top + height / 2);
           left += context.measureText(part.text).width;

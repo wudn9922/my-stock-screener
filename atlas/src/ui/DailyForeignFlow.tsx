@@ -245,8 +245,6 @@ function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, rati
       priceFormat: lotAxisFormat,
     }, pane.paneIndex());
     placeForeignPane(chart, pane.paneIndex());
-    // Weeks and months keep volume inside the price pane, which leaves room for a two-row caption.
-    pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (listed && daily ? 0.19 : 0.27));
     // The phone gets the same in-pane caption for both listed and OTC stocks.
     series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; },
@@ -276,6 +274,12 @@ function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, rati
       if (mirror.current) mirror.current.textContent = '';
     };
   }, [chart, hasValues, paint, market, listed, daily]);
+  useLayoutEffect(() => {
+    // A compact listed day also draws both legend rows inside its pane. Give the series
+    // the same room underneath them as on a weekly/monthly view; keep desktop unchanged.
+    const pane = histogram.current?.getPane();
+    pane?.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (listed && daily && !compact ? 0.19 : 0.27));
+  }, [chart, hasValues, listed, daily, compact]);
   useLayoutEffect(() => {
     const { up, down } = upDownColors(colors);
     histogram.current?.setData(available.map(({ time, value }) => ({
