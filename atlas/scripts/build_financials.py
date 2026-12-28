@@ -750,6 +750,13 @@ def keep_filed_loss_signs(document, seen, previous=None):
                         for r in (source.get("quality") or {}).get("revisions") or []):
         from sec_recast_q4 import protect as protect_recast
         protect_recast(document, previous)
+    if document and document.get("market") == "US" and any(
+            r.get("kind") in ("q4-filing-basis", "foreign-filing-basis")
+            for r in (document.get("quality") or {}).get("revisions", ())):
+        # The ordinary Yahoo merge can fill an as-reported Q4 which was explicitly
+        # rejected. Do not wait for the issuer to rotate through SEC again.
+        from filed_review_arbitration import vendor_holds
+        vendor_holds(document)
     return document
 
 

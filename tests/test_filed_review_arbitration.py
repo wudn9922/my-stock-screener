@@ -185,6 +185,10 @@ class FiledReviewArbitration(unittest.TestCase):
                         ]
                     if foreign and direct:
                         foreign_basis.retain(copy)
+                    from build_financials import keep_filed_loss_signs
+
+                    keep_filed_loss_signs(copy, DAY)
+                    self.assertEqual(copy["quarterly"]["values"][field][0], expected)
                     cycle(copy, None, 1)
                     self.assertEqual(copy["quarterly"]["values"][field][0], expected)
 
