@@ -5,11 +5,13 @@ from unittest.mock import Mock
 
 import _test_paths  # noqa: F401
 import filing_gross_profit as gp
+import fiscal_reconcile
 import foreign_filing_basis as foreign
 import review_gross_profit as gate
 import sec_gross_reconcile as strict
 import sec_ifrs
 from test_filing_gross_profit import doc, fact, payload
+from test_fiscal_reconcile import setup as fiscal_year, fact as fiscal_fact, LATER
 from test_foreign_filing_basis import facts, put
 from scripts.revenue_comparison import denominator, observation
 
@@ -94,6 +96,22 @@ class AfterGrossHold(unittest.TestCase):
                 before = deepcopy(d["quarterly"]["values"])
                 run(d, a, 1569187)
                 self.assertEqual(d["quarterly"]["values"], before)
+
+    def test_next_yearly_gate_has_no_followup_writes_after_a_proved_partial_repair(self):
+        d, f = fiscal_year("revenue", [206.834, 21.90, 35.32, 10.11, 31.23])
+        fiscal_fact(f, fiscal_reconcile.TOTAL, 201.652)
+        fiscal_fact(f, fiscal_reconcile.TOTAL, 206.834, accn=LATER)
+        for q, v in enumerate([21.90, 35.32, 10.11], 1):
+            fiscal_fact(f, fiscal_reconcile.TOTAL, v, q)
+        canonical, reasons = fiscal_reconcile.reconcile(d, f, "2026-12-28")
+        self.assertEqual(reasons[0]["reason"], "A-recast-partial")
+        for k in ("annual", "quarterly"):
+            d[k]["yearBasis"] = [{"revenue": "D-recast-and-subtotal"} for _ in d[k]["end"]]
+        before = {k: deepcopy(d[k]["values"]) for k in ("annual", "quarterly")}
+        self.assertTrue(strict.refresh_existing_year_holds(d, f, "2026-12-28", {2022}))
+        self.assertEqual(d, canonical)
+        self.assertEqual({k: d[k]["values"] for k in before}, before)
+        self.assertEqual(fiscal_reconcile.reconcile(d, f, "2026-12-29")[0], d)
 
     def test_gsun_off_roster_only_confirmed_annual_unit_not_adjusted_eps(self):
         p, start, end = facts(), "2021-10-01", "2022-09-30"

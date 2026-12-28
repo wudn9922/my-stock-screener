@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import re
 
 import filing_gross_profit as gp
+import fiscal_reconcile
 import sec_legacy_total_sales as legacy
 
 REVENUE = tuple(dict.fromkeys((*gp.TOTALS, *legacy.TOTAL, *legacy.LEGACY)))
@@ -370,11 +371,30 @@ def held_sales_proof(cik, filings, vals, op, ni, currency, standard):
     return Evidence("other", "no-cofiled-sales-and-income-anchors")
 
 
+def refresh_existing_year_holds(document, facts, day, years):
+    """The yearly gate precedes this final gate. Refresh only the reason on an existing
+    revenue comparison hold, using its own canonical classifier; never copy financial values."""
+    if not years:
+        return False
+    reviewed, _ = fiscal_reconcile.reconcile(document, facts, day)
+    changed = False
+    for kind in ("annual", "quarterly"):
+        series = document.get(kind) or {}
+        for i, mark in enumerate(series.get("yearBasis") or ()):
+            if not mark or not mark.get("revenue") or gp.cell(series, "fy", i) not in years:
+                continue
+            after = gp.cell(reviewed[kind], "yearBasis", i) or {}
+            if after.get("revenue") and after["revenue"] != mark["revenue"]:
+                mark["revenue"] = after["revenue"]
+                changed = True
+    return changed
+
+
 def review(document, cik, archive, day, prior=None, guarded=False, financial=False, incoming=None):
     """Existing unresolved pairs are retained; new/changed pairs cannot leak through publication."""
     changed = restore(document, cik)
     events, rows = [], []
-    holds, rechecks = gross_holds(document), set()
+    holds, rechecks, changed_years = gross_holds(document), set(), set()
     currency, standard = document.get("currency"), document.get("standard")
     for kind in ("annual", "quarterly"):
         sec = document.get(kind) or {}
@@ -462,6 +482,9 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
         if proof.changes:
             # Resolve only the proved cells. If an upstream import already
             # changed the suspect old pair, do not accept its other guesses.
+            if ((kind, end) in rechecks and kind == "quarterly" and (gp.cell(sec, "yearBasis", i) or {}).get("revenue")
+                    and (fy := gp.cell(sec, "fy", i)) is not None):
+                changed_years.add(fy)
             retained = current if (kind, end) in rechecks else vals
             target = dict(zip(FIELDS, retained, strict=True))
             target.update(proof.changes)
@@ -525,6 +548,7 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
             if not any(marks):
                 sec.pop("grossReview")
             changed = True
+    changed = refresh_existing_year_holds(document, raw, day, changed_years) or changed
     for block in document.get("earlier") or ():
         if not isinstance(block, dict) or block.get("currency") is None:
             continue
