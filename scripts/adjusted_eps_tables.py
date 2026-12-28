@@ -20,7 +20,8 @@ SECONDARY = re.compile(
     FX_VARIANT + r"|\bexcluding (?:unlocking|(?:total )?notable items)\b", re.I
 )
 OTHER_ENTITY = re.compile(
-    r"\b(?:segment|division|competitor|peer|other compan(?:y|ies)|acquired company)\b",
+    # "may differ from that used by other companies" is a disclaimer, not whose table it is.
+    r"\b(?:segment|division|competitor|peer|(?<!used by )other compan(?:y|ies)|acquired company)\b",
     re.I,
 )
 VARIANT = re.compile(
@@ -242,9 +243,11 @@ def issuer_tables(html):
 
 def guidance_table(table):
     caption = getattr(table, "caption", "")
+    # The last highlight printed before the table is a sentence, not its title.
+    highlight = caption.startswith(("•", "·")) and len(caption.split()) > 9
     if len(caption) <= 160 and (
         NOT_USD.search(caption)
-        or OTHER_ENTITY.search(caption)
+        or (not highlight and OTHER_ENTITY.search(caption))
         or re.search(
             r"\b(?:constant (?:currency|exchange rates?)|currency.neutral|in\s+cc(?=\b)|exclud\w*\s+(?:the\s+)?(?:53(?:rd)?|extra|additional)\s*(?:week)?)\b",
             caption,
