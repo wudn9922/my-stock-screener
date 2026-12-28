@@ -11,7 +11,7 @@ const shortDay = (iso: string) => iso.slice(5).replace('-', '/');
 export function volumeComparison(f: VolumeForecast): string | null {
   if (f.status === 'special_day_skipped') return '特殊日略過估量';
   const ref = f.isRefDateRolledBack && f.refDate ? `較 ${shortDay(f.refDate)}` : '較昨';
-  if (f.status === 'post_close') return f.vsRefChangePct !== null ? `收盤${ref} ${formatPercent(f.vsRefChangePct, 1)}` : null;
+  if (f.status === 'post_close') return f.vsRefChangePct !== null ? `收盤量${ref} ${formatPercent(f.vsRefChangePct, 1)}` : null;
   if ((f.status === 'ok' || f.status === 'early_noise') && f.vsRefChangePct !== null)
     return `估量${ref} ${formatPercent(f.vsRefChangePct, 1)}`;
   return f.rvol20SameTime !== null ? `20日同期 ${multiple(f.rvol20SameTime)}${sampleSize(f)}` : null;

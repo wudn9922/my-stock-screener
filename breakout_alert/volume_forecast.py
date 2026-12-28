@@ -447,7 +447,7 @@ def volume_headline(forecast):
         return "特殊日略過估量"
     ref = f"較 {f.ref_date[5:].replace('-', '/')}" if f.ref_rolled_back and f.ref_date else "較昨"
     if f.status == "post_close":
-        return f"收盤{ref} {_signed_percent(f.change_pct)}" if f.change_pct is not None else f"收盤量 {f.current_volume:,} 股"
+        return f"收盤量{ref} {_signed_percent(f.change_pct)}" if f.change_pct is not None else f"收盤量 {f.current_volume:,} 股"
     if f.status in {"ok", "early_noise"} and f.change_pct is not None:
         return f"估量{ref} {_signed_percent(f.change_pct)}"
     if f.rvol20 is not None:

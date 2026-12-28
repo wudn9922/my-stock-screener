@@ -24,8 +24,14 @@ describe('native stock volume readouts', () => {
     const text = panel({ vsRefSameTimeRatio: 1.25 });
     for (const s of ['486 張（486,000 股）','1,313.442 張（1,313,442 股）','2026/10/07','33.3%','1.35×（有效 19 日）','1.25×','19 日（最多 20 日）','99.9%（20 日）','缺漏不補零','累計至 10:30（台北）','落後 2 分鐘','富果']) expect(text).toContain(s);
   });
+  it('labels an actual decline as volume on the chip and in the reference-day detail', () => {
+    const closed = { status: 'post_close' as const, vsRefChangePct: -26.3, vsRefRatio: 0.737 };
+    expect(chip(closed)).toContain('收盤量較昨 -26.3%');
+    expect(panel(closed)).toContain('<dt>收盤量較基準日</dt><dd>-26.3%（0.74×）</dd>');
+    expect(panel()).toContain('<dt>估量較基準日</dt><dd>+21.6%（1.22×）</dd>');
+  });
   it('distinguishes an actual close, rolled comparison, early noise, and optional information', () => {
-    expect(chip({ status:'post_close', refDate:'2026-09-17', isRefDateRolledBack:true })).toContain('收盤較 09/17 +21.6%');
+    expect(chip({ status:'post_close', refDate:'2026-09-17', isRefDateRolledBack:true })).toContain('收盤量較 09/17 +21.6%');
     expect(panel({status:'post_close', refDate:'2026-09-17', isRefDateRolledBack:true,
       refRollbackReason:'TW_FTSE_REBALANCE'})).toContain('基準日已回溯');
     expect(panel({ status:'post_close' })).not.toContain('預估全日量');

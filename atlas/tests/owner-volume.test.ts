@@ -263,7 +263,7 @@ describe('Taiwan volume text in the owner\'s own notifications', () => {
     ['a special day', at('2026-12-18', '11:01'), '特殊日略過估量'],
     ['a reference day before a special day', at('2026-12-01', '11:01'), '估量較 11/27 +34.9%'],
     ['the first minutes', at(DAY, '09:11'), '估量較昨 +20.5%（早盤 15 分波動大）'],
-    ['a completed session', at(DAY, '13:35'), '收盤較昨 +0.9%'],
+    ['a completed session', at(DAY, '13:35'), '收盤量較昨 +0.9%'],
   ])('uses the site\'s wording on %s', async (_name, now, expected) => {
     const h = harness({ now });
     await h.send(OWNER);
@@ -274,6 +274,16 @@ describe('Taiwan volume text in the owner\'s own notifications', () => {
   it('keeps the site\'s small print when it cannot compare whole days', () => {
     const forecast = { status: 'insufficient_liquidity', rvol20SameTime: 1.354, validHistoryDays: 12, vsRefChangePct: null, delayMinutes: 7, timeKey: '10:30' };
     expect(volumeAlertText(forecast as VolumeForecast, '2330.TW')).toBe('20日同期 1.35×（有效 12 日，至 10:30 台北）');
+  });
+
+  it('preserves the closing-volume percentage at the existing 400-character push/inbox boundary', async () => {
+    const h = harness({ now: at(DAY, '13:35') });
+    const label = '收盤量較昨 +0.9%';
+    const prices = PRICE.padEnd(400 - 1 - label.length, '價');
+    await h.send(OWNER, { body: prices, volume: { symbol: '2330.TW', text: '' } });
+    expect(h.shown()).toEqual([`${prices}｜${label}`]);
+    const [payload] = vi.mocked(pushCrypto.encryptPushPayload).mock.calls[0]!;
+    expect(payload.byteLength).toBeLessThanOrEqual(webPush.MAX_PAYLOAD_BYTES);
   });
 
   it('keeps the monitor\'s text before the first completed five minutes', async () => {

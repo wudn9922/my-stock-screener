@@ -474,7 +474,7 @@ test('NVDA daily legend keeps the complete volume and MA20 visible alongside an 
   await page.goto('./?page=chart&symbol=NVDA&tf=1D');
   expect((await volume).ok()).toBe(true);
   await expect(estimateChip(page)).toHaveAttribute('data-status', 'unavailable');
-  await expect(estimateChip(page)).not.toContainText('收盤較昨');
+  await expect(estimateChip(page)).not.toContainText(/收盤量?較昨/);
   if (page.viewportSize()!.width >= 1100) {
     const icon = (await page.locator('.ws-symbol-icon').boundingBox())!;
     const tag = (await page.locator('.ws-symbol .ws-market-tag').boundingBox())!;
