@@ -1,6 +1,6 @@
 import type { Bar, BarResult, Quote } from './MarketDataProvider';
 import { normalizeSymbol } from './MarketDataProvider';
-import { taiwanCloseDue } from './stockClosingQuote';
+import { atTaiwanClose, taiwanCloseDue } from './stockClosingQuote';
 import { calendarDate, calendarPeriodStart, getMarketProfile, marketDateTime, type MarketProfile } from './MarketProfile';
 import { normalizeYahooResponse, TWSE_MIS_SOURCE, YAHOO_SOURCE } from './YahooNormalizer';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from './EdgeYahooProvider';
@@ -470,8 +470,11 @@ export class LiveQuoteFeed {
           // A slower Yahoo batch in the usual 15-minute grace period must not undo
           // a confirmed 13:30 print (or its OHLC) already seen by this chart.
           const close = closing.get(symbol);
-          if (close !== undefined && entry.last?.quote?.asOf === close
-              && (value?.quote?.asOf !== close || (entry.last.taiwanRange?.asOf === close && value?.taiwanRange?.asOf !== close))) value = entry.last;
+          if (close !== undefined && entry.last && atTaiwanClose(entry.last.quote, close)
+              && (!atTaiwanClose(value?.quote, close) || (entry.last.taiwanRange?.asOf === close && value?.taiwanRange?.asOf !== close))) {
+            // Carry prices, never a previous response's optional access hint.
+            value = { ...entry.last, listedFlow: value?.listedFlow };
+          }
           if (!value) {
             for (const options of entry.listeners.values()) options.onError?.();
             continue;

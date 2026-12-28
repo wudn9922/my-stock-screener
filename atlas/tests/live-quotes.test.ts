@@ -185,14 +185,16 @@ describe('LiveQuoteFeed', () => {
       Object.assign(data.chart.result[0]!.meta,{currency:'TWD',exchangeTimezoneName:'Asia/Taipei',
         regularMarketDayHigh:price+1,regularMarketDayLow:price-1,
         regularMarketTime:Date.parse('2026-12-28T'+(final?'13:30':'13:12')+':00+08:00')/1000});
-      return Response.json({results:{[ticker]:data}});
+      return Response.json({results:{[ticker]:data},listedFlow:final});
     });
     const stop = feed.subscribe(ticker,()=>{}, {awaitTaiwanClose:true});
     await advance(300);
+    expect(feed.latest(ticker)?.listedFlow).toBe(true);
     await advance(LIVE_INTERVAL_MS);
     expect(urls).toHaveLength(2);
     expect(feed.latest(ticker)?.quote?.price).toBe(295.5);
     expect(feed.latest(ticker)?.bars.at(-1)?.close).toBe(295.5);
+    expect(feed.latest(ticker)?.listedFlow).toBeUndefined();
     stop();
   });
 

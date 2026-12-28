@@ -53,6 +53,8 @@ export interface Quote {
   changePercent: number;
   /** Timestamp of the latest bar represented by this quote. */
   asOf: number;
+  /** Taiwan daily fallback: this is a bar timestamp, not a vendor-reported trade. */
+  dailyBucketTime?: true;
   source?: string;
   dataState?: DataState;
   retrievedAt?: number;

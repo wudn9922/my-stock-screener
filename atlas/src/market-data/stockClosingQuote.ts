@@ -2,10 +2,15 @@ import { marketCalendar, type CalendarSession } from './MarketCalendar';
 import type { BarResult, Quote, Timeframe } from './MarketDataProvider';
 import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionDate, type MarketProfile } from './MarketProfile';
 
+/** A vendor daily-bucket stamp alone is not a closing print. */
+export function atTaiwanClose(quote: Pick<Quote, 'asOf' | 'dailyBucketTime'> | null | undefined, close: number) {
+  return quote?.asOf === close && !quote.dailyBucketTime;
+}
+
 /** Prefer a certified auction even if a later packet carries an after-hours timestamp. */
 export function newestStockQuote(feed: Quote | null | undefined, fallback: Quote | null | undefined, close?: number | null) {
-  if (close != null && fallback?.asOf === close && feed?.asOf !== close) return fallback;
-  if (close != null && feed?.asOf === close) return feed;
+  if (close != null && feed && atTaiwanClose(feed, close)) return feed;
+  if (close != null && fallback && atTaiwanClose(fallback, close)) return fallback;
   return feed && (!fallback || feed.asOf >= fallback.asOf) ? feed : fallback ?? null;
 }
 
@@ -18,9 +23,9 @@ export function taiwanCloseDue(profile: MarketProfile, now: number, session?: Ca
   return now >= close ? close : null;
 }
 
-export function waitingForStockClose(quote: Pick<Quote, 'asOf'> | null, profile: MarketProfile, now: number, session?: CalendarSession | null) {
+export function waitingForStockClose(quote: Pick<Quote, 'asOf' | 'dailyBucketTime'> | null, profile: MarketProfile, now: number, session?: CalendarSession | null) {
   const close = taiwanCloseDue(profile, now, session);
-  return close !== null && quote?.asOf !== close;
+  return close !== null && !atTaiwanClose(quote, close);
 }
 
 /**

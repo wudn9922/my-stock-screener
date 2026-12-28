@@ -67,28 +67,34 @@ test('2382: 13:46 shows the 13:12 print and provisional candle until the confirm
   await mockMarketLogin(page);
   await mockSite(page);
   await page.route('**/report/market-calendar.json',r=>r.fulfill({contentType:'application/json',body:calendar}));
-  function sample(phase: 'stale' | 'price-only' | 'range') {
+  type Phase = 'no-print-time' | 'stale' | 'price-only' | 'range';
+  function sample(phase: Phase) {
     const payload = yahooChart(ticker, '1d'), r = payload.chart.result[0]!;
     const final = phase === 'range', close = final ? 295.5 : 286;
     r.timestamp = [stamp(previous,'09:00'),stamp(day,'09:00')];
     Object.assign(r.meta, {symbol:ticker,currency:'TWD',exchangeTimezoneName:'Asia/Taipei',
       regularMarketTime: stamp(day, phase === 'stale' ? '13:12' : '13:30'), regularMarketPrice:phase === 'stale' ? 286 : 295.5,chartPreviousClose:296,
       ...(final ? {atlasLiveSource:'twse-mis'} : {})});
+    if (phase === 'no-print-time') Reflect.deleteProperty(r.meta, 'regularMarketTime');
     r.indicators.quote = [{open:[297,290.5],high:[298,final?295.5:294],low:[295,284.5],close:[296,close],volume:[10000,30000]}];
     return payload;
   }
-  let phase: 'stale' | 'price-only' | 'range' = 'stale', closeReads = 0;
+  let phase: Phase = 'no-print-time', closeReads = 0;
   await page.route('**/functions/v1/market-chart**',async route => {
     const q = new URL(route.request().url()).searchParams;
     if (q.get('quotes')?.split(',').includes(ticker)) {
       if(q.get('twClose')?.split(',').includes(ticker)) closeReads++;
       return route.fulfill({json:{results:{[ticker]:sample(phase)},errors:{}}});
     }
-    return q.get('symbol')===ticker && q.get('interval')==='1d' ? route.fulfill({json:sample('stale')}) : route.fallback();
+    return q.get('symbol')===ticker && q.get('interval')==='1d' ? route.fulfill({json:sample('no-print-time')}) : route.fallback();
   });
   await page.goto('./?page=chart&symbol=2382.TW&tf=1D');
   const quote = page.getByTestId('header-quote'), provisional = page.getByTestId('provisional-tw-daily');
   await expect(quote).toContainText('286.00');
+  await expect(page.getByText('收盤價尚未取得 · 12/28 日線，成交時間未確認', {exact:true}).filter({visible:true}).last()).toBeVisible();
+  await expect.poll(()=>closeReads).toBeGreaterThan(0);
+  phase = 'stale';
+  await page.clock.fastForward(61_000);
   await expect(page.getByText('收盤價尚未取得 · 13:12 報價', {exact:true}).filter({visible:true}).last()).toBeVisible();
   await expect(provisional).toContainText('今日 K 棒暫定');
   await expect(page.getByTestId('ohlc-header')).toContainText('C 286.00');
@@ -96,7 +102,7 @@ test('2382: 13:46 shows the 13:12 print and provisional candle until the confirm
   phase = 'price-only';
   await page.clock.fastForward(61_000);
   await expect(quote).toContainText('295.50');
-  await expect(provisional).toBeVisible();
+  await expect(provisional).toContainText('尚待完整日線（開高低收）');
   await expect(page.getByTestId('ohlc-header')).toContainText('C 286.00');
   phase = 'range';
   await page.clock.fastForward(61_000);
