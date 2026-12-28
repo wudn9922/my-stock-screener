@@ -137,8 +137,11 @@ def apply_basis(document, facts, cik, today):
     return (checked, changes) if changes else None
 
 
+ARCHIVED_RULES = 2  # also check the two-statement, repeatedly filed annual unit proof
+
+
 def audit_off_roster(index, listed, out, tickers, archive, now, clock, stop, checkpoint):
-    """Correct attribution ONLY on existing off-roster documents. No request, new listing, field fill or EPS change."""
+    """Correct proved attribution/annual scaling on existing off-roster documents. No request, new listing, field fill or EPS change."""
     today = now.date()
     last = fin.parse_day(checkpoint.get("doneOn"))
     if last and (today - last).days < SETTLED_DAYS:
@@ -216,6 +219,7 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
                  for key, entry in known.items() if isinstance(entry, dict)}
     archived_checkpoint = dict(previous.get("archivedAttribution") or {}) if (
         isinstance(previous, dict) and previous.get("olderRules") == OLDER_RULES
+        and previous.get("archivedRules") == ARCHIVED_RULES
         and isinstance(previous.get("archivedAttribution"), dict)) else {}
     observations = index.get("currencyObservations") if isinstance(index.get("currencyObservations"), dict) else {}
     caps, newest = market_caps(report), newest_reports(report, today)
@@ -248,6 +252,7 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
                         "run": stats, "files": dict(sorted(files.items()))}
         if archived_checkpoint:
             index[STATE]["archivedAttribution"] = archived_checkpoint
+            index[STATE]["archivedRules"] = ARCHIVED_RULES
         write_atomic(str(out / "index.json"), index)
 
     def store(key, updated, log, rebuilt=False, source="SEC"):

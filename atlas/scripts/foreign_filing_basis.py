@@ -218,6 +218,65 @@ class Ledger:
                     changes["revenue"] = (v, self.receipt([*peers, *partial], "bank-total-not-contract-line", alt))
         return changes
 
+    def exact_income_identity(self, row, value):
+        return value is not None and any(row.get(c) is not None and row.get(g) is not None
+                                         and value == row[c] + row[g]
+                                         for c in self.names["costOfRevenue"] for g in self.names["grossProfit"])
+
+    def archived_scale(self, end, current):
+        """Retired ticker: no inferred/null replacements. Require the same two annual
+        accessions to prove identical 1000x mismatches on BOTH income and balance sheets."""
+        amounts = self.annual(end, current, banking=False)
+        if any(field not in amounts for field in ("revenue", "totalAssets")):
+            return {}
+        if not all(amounts[f][0] is not None and current[f] == 1000 * amounts[f][0]
+                   and amounts[f][1]["why"] == "repeated-filed-total-and-identity"
+                   for f in ("revenue", "totalAssets")):
+            return {}
+        accessions = set(amounts["revenue"][1]["accessions"]) & set(amounts["totalAssets"][1]["accessions"])
+        sales, assets = amounts["revenue"][0], amounts["totalAssets"][0]
+        exact = {k[2] for k, row in self.rows_for(end, "annual")
+                 if row.get(amounts["revenue"][1]["concept"]) == sales and self.exact_income_identity(row, sales)}
+        annual = {k[2] for k, row in self.rows_for(end, "annual", instant=True)
+                  if k[2] in accessions & exact and self.forms[k[2]] in self.basis.annual_forms
+                  and row.get(amounts["totalAssets"][1]["concept"]) == assets
+                  and row.get(OTHER[self.basis.taxonomy][0]) == assets}
+        if len(annual) < 2:
+            return {}
+        return {f: (v, proof) for f, (v, proof) in amounts.items()
+                if v is not None and current[f] == 1000 * v
+                and len(annual.intersection(proof["accessions"])) >= 2}
+
+    def following_recast(self, section, i, proof):
+        """Do not compare a repaired annual total with a subsequently recast segment.
+        Require a filed identity for each total and nonzero discontinued earnings in the later filing."""
+        ends, values = section["end"], section["values"]["revenue"]
+        if i + 1 == len(ends) or not values[i + 1]:
+            return None
+        end, after = map(date.fromisoformat, ends[i:i + 2])
+        if not 340 <= (after - end).days <= 390:
+            return None
+        tag = proof["concept"]
+
+        def statements(day):
+            return {k[2]: row for k, row in self.rows_for(day, "annual")
+                    if self.forms[k[2]] in self.basis.annual_forms and row.get(tag)
+                    and self.exact_income_identity(row, row[tag])}
+
+        base, following = statements(end), statements(after)
+        selected = values[i + 1]
+        if any(a in following and row[tag] == values[i] and following[a][tag] == selected
+               for a, row in base.items()):
+            return None  # already printed together: no need for a boundary
+        first = [a for a in proof["accessions"] if a in following and following[a][tag] != selected]
+        later = [a for a, row in following.items() if row[tag] == selected and
+                 any(row.get(n) for n in self.scope_tags) and
+                 any(self.filings[a] > self.filings[b] for b in first)]
+        if later:
+            return {"end": after.isoformat(), "value": selected, "accession": min(later),
+                    "priorAccession": min(first)}
+        return None
+
     def crossed(self, day, field, held):
         """Positive figures can be wrong too. Fingerprint the exact FY/YTD minus differently filed YTD.
         Different accession ALONE is not proof the vendor subtracted: require a materially restated
@@ -322,8 +381,9 @@ def apply(document, payload, basis, cik, seen, *, fresh_seed=False, archived_att
             day = date.fromisoformat(end)
             current = {k: v[i] for k, v in section.get("values", {}).items()}
             changes = {}
-            if freq == "annual" and not archived_attribution:
-                changes = ledger.annual(day, current, banking)
+            if freq == "annual":
+                changes = (ledger.archived_scale(day, current) if archived_attribution
+                           else ledger.annual(day, current, banking))
             elif freq == "quarterly" and not archived_attribution:
                 # An untagged vendor quarter is not presumed derived just because it is large or negative.
                 # Require a contradicting direct disclosure, or a documented perimeter break PLUS unsupported
@@ -385,6 +445,12 @@ def apply(document, payload, basis, cik, seen, *, fresh_seed=False, archived_att
                 if new is not None and field_src.get(field, row_src) != "sec":
                     sources = section.setdefault("fieldSrc", [None] * len(section["end"]))
                     sources[i] = {**(sources[i] or {}), field: "sec"}
+                if (field == "revenue" and freq == "annual" and archived_attribution
+                        and proof["why"] == "repeated-filed-total-and-identity"):
+                    boundary = ledger.following_recast(section, i, proof)
+                    if boundary:
+                        proof = {**proof, "followingRecast": boundary}
+                        mark_before_recast(section, i, end, boundary, new)
                 this_kind = attribution.KIND if field == scope_field and scope is not None else KIND
                 result.append({"kind": this_kind, "period": freq, "end": end, "field": field,
                                "old": old, "new": new, "seen": seen, **proof})
@@ -395,6 +461,30 @@ def apply(document, payload, basis, cik, seen, *, fresh_seed=False, archived_att
         history.extend(r for r in result if (r["period"], r["end"], r["field"], r["old"], r["new"],
                                              r["currency"]) not in known)
     return result
+
+
+def mark_before_recast(series, i, end, boundary, new):
+    # Scope groups are the existing YoY gate for BOTH the financial page and screener.
+    # Prefix the older side of this one boundary, preserving any existing finer distinctions.
+    code = f"pre-recast:{end}"
+    ends = series["end"]
+    sales = series["values"]["revenue"]
+    applicable = (i + 1 < len(ends) and ends[i + 1] == boundary["end"] and
+                  sales[i] == new and sales[i + 1] == boundary["value"])
+    marks = series.get("yearBasis")
+    if not applicable and not marks:
+        return
+    if not marks:
+        marks = series["yearBasis"] = [None] * len(ends)
+    for j in range(i + 1):
+        mark = dict(marks[j] or {})
+        parts = (mark.pop("revenueScope", "") or "").split("|")
+        scopes = [p for p in parts if p and p != code]
+        if applicable:
+            scopes.append(code)
+        if scopes:
+            mark["revenueScope"] = "|".join(sorted(scopes))
+        marks[j] = mark or None
 
 
 def retain(document, previous=None):
@@ -418,4 +508,6 @@ def retain(document, previous=None):
                 sources = series.setdefault("fieldSrc", [None] * len(series["end"]))
                 sources[i] = {**(sources[i] or {}), r["field"]: "sec"}
             column[i] = r["new"]
+        if r.get("field") == "revenue" and r.get("followingRecast") and column:
+            mark_before_recast(series, i, r["end"], r["followingRecast"], r["new"])
     attribution.retain_pending(document, previous)

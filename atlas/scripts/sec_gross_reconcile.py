@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import re
 
 import filing_gross_profit as gp
+import fiscal_reconcile
 import sec_legacy_total_sales as legacy
 
 REVENUE = tuple(dict.fromkeys((*gp.TOTALS, *legacy.TOTAL, *legacy.LEGACY)))
@@ -321,10 +322,79 @@ def restore(document, cik=None):
     return changed
 
 
+def gross_holds(document):
+    """Previous unsuccessful gross checks can select a row, never certify a price or scope."""
+    result = {}
+    for r in (document.get("quality") or {}).get("revisions", ()):
+        if r.get("kind") != KIND or r.get("field") != "grossProfit":
+            continue
+        key = r.get("period"), r.get("end")
+        result.pop(key, None)  # a later correction/hold supersedes the old one
+        observed = r.get("observed")
+        if (not r.get("strictGross") and r.get("decision") == "unverified"
+                and r.get("reason") in {"conflicting-filings", "no-matching-filing-scope"}
+                and r.get("new") is None and isinstance(observed, list) and len(observed) == 3
+                and r.get("old") == observed[2] and gp.suspect(observed[0], observed[2])
+                and observed[2] > observed[0] * 1.02 and r.get("currency") == document.get("currency")):
+            result[key] = r
+    return result
+
+
+def held_sales_proof(cik, filings, vals, op, ni, currency, standard):
+    """The withheld gross is only a lead. Require two independent *stored* scope anchors
+    on the same filing as the direct sales bridge. Never republish its gross or fill blanks."""
+    global_proof = decide(cik, filings, vals, op, ni, currency, standard)
+    changes = dict(global_proof.changes)
+    if not changes or "revenue" not in changes or not changes.keys() <= {"revenue", "costOfRevenue"}:
+        return Evidence("other", global_proof.reason if not changes else "no-proven-sales-correction")
+    if any(not gp.number(value) or not gp.number(vals[FIELDS.index(field)]) for field, value in changes.items()):
+        return Evidence("other", "no-proven-sales-correction")
+    if not gp.number(op) or not gp.number(ni):
+        return Evidence("other", "missing-independent-income-anchors")
+    for key, facts in sorted(filings.items(), key=lambda entry: entry[0][-1]):
+        tax, unit, _, _ = key
+        if unit != currency:
+            continue
+        # Parent income is not necessarily consolidated ProfitLoss or the EPS numerator.
+        parent = "NetIncomeLoss" if tax == "us-gaap" else "ProfitLossAttributableToOwnersOfParent"
+        if facts.get(OP) != {op} or facts.get(parent) != {ni}:
+            continue
+        same = decide(cik, {key: facts}, vals, op, ni, currency, standard)
+        if same.changes != global_proof.changes:
+            continue
+        if (same.reason != "same-filing-double-unit-bridge"
+                and not (vals[0] in legacy.values(facts, REVENUE) or has_component(facts, vals[0]))):
+            continue
+        # Cite one equivalent same-filing witness; do not undo the existing gross hold.
+        return receipt(cik, key, same.category, same.reason, same.changes,
+                       dict((*same.inputs, (OP, op), (parent, ni))).items())
+    return Evidence("other", "no-cofiled-sales-and-income-anchors")
+
+
+def refresh_existing_year_holds(document, facts, day, years):
+    """The yearly gate precedes this final gate. Refresh only the reason on an existing
+    revenue comparison hold, using its own canonical classifier; never copy financial values."""
+    if not years:
+        return False
+    reviewed, _ = fiscal_reconcile.reconcile(document, facts, day)
+    changed = False
+    for kind in ("annual", "quarterly"):
+        series = document.get(kind) or {}
+        for i, mark in enumerate(series.get("yearBasis") or ()):
+            if not mark or not mark.get("revenue") or gp.cell(series, "fy", i) not in years:
+                continue
+            after = gp.cell(reviewed[kind], "yearBasis", i) or {}
+            if after.get("revenue") and after["revenue"] != mark["revenue"]:
+                mark["revenue"] = after["revenue"]
+                changed = True
+    return changed
+
+
 def review(document, cik, archive, day, prior=None, guarded=False, financial=False, incoming=None):
     """Existing unresolved pairs are retained; new/changed pairs cannot leak through publication."""
     changed = restore(document, cik)
     events, rows = [], []
+    holds, rechecks, changed_years = gross_holds(document), set(), set()
     currency, standard = document.get("currency"), document.get("standard")
     for kind in ("annual", "quarterly"):
         sec = document.get(kind) or {}
@@ -339,7 +409,15 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
             refused = guarded and bad(came) and came != old_vals and vals in (came, (*came[:2], None))
             upstream = gp.cell(sec, "grossInput", i)
             raw_vals = (upstream or {}).get("values") if isinstance(upstream, dict) else None
-            if (guarded and isinstance(raw_vals, list) and len(raw_vals) == 3
+            held = holds.get((kind, end))
+            observation = tuple(held["observed"]) if held and held.get("asOf") == asof else None
+            if (observation and vals[2] is None and vals[:2] == observation[:2]
+                    and (not upstream or raw_vals == list(observation)
+                         and upstream.get("asOf") == asof and upstream.get("currency") == currency)
+                    and (not guarded or old_vals in (observation, vals))):
+                rows.append((kind, sec, i, end, observation, vals, refused))
+                rechecks.add((kind, end))
+            elif (guarded and isinstance(raw_vals, list) and len(raw_vals) == 3
                     and gp.number(raw_vals[0]) and gp.number(raw_vals[2]) and raw_vals[2] > raw_vals[0]):
                 rows.append((kind, sec, i, end, tuple(raw_vals), vals, refused))
             elif refused:
@@ -370,7 +448,8 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
             # Existing, independently confirmed financial-statement-format rule.
             proof = Evidence("special", "financial-statement-no-gross-line", (("grossProfit", None),))
         else:
-            proof = decide(cik, indexed.get((kind, asof), {}), vals,
+            evaluate = held_sales_proof if (kind, end) in rechecks else decide
+            proof = evaluate(cik, indexed.get((kind, asof), {}), vals,
                            gp.cell(sec.get("values", {}), "operatingIncome", i),
                            gp.cell(sec.get("values", {}), "netIncome", i), currency, standard)
         events.append({"symbol": document["symbol"], "market": "foreign" if document.get("foreignReporter") else "US",
@@ -378,6 +457,11 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
                        "field": proof.changes[0][0] if proof.changes else "", "after": proof.changes[0][1] if proof.changes else "",
                        "category": proof.category, "reason": proof.reason, "source": proof.source,
                        "tags": "|".join(t for t, _ in proof.inputs), "filedInputs": "|".join(str(v) for _, v in proof.inputs)})
+        if (kind, end) in rechecks and not proof.changes:
+            # Keep the explicit existing hold, but do record why the sales recheck had no proof.
+            if upstream:
+                changed = drop_receipt(sec, i)
+            continue
         # The current pair makes sense: another step already proved the total, or the gross profit was blanked.
         # Only an exact same-filing answer may replace it; a missing proof never brings the refuted figures back.
         if current != vals and not bad(current) and not refused and (not proof.changes or any(v is None for _, v in proof.changes)):
@@ -398,8 +482,14 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
         if proof.changes:
             # Resolve only the proved cells. If an upstream import already
             # changed the suspect old pair, do not accept its other guesses.
-            target = dict(zip(FIELDS, vals, strict=True))
+            if ((kind, end) in rechecks and kind == "quarterly" and (gp.cell(sec, "yearBasis", i) or {}).get("revenue")
+                    and (fy := gp.cell(sec, "fy", i)) is not None):
+                changed_years.add(fy)
+            retained = current if (kind, end) in rechecks else vals
+            target = dict(zip(FIELDS, retained, strict=True))
             target.update(proof.changes)
+            if current[2] is None and (kind, end) in holds and "grossProfit" not in dict(proof.changes):
+                target["grossProfit"] = None
             if current != vals:
                 for field, value in target.items():
                     if gp.cell(sec["values"], field, i) != value:
@@ -458,6 +548,7 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
             if not any(marks):
                 sec.pop("grossReview")
             changed = True
+    changed = refresh_existing_year_holds(document, raw, day, changed_years) or changed
     for block in document.get("earlier") or ():
         if not isinstance(block, dict) or block.get("currency") is None:
             continue
