@@ -672,6 +672,28 @@ class DataStatusTests(unittest.TestCase):
         twse = evaluate(chips[0], no_status, at)
         self.assertEqual((twse["status"], twse["dataDate"]), ("missing", "2026-10-28"))
 
+    def test_tw_warning_uses_only_its_own_date_and_expires_at_the_next_taiwan_close(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "docs/report/breakout-warning.json"
+            report.parent.mkdir(parents=True)
+
+            def tw_row(at, markets):
+                report.write_text(json.dumps({"generatedAt": at, "markets": markets}))
+                sources = build(directory, now(at))["sources"]
+                return next(row for row in sources if row["id"] == "breakout-warning-tw")
+
+            markets = {"tw": {"asOf": "2026-12-24"}, "us": {"asOf": "2026-12-28"}}
+            # Dec 25 was an exchange holiday; Monday does not count before 13:30 Taipei.
+            before = tw_row("2026-12-28T05:29:59Z", markets)
+            self.assertEqual((before["expectedDate"], before["status"]), ("2026-12-24", "ok"))
+            expired = tw_row("2026-12-28T05:30:00Z", markets)
+            self.assertEqual((expired["dataDate"], expired["expectedDate"], expired["lagTradingDays"], expired["status"]),
+                             ("2026-12-24", "2026-12-28", 1, "stale"))
+            self.assertIn("2026-12-24", expired["reason"])
+            markets["tw"]["asOf"] = "2026-12-28"
+            self.assertEqual(tw_row("2026-12-28T09:56:00Z", markets)["status"], "ok")
+            self.assertEqual(tw_row("2026-12-28T09:56:00Z", {"us": markets["us"]})["status"], "missing")
+
     def test_us_themes_and_warning_measure_from_last_closed_exchange_session(self):
         sources = {s.id: s for s in SOURCES}
         for key in ("themes-us", "breakout-warning-us"):

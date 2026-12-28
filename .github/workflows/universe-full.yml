@@ -409,9 +409,12 @@ jobs:
 
       - name: Pin the public nightly Taiwan inputs to this universe attempt
         id: nightly_inputs
-        if: always() && !cancelled() && github.event_name == 'workflow_run' && steps.universe_collect.outcome == 'success' && steps.archive_stage.outcome == 'success' && steps.archive_instrument_stage.outcome == 'success' && steps.breadth_full.outcome == 'success' && steps.notice_soft_07.outcome == 'success' && steps.publish_generated.outcome == 'success'
+        if: always() && !cancelled() && github.event_name == 'workflow_run' && steps.universe_collect.outcome == 'success' && steps.archive_stage.outcome == 'success' && steps.archive_instrument_stage.outcome == 'success' && steps.breadth_full.outcome == 'success' && steps.publish_generated.outcome == 'success'
         continue-on-error: true
-        run: python -m scripts.nightly_market_slices stage --source "$RUNNER_TEMP/nightly-market-inputs"
+        # Only the warning slice depends on the optional warning producer.
+        env:
+          WARNING_OUTCOME: ${{ steps.notice_soft_07.outcome }}
+        run: python -m scripts.nightly_market_slices stage --source "$RUNNER_TEMP/nightly-market-inputs" --warning-outcome "$WARNING_OUTCOME"
 
       - name: Transfer the exact nightly market inputs
         id: nightly_inputs_transfer

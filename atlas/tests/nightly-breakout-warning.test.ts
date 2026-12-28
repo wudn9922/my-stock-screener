@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { parseNightlyMarketSlices } from '../src/report/nightlyMarketSlices';
 import { applyNightlyBreakoutWarning, parseBreakoutWarning } from '../src/report/breakoutWarning';
 
 const params = { windowDays: 21, observationDays: 5, minSignals: 15, rule: 'hold5', percentileWindow: 504, percentileMinValid: 252,
@@ -28,4 +29,13 @@ it('upgrades only Taiwan from the verified nightly breakout slice, not different
   expect(applyNightlyBreakoutWarning(prior, { ...slice, breakoutWarning: {
     ...slice.breakoutWarning, params: { ...params, horizonDays: 20 },
   } })).toBe(prior);
+});
+
+it('keeps the canonical dated warning while using nightly RS without a verified warning', () => {
+  const prior = parseBreakoutWarning(payload);
+  const overlay = parseNightlyMarketSlices({ version: 1, asOf: '2026-11-20', breadth: {}, breakoutWarning: null,
+    rs: { benchmark: '^TWII', ranks: { '2330.TW': 83 } } });
+  expect(overlay?.rs.ranks['2330.TW']).toBe(83);
+  expect(applyNightlyBreakoutWarning(prior, overlay)).toBe(prior);
+  expect(prior.data?.markets.tw?.asOf).toBe('2026-11-19');
 });

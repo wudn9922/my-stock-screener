@@ -114,8 +114,16 @@ class TestNightlyMarketSlices(TestCase):
             {step.get("name") for step in parent["jobs"]["build"]["steps"]}))
         guard = yaml.safe_load((workflows / "upstream-publication.yml").read_text())
         self.assertIn(nightly.UPSTREAM_CHECK, {step.get("name") for step in guard["jobs"]["check"]["steps"]})
-        for producer in ("universe_collect", "archive_stage", "archive_instrument_stage", "breadth_full", "notice_soft_07", "publish_generated"):
+        for producer in ("universe_collect", "archive_stage", "archive_instrument_stage", "breadth_full", "publish_generated"):
             self.assertIn(f"steps.{producer}.outcome == 'success'", capture["if"])
+        self.assertNotIn("notice_soft_07", capture["if"])
+        self.assertEqual(capture["env"]["WARNING_OUTCOME"], "${{ steps.notice_soft_07.outcome }}")
+        self.assertIn('--warning-outcome "$WARNING_OUTCOME"', capture["run"])
+        by_id = {s.get("id"): s for s in parent["jobs"]["build"]["steps"]}
+        self.assertEqual(nightly.PRODUCER_STEPS, tuple(by_id[k]["name"] for k in
+                         ("publish_generated", "nightly_inputs", "nightly_inputs_transfer")))
+        self.assertTrue(by_id["notice_soft_07"]["continue-on-error"])
+        self.assertIn("steps.nightly_inputs.outputs.staged == 'true'", by_id["nightly_inputs_transfer"]["if"])
 
     def test_only_verified_nightly_attempt_in_taipei(self):
         self.assertEqual(nightly.resolve_day(event(), REPO), DAY)
@@ -243,6 +251,68 @@ class TestNightlyMarketSlices(TestCase):
             self.assertEqual(generated["rs"]["ranks"]["2000.TW"], generated["rs"]["ranks"]["2001.TW"])
             self.assertFalse(nightly.deliver(inputs, output, event(), REPO, now, active))
             self.assertEqual(nightly.read_json(output), generated)
+
+    def test_failed_optional_warning_still_transfers_and_publishes_current_breadth_and_rs(self):
+        parent = event(name="Daily Stock Screener", path=".github/workflows/schedule.yml", event="schedule")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            active, inputs, output = root / "active", root / "pinned", root / "output"
+            docs = reports()
+            # A fresh bundle (e.g. US advanced) must not re-date an old TW warning.
+            docs["breakout-warning.json"]["markets"]["tw"]["asOf"] = "2026-12-14"
+            fill(active, docs)
+            old_warning = (active / "breakout-warning.json").read_bytes()
+            payload = root / "event.json"
+            env = {"GITHUB_EVENT_PATH": str(payload), "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": REPO,
+                   "GITHUB_RUN_ID": "41", "GITHUB_RUN_ATTEMPT": "2"}
+            args = ["--source", str(inputs), "--report-dir", str(active)]
+            nightly.write_json(payload, parent)
+            with (patch.dict("os.environ", env),
+                  patch("sys.argv", ["nightly", "stage", *args, "--warning-outcome", "failure"])):
+                nightly.main()
+            self.assertEqual(output.read_text(), "staged=true\n")
+            self.assertFalse((inputs / "breakout-warning.json").exists())
+            self.assertIs(nightly.read_json(inputs / "inputs.json")["includesBreakoutWarning"], False)
+            sources, jobs_path, _ = actions_sources(event(), built=True)
+            sources[jobs_path]["jobs"][2]["steps"].append({"name": "Build breakout achievement-rate warning",
+                                                           "status": "completed", "conclusion": "failure"})
+            self.assertEqual(nightly.upstream_artifact(event(), REPO, sources.__getitem__), 17101254450)
+            nightly.write_json(payload, event())
+            with (patch.dict("os.environ", env), patch("sys.argv", ["nightly", "publish", *args]),
+                  patch.object(nightly, "datetime", wraps=nightly.datetime) as clock):
+                clock.now.return_value = timestamp("2026-12-15T10:01:00Z")
+                nightly.main()
+            self.assertEqual(output.read_text().splitlines(), ["staged=true", "ready=true"])
+            result = nightly.read_json(active / "nightly-market-slices.json")
+            self.assertIsNone(result["breakoutWarning"])
+            self.assertEqual(result["breadth"]["markets"]["tw"]["asOf"], DAY)
+            self.assertEqual(result["rs"]["ranks"]["6488.TWO"], 96)
+            self.assertEqual((active / "breakout-warning.json").read_bytes(), old_warning)
+
+    def test_optional_warning_never_waives_other_inputs_or_a_promised_warning(self):
+        parent = event(name="Daily Stock Screener", path=".github/workflows/schedule.yml", event="schedule")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            active, inputs = root / "active", root / "inputs"
+            docs = reports()
+            for name, alter in (
+                ("breadth.json", lambda d: d["markets"]["tw"]["segments"]["all"].update(count=7)),
+                ("universe.json", lambda d: d["markets"]["TW"].update(rows=[])),
+            ):
+                with self.subTest(name=name):
+                    damaged = deepcopy(docs)
+                    alter(damaged[name])
+                    fill(active, damaged)
+                    with self.assertRaisesRegex(ValueError, "[Cc]omplete"):
+                        nightly.stage(parent, REPO, 41, 2, active, inputs, include_warning=False)
+                    self.assertFalse(inputs.exists())
+            fill(active, docs)
+            nightly.stage(parent, REPO, 41, 2, active, inputs)
+            (inputs / "breakout-warning.json").unlink()
+            now = timestamp("2026-12-15T10:01:00Z")
+            with self.assertRaisesRegex(ValueError, "pinned manifest"):
+                nightly.deliver(inputs, root / "new.json", event(), REPO, now, active)
+            self.assertFalse((root / "new.json").exists())
 
     def test_current_tw_with_retained_us_is_publishable_but_not_same_day_retained_tw(self):
         with tempfile.TemporaryDirectory() as directory:
