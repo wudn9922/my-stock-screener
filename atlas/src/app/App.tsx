@@ -1631,7 +1631,14 @@ export function App({
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
   const showExtendedQuote = !pendingUsDaily && market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactIsClosed = compactLiveStatus?.startsWith('已收盤');
-  const compactLiveShort = compactLiveStatus
+  const twPendingStamp = compactLiveStatus?.startsWith('收盤價尚未取得 · ');
+  // A pending stamp already names its basis. On phones avoid repeating 最近報價 and
+  // keep both the date and actual trade time when the most recent print is older.
+  const compactTwStamp = !twPendingStamp || !headerQuote ? compactLiveStatus : headerQuote.dailyBucketTime
+    ? `待收盤價 · ${formatDateTime(headerQuote.asOf, false).slice(5)} 時間未明`
+    : calendarDate(headerQuote.asOf, market) !== today
+      ? `待收盤價 · ${formatDateTime(headerQuote.asOf).slice(5)} 報價` : compactLiveStatus;
+  const compactLiveShort = compactTwStamp
     ?.replace(/^已收盤 · 尚待收盤價（最近報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北）$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
     .replace(/\s+·\s*$/, '')
@@ -1641,6 +1648,7 @@ export function App({
       showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
   const stampLabelsClosingPrice = compactQuoteState === '收盤價' && !pendingStockClose && !showTaiwanQuoteLoading
     && compactIsClosed && compactLiveShort?.includes('收盤');
+  const stampIncludesQuoteState = stampLabelsClosingPrice || twPendingStamp;
   const referenceSource = currentSeries && result ? referenceQuoteSource(symbol, tf, result, clockNow) : null;
   const sourceInfo = !currentSeries ? <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>
     : referenceSource ? <div key="reference" className="data-source-slot"><div className="data-source" data-testid="source-label" title={referenceSource}>{referenceSource}</div></div>
@@ -1724,7 +1732,7 @@ export function App({
           <div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote" title={closedUsDaily ? `紐約交易日 ${closedUsDaily.day} 收盤` : undefined}>
             {/* The compact timestamp already supplies the visual label. Keep the basis
                 associated with the announced price even after the timestamp arrives. */}
-            {stampLabelsClosingPrice && <span className="sr-only" data-testid="chart-data-state">{compactQuoteState}</span>}
+            {stampIncludesQuoteState && <span className="sr-only" data-testid="chart-data-state">{compactQuoteState}</span>}
             <b>{formatPrice(headerPrice, asset?.precision)}</b>
             <span>
               {headerChange !== null ? `${headerChange > 0 ? '▲ ' : headerChange < 0 ? '▼ ' : ''}${formatHeaderChange(Math.abs(headerChange), market.market)} (${formatPercent(headerChangePercent)})` : ''}
@@ -1732,8 +1740,8 @@ export function App({
             <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{unit}</small>
           </div>
           {worldSnapshot}
-          <div className={compactLiveStatus?.startsWith('已收盤 · 尚待收盤價') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
-            {!stampLabelsClosingPrice && <span className="ws-meta-item">{compactQuoteBadge}</span>}
+          <div className={twPendingStamp || compactLiveStatus?.startsWith('已收盤 · 尚待收盤價') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
+            {!stampIncludesQuoteState && <span className="ws-meta-item">{compactQuoteBadge}</span>}
             {compactLiveStatus !== null && (
               <span className="ws-meta-item">
                 {compactIsClosed ? <span className="ws-live-short" data-testid="live-time" title={compactLiveStatus}>{compactLiveShort}</span>

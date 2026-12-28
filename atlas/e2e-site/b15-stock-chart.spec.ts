@@ -91,11 +91,15 @@ test('2382: 13:46 shows the 13:12 print and provisional candle until the confirm
   await page.goto('./?page=chart&symbol=2382.TW&tf=1D');
   const quote = page.getByTestId('header-quote'), provisional = page.getByTestId('provisional-tw-daily');
   await expect(quote).toContainText('286.00');
-  await expect(page.getByText('收盤價尚未取得 · 12/28 日線，成交時間未確認', {exact:true}).filter({visible:true}).last()).toBeVisible();
+  const compactHeader = await page.locator('.ws-header-compact').isVisible();
+  await expect(page.getByTestId('live-time').filter({hasText:'收盤價尚未取得 · 12/28 日線，成交時間未確認'}).last()).toBeAttached();
+  if (compactHeader) await expect(page.locator('.ws-live-short:visible')).toHaveText('待收盤價 · 12/28 時間未明');
+  else await expect(page.getByText('收盤價尚未取得 · 12/28 日線，成交時間未確認', {exact:true}).filter({visible:true}).last()).toBeVisible();
   await expect.poll(()=>closeReads).toBeGreaterThan(0);
   phase = 'stale';
   await page.clock.fastForward(61_000);
   await expect(page.getByText('收盤價尚未取得 · 13:12 報價', {exact:true}).filter({visible:true}).last()).toBeVisible();
+  if (compactHeader) await expect(page.locator('.ws-live-short:visible')).toHaveText('收盤價尚未取得 · 13:12 報價');
   await expect(provisional).toContainText('今日 K 棒暫定');
   await expect(page.getByTestId('ohlc-header')).toContainText('C 286.00');
   await expect.poll(()=>closeReads).toBeGreaterThan(0);
