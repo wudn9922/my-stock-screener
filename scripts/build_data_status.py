@@ -97,6 +97,8 @@ SOURCES = (
     Source("themes-us", "美股題材", "US", "themes.json", "asOf", calendar="XNYS", publish_minutes=0),
     Source("nightly-market-slices", "晚間市場指標（寬度／突破／RS）", "TW", "nightly-market-slices.json", "asOf",
            publish_minutes=4 * 60 + 30),
+    Source("breakout-warning-tw", "台股突破達成率警示", "TW", "breakout-warning.json", "markets.tw.asOf",
+           stale_after=1, publish_minutes=0),
     Source("breakout-warning-us", "美股突破達成率警示", "US", "breakout-warning.json", "markets.us.asOf",
            calendar="XNYS", publish_minutes=0),
     Source("themes-tw", "台股題材", "TW", "themes-tw.json", "asOf", publish_minutes=TW_PIPELINE_MINUTES),
