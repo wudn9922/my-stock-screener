@@ -515,6 +515,24 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
     expect(close.misCalls()[0]!.searchParams.get('ex_ch')).toBe('otc_o00.tw');
     expect(close.yahooSymbols()).toEqual(['2330.TW']);
   });
+  it('requests only an opted-in stock after close, accepts a real auction and preserves its time and OHLC', async () => {
+    const now = Date.parse('2026-12-28T13:46:00+08:00');
+    const row = {c:'2382',ex:'tse',d:'20261228',t:'13:30:00',z:'-',trade:{t:'13:30:00',z:'295.5'},o:'290.5',h:'295.5',l:'284.5',v:'300',y:'296'};
+    const request = 'quotes=2382.TW,2330.TW&twClose=2382.TW,9999.TW';
+    const h = harness({now, warrants:[row]});
+    const result = (await (await h.request(request)).json()).results['2382.TW'].chart.result[0];
+    expect(h.misCalls()[0]!.searchParams.get('ex_ch')).toBe('tse_2382.tw');
+    expect(result.meta).toMatchObject({atlasLiveSource:'twse-mis',regularMarketPrice:295.5,regularMarketTime:Date.parse('2026-12-28T13:30:00+08:00')/1000});
+    expect(result.indicators.quote[0].close.at(-1)).toBe(295.5);
+    expect(result.indicators.quote[0].high.at(-1)).toBe(295.5);
+    await h.request(request);
+    expect(h.misCalls()).toHaveLength(1);
+    const carried = harness({now, warrants:[{...row,trade:{t:'13:12:00',z:'286'}}]});
+    expect((await (await carried.request(request)).json()).results['2382.TW'].chart.result[0].meta.atlasLiveSource).toBeUndefined();
+    const expired = harness({now:Date.parse('2026-12-28T14:30:00+08:00'),warrants:[row]});
+    await expired.request(request);
+    expect(expired.misCalls()).toHaveLength(0);
+  });
   it.each([false, true])('does not classify OTC as Yahoo rate-limited in a mixed batch (MIS fails: %s)', async (misFails) => {
     // ^TWOII is beyond the initial six workers, where a prior Yahoo 429 otherwise
     // marks unstarted quotes rate_limited instead of calling Yahoo for them.

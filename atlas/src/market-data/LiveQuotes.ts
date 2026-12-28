@@ -1,5 +1,6 @@
 import type { Bar, BarResult, Quote } from './MarketDataProvider';
 import { normalizeSymbol } from './MarketDataProvider';
+import { waitingForStockClose } from './stockClosingQuote';
 import { calendarDate, calendarPeriodStart, getMarketProfile, marketDateTime, type MarketProfile } from './MarketProfile';
 import { normalizeYahooResponse, YAHOO_SOURCE } from './YahooNormalizer';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from './EdgeYahooProvider';
@@ -53,6 +54,8 @@ export interface LiveSubscriptionOptions {
   onError?: () => void;
   /** Chart entry may reuse a recent batch, but asks now if the retained quote is older. */
   freshOnSubscribe?: boolean;
+  /** Only the open Taiwan stock chart waits for the auction after the regular polling window. */
+  awaitTaiwanClose?: boolean;
   /** Minimum source refresh interval; the shortest active subscriber wins for this symbol. */
   minIntervalMs?: number;
 }
@@ -400,13 +403,20 @@ export class LiveQuoteFeed {
     if (calendar && !opening) await calendar;
     if (lifetime?.aborted || !this.visible()) return;
     const now = this.now();
+    const closeSymbols = new Set([...this.entries].flatMap(([symbol, entry]) => {
+      if (!/^\d{4,6}[A-Z]?\.TW(?:O)?$/.test(symbol) || ![...entry.listeners.values()].some(o => o.awaitTaiwanClose)) return [];
+      const profile = getMarketProfile(symbol), session = this.calendar.session(profile, now);
+      if (session === null) return [];
+      const close = session?.close ?? marketDateTime(calendarDate(now / 1000, profile), profile.sessionCloseMinutes, profile);
+      return now / 1000 < close + 3600 && waitingForStockClose(entry.last?.quote ?? null, profile, now / 1000, session) ? [symbol] : [];
+    }));
     const due = [...this.entries].filter(([symbol, entry]) =>
       now - entry.fetchedAt >= FRESH_MS &&
       // Opening still reads the last close once. Known closed sessions never
       // retry periodically, including an unsuccessful first quote request.
-      (!periodic || !this.loadCalendar || liveCalendarOpen(this.calendar, symbol, now) !== false) &&
+      (!periodic || !this.loadCalendar || liveCalendarOpen(this.calendar, symbol, now) !== false || closeSymbols.has(symbol)) &&
       (!entry.fetchedAt || (this.refreshRequested && now - entry.fetchedAt >= (this.minimumInterval(entry) > LIVE_INTERVAL_MS
-        ? Math.max(this.minimumInterval(entry), this.interval - 5000) : this.interval - 5000) && this.inSession(symbol, now))))
+        ? Math.max(this.minimumInterval(entry), this.interval - 5000) : this.interval - 5000) && (this.inSession(symbol, now) || closeSymbols.has(symbol)))))
       .map(([symbol]) => symbol);
     let failed = false;
     for (let i = 0; i < due.length; i += MAX_BATCH) {
@@ -420,7 +430,9 @@ export class LiveQuoteFeed {
       const signal = lifetime ? AbortSignal.any([controller.signal, lifetime]) : controller.signal;
       const timeout = setTimeout(() => controller.abort(new DOMException('Quote batch timed out', 'TimeoutError')), this.timeoutMs);
       try {
-        const response = await this.access.fetch(this.fetcher, quotesUrl(this.proxyUrl, batch), { headers: { Accept: 'application/json' }, signal });
+        const closes = batch.filter(symbol => closeSymbols.has(symbol));
+        const url = quotesUrl(this.proxyUrl, batch) + (closes.length ? '&twClose=' + closes.map(encodeURIComponent).join(',') : '');
+        const response = await this.access.fetch(this.fetcher, url, { headers: { Accept: 'application/json' }, signal });
         lifetime?.throwIfAborted();
         if (!response.ok) throw new Error(`quotes ${response.status}`);
         const body = (await response.json()) as { results?: Record<string, unknown>; errors?: Record<string, string>; listedFlow?: boolean };

@@ -262,6 +262,7 @@ async function quoteBatch(
   origin: string | null,
   value: string,
   listedFlow: boolean,
+  requestedCloses: string | null,
 ): Promise<Response> {
   const validation = validateQuotesRequest(value);
   if (!validation.ok) {
@@ -276,7 +277,9 @@ async function quoteBatch(
   const errors: Record<string, string> = {};
   const now = Date.now();
   // One MIS batch for the Taiwan members; Yahoo history and #224 fills run unchanged in parallel.
-  const taiwan = mis.get(validation.symbols);
+  // Intersect with the validated batch; the option cannot add another ticker/upstream.
+  const closeSymbols = new Set((requestedCloses ?? "").split(",").filter(symbol => validation.symbols.includes(symbol)));
+  const taiwan = mis.get(validation.symbols, closeSymbols);
   const otcClose = validation.symbols.includes(MIS_ONLY_QUOTE_SYMBOL) ? tpexIndexDaily(now) : null;
   const pending = validation.symbols.filter((symbol) => {
     // Filter before reading the Yahoo cache or assigning Yahoo rate-limit errors.
@@ -439,7 +442,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       ? listedFlowGrant((name) => Deno.env.get(name))
       : null;
     const offered = !!listedGrant && await mayReadListedFlow(listedGrant.accounts, access.userId);
-    return quoteBatch(origin, quotes, offered);
+    return quoteBatch(origin, quotes, offered, params.get("twClose"));
   }
 
   const validation = validateChartRequest(params);

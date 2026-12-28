@@ -64,11 +64,15 @@ function afterMisClose(nowMs: number) {
     (day.getUTCHours() * 60 + day.getUTCMinutes()) >= 810;
 }
 
-function canRequestQuote(symbol: string, nowMs: number) {
-  return inMisSession(nowMs) || (isTaiwanIndex(symbol) && afterMisClose(nowMs));
+function canRequestQuote(symbol: string, nowMs: number, closeSymbols: ReadonlySet<string>) {
+  // Only a chart explicitly waiting for its Taiwan regular close may look for the
+  // auction after hours. History reads, warrants and other subscribers keep their policy.
+  const minute = new Date(nowMs + TAIPEI_OFFSET * 1000);
+  return inMisSession(nowMs) || (afterMisClose(nowMs) && (isTaiwanIndex(symbol) ||
+    (closeSymbols.has(symbol) && minute.getUTCHours() * 60 + minute.getUTCMinutes() < 870)));
 }
 
-function isFinalIndexClose(row: MisSnapshot) {
+function isFinalRegularClose(row: MisSnapshot) {
   const close = Date.parse(`${row.date}T13:30:00+08:00`) / 1000;
   return row.time === close && row.priceTime === close && row.price !== null;
 }
@@ -552,15 +556,15 @@ export class TwseMisClient {
     };
   }
 
-  async get(symbols: readonly string[]): Promise<Map<string, MisSnapshot>> {
+  async get(symbols: readonly string[], closeSymbols: ReadonlySet<string> = new Set()): Promise<Map<string, MisSnapshot>> {
     const receivedAt = this.now();
     const requested = [
-      ...new Set(symbols.filter((symbol) => misChannel(symbol) !== null && canRequestQuote(symbol, receivedAt))),
+      ...new Set(symbols.filter((symbol) => misChannel(symbol) !== null && canRequestQuote(symbol, receivedAt, closeSymbols))),
     ];
     if (!requested.length) return new Map();
     return await this.queued(new Map<string, MisSnapshot>(), async () => {
       const now = this.now();
-      if (!requested.some(symbol => canRequestQuote(symbol, now))) return new Map();
+      if (!requested.some(symbol => canRequestQuote(symbol, now, closeSymbols))) return new Map();
       const date = taipeiDate(now);
       if (this.day !== date) {
         this.cache.clear();
@@ -568,15 +572,15 @@ export class TwseMisClient {
         this.day = date;
       }
       const missing = requested.filter((s) => {
-        if (!canRequestQuote(s, now)) return false;
+        if (!canRequestQuote(s, now, closeSymbols)) return false;
         const entry = this.cache.get(s);
-        if (entry?.value && isTaiwanIndex(s) && afterMisClose(now) && isFinalIndexClose(entry.value)) return false;
+        if (entry?.value && afterMisClose(now) && isFinalRegularClose(entry.value)) return false;
         return !entry || now - entry.at >= MIS_CACHE_MS;
       });
       for (let i = 0; i < missing.length; i += MAX_SYMBOLS) {
         const chunk = missing.slice(i, i + MAX_SYMBOLS);
         const allowed = () =>
-          chunk.every(symbol => canRequestQuote(symbol, this.now())) && taipeiDate(this.now()) === date;
+          chunk.every(symbol => canRequestQuote(symbol, this.now(), closeSymbols)) && taipeiDate(this.now()) === date;
         const { rows } = await this.requestRows(chunk, allowed);
         if (!rows && !allowed()) break;
         const found = new Map<string, MisSnapshot>();
@@ -588,7 +592,7 @@ export class TwseMisClient {
           if (matches.length !== 1) continue;
           const row = matches[0]!;
           // Only a confirmed close, never a carried intraday print, may survive the close.
-          if (!inMisSession(this.now()) && !isFinalIndexClose(row)) continue;
+          if (!inMisSession(this.now()) && !isFinalRegularClose(row)) continue;
           const previous = this.prices.get(row.symbol);
           if (
             row.price !== null && (!previous || row.time >= previous.time)
@@ -629,7 +633,7 @@ export class TwseMisClient {
         return entry?.value && entry.value.date === taipeiDate(this.now()) &&
             (inMisSession(this.now())
               ? this.now() - entry.at < MIS_CACHE_MS
-              : isTaiwanIndex(s) && afterMisClose(this.now()) && isFinalIndexClose(entry.value))
+              : canRequestQuote(s, this.now(), closeSymbols) && afterMisClose(this.now()) && isFinalRegularClose(entry.value))
           ? [[s, entry.value] as const]
           : [];
       }));
