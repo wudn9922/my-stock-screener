@@ -33,6 +33,7 @@ class MaHealth(unittest.TestCase):
             self.assertEqual(observed["status"], "retained")
             self.assertEqual(observed["reasonCode"], "upstream-retained")
             self.assertEqual(row["status"], "retained")
+            self.assertNotIn("已達正常更新範圍", row["reason"])
             coverage = row["maCoverage"]
             self.assertEqual((coverage["v2"], coverage["v3"], coverage["indexed"], coverage["indexInvalid"]), (1, 1, 4, 2))
             self.assertEqual((coverage["staleIndividual"], coverage["missing"], coverage["invalid"]), (1, 1, 1))
@@ -40,6 +41,11 @@ class MaHealth(unittest.TestCase):
             self.assertEqual(coverage["newestBar"], "2026-12-02")
             self.assertEqual(coverage["oldestBar"], "2026-08-30")
             self.assertIn("要求 7,185 檔、實際處理 3,884 檔、更新 3,562 檔", row["reason"])
+            (target / "NEW.json").unlink()
+            (target / "OLD.json").unlink()
+            row = next(x for x in status.build(root, NOW)["sources"] if x["id"] == "ma-selector")
+            self.assertEqual(row["status"], "missing")
+            self.assertNotIn("已達正常更新範圍", row["reason"])
             self.assertIsNone(ma.inspect({"symbols": {}}, target, NOW.date()))
 
 

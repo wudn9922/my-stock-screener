@@ -45,6 +45,8 @@ class DataStatusTests(unittest.TestCase):
                     row = next(row for row in result["sources"] if row["id"] == "us-sec-market-rotation")
                     self.assertEqual(row["status"], expected, row["reason"])
                     self.assertIn(detail, row["reason"])
+                    if expected != "ok":
+                        self.assertNotIn("已達正常更新範圍", row["reason"])
                     journal = next(row for row in history if row["id"] == "us-sec-market-rotation")
                     self.assertEqual(journal["status"], expected)
                     if expected in ("late", "missing"):
@@ -474,6 +476,49 @@ class DataStatusTests(unittest.TestCase):
             p.write_text(json.dumps({**progress, "targetDate": "2027-12-22"}))
             self.assertNotIn("收集中", row()["reason"])
 
+    def test_insider_partial_reason_counts_filings_not_dates_and_matches_history(self):
+        # 12/28 snapshot: only one session late (within tolerance), yet four
+        # known filing defects. 19/21 is index session coverage, not two filings.
+        at = now("2026-12-28T04:08:15Z")
+        base = {"asOf": "2026-12-23", "generatedAt": "2026-12-26T08:34:59Z", "incomplete": True}
+        skipped = {"malformed": 1, "notFound": 3}
+        cases = (
+            ({"filingsSkipped": skipped, "recentIndexCoverage": {"coveredTradingDays": 19, "expectedTradingDays": 21}},
+             "部分 Form 4 申報尚未取得（已知缺 4 筆）"),
+            ({"filingsSkipped": skipped, "filterCoverage": {"unavailableFilings": 5, "unattributedFilings": 2},
+              "permanentlySkipped404": ["accession"]}, "部分 Form 4 申報尚未取得（已知缺 5 筆）"),
+            ({"coverage": {"partialWindow": True}}, "部分交易日的 Form 4 索引尚未完成核對"),
+            ({"filingsSkipped": {"malformed": True, "notFound": -1}}, "部分 Form 4 申報尚未核實"),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            report = Path(folder) / "docs/report/insider-buys-us.json"
+            report.parent.mkdir(parents=True)
+            for patch_values, expected in cases:
+                with self.subTest(expected=expected):
+                    report.write_text(json.dumps(base | patch_values))
+                    history = []
+                    rows = build(folder, at, history=history)["sources"]
+                    row = next(r for r in rows if r["id"] == "us-insider-buys")
+                    self.assertEqual((row["status"], row["lagTradingDays"]), ("late", 1))
+                    self.assertTrue(row["reason"].startswith(expected + "，已核實資料更新至 12/23"))
+                    self.assertNotIn("已達正常更新範圍", row["reason"])
+                    self.assertIn("未列出不代表沒有買進", row["reason"])
+                    journal = next(r for r in history if r["id"] == row["id"])
+                    self.assertEqual((journal["status"], journal["reasonCode"]), ("late", "late-source"))
+
+            # Stale dates remain stale; a filing warning must not hide the
+            # independent lag. A complete fresh report must still be normal.
+            report.write_text(json.dumps(base | {"asOf": "2026-12-07", "filingsSkipped": skipped}))
+            row = next(r for r in build(folder, at)["sources"] if r["id"] == "us-insider-buys")
+            self.assertEqual(row["status"], "stale")
+            self.assertIn("已知缺 4 筆", row["reason"])
+            self.assertIn("最後有效資料日 2026-12-07，落後", row["reason"])
+            report.write_text(json.dumps(base | {"incomplete": False}))
+            row = next(r for r in build(folder, at)["sources"] if r["id"] == "us-insider-buys")
+            self.assertEqual(row["status"], "ok")
+            self.assertIn("已達正常更新範圍", row["reason"])
+            self.assertNotIn("申報尚未", row["reason"])
+
     def test_insider_pending_filing_is_incomplete_not_zero_or_current(self):
         at = now("2026-12-23T13:00:00Z")
         with tempfile.TemporaryDirectory() as folder:
@@ -488,7 +533,14 @@ class DataStatusTests(unittest.TestCase):
             self.assertEqual(source["status"], "late")
             self.assertIn("未列出不代表沒有買進", source["reason"])
             self.assertIn("1 份 Form 4 因暫時連線問題待補", source["reason"])
+            self.assertTrue(source["reason"].startswith("部分 Form 4 申報尚未取得（待補 1 筆）"))
+            self.assertNotIn("已達正常更新範圍", source["reason"])
+            # A newer collection receipt alone also supersedes the date-only verdict.
             report.write_text(json.dumps(doc))
+            source = next(row for row in build(folder, at)["sources"] if row["id"] == "us-insider-buys")
+            self.assertEqual(source["status"], "late")
+            self.assertTrue(source["reason"].startswith("尚有 1 份 Form 4"))
+            self.assertNotIn("已達正常更新範圍", source["reason"])
             progress.write_text(json.dumps({"state": "finished", "targetDate": "2026-12-22"}))
             source = next(row for row in build(folder, at)["sources"] if row["id"] == "us-insider-buys")
             self.assertEqual(source["status"], "ok")
@@ -731,6 +783,8 @@ class DataStatusTests(unittest.TestCase):
         # A retained snapshot's status field is still 'ok' but its review date is past.
         after = evaluate(source, data, now("2026-12-18T06:00:00Z"))
         self.assertEqual(after["status"], "stale")
+        self.assertTrue(after["reason"].startswith("日銀政策利率需複核"))
+        self.assertNotIn("已達正常更新範圍", after["reason"])
         self.assertIn("日銀政策利率需複核", after["reason"])
         self.assertIn("2026-10-30", after["reason"])
 

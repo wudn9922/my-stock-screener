@@ -341,6 +341,44 @@ def sec_rotation_receipt(document):
     return state, requested, updated, held
 
 
+def normal_window_reason(row):
+    return f"已達正常更新範圍；正常容許 {row['normalDelayTradingDays']} 個交易日。"
+
+
+def explain_issue(row, cause):
+    # Coverage may override a recent date. Keep independent details (including
+    # a genuinely old date), but not the date-only verdict it superseded.
+    row["reason"] = cause + row["reason"].removeprefix(normal_window_reason(row))
+
+
+def incomplete_form4_reason(report, day):
+    # New reports count distinct unavailable filings. Legacy reports have
+    # disjoint counts for malformed and notFound; index days are not filings.
+    coverage = report.get("filterCoverage")
+    count = coverage.get("unavailableFilings") if isinstance(coverage, dict) else None
+    if type(count) is not int or count < 0:
+        skipped = report.get("filingsSkipped")
+        counts = [skipped.get(k, 0) for k in ("notFound", "malformed")] if isinstance(skipped, dict) else []
+        count = sum(counts) if all(type(n) is int and n >= 0 for n in counts) else 0
+    pending = report.get("pendingFilings")
+    # A transport-deferred filing can turn up in another counter. Describe
+    # the pending list separately rather than summing overlapping counts.
+    pending_count = len({p["accession"] for p in pending if isinstance(p, dict)
+                         and isinstance(p.get("accession"), str) and p["accession"]}) if isinstance(pending, list) else 0
+    if count:
+        cause = f"部分 Form 4 申報尚未取得（已知缺 {count} 筆）"
+        if pending_count:
+            cause += f"，待補名單有 {pending_count} 筆"
+    elif pending_count:
+        cause = f"部分 Form 4 申報尚未取得（待補 {pending_count} 筆）"
+    elif ((isinstance(coverage, dict) and coverage.get("reason") == "index-gap")
+          or (isinstance(report.get("coverage"), dict) and report["coverage"].get("partialWindow") is True)):
+        cause = "部分交易日的 Form 4 索引尚未完成核對"
+    else:
+        cause = "部分 Form 4 申報尚未核實"
+    return f"{cause}，已核實資料更新至 {date.fromisoformat(day):%m/%d}；未列出不代表沒有買進。"
+
+
 def evaluate(source, document, now, *, archive_generated=None, error=None, history=None):
     result = {"id": source.id, "name": source.name, "market": source.market,
               "path": source.path, "dateField": source.date_field, "type": source.kind,
@@ -416,8 +454,7 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
             result["lagTradingDays"] = lag
             result["status"] = "ok" if lag <= source.normal_delay else "stale" if lag >= source.stale_after else "late"
             lag_reason = f"落後 {lag} 個交易日；正常容許 {source.normal_delay} 個交易日。"
-            result["reason"] = (f"已達正常更新範圍；正常容許 {source.normal_delay} 個交易日。"
-                                if result["status"] == "ok" else f"最後有效資料日 {day}，{lag_reason}")
+            result["reason"] = normal_window_reason(result) if result["status"] == "ok" else f"最後有效資料日 {day}，{lag_reason}"
         history_reason = {"ok": "within-window", "late": "late-source",
                           "stale": "stale-source"}[result["status"]]
         if rotation is not None:
@@ -425,8 +462,8 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
             result["reason"] += (f"本輪 SEC 查詢 {requested:,} 檔，新增已驗證季度 {updated:,} 檔，"
                                  f"{held:,} 檔過期或未取得；輪替日期不代表全市場財報已齊。")
             if state in ("source-hold", "no-contact"):
-                result["reason"] += (" SEC 來源中斷，本輪保留既有資料。" if state == "source-hold"
-                                     else " 本輪未能連線 SEC，沒有新的 SEC 查詢。")
+                explain_issue(result, "SEC 來源中斷，本輪保留既有資料。" if state == "source-hold"
+                              else "本輪未能連線 SEC，沒有新的 SEC 查詢。")
                 if result["status"] == "ok":
                     result["status"] = "late"
                 history_reason = "upstream-unavailable"
@@ -500,7 +537,7 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                     return isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)
                 if dated(verified) and dated(due) and verified < due <= today:
                     result["status"], history_reason = "stale", "upstream-retained"
-                    result["reason"] += f"日銀政策利率需複核（上次確認 {verified}，{due} 起不應視為最新）。"
+                    explain_issue(result, f"日銀政策利率需複核（上次確認 {verified}，{due} 起不應視為最新）。")
             else:
                 result["reason"] += "日銀政策利率快照未提供複核日期，無法確認是否為最新。"
         if source.id in ("breakouts-tw", "breakouts-us"):
@@ -1045,12 +1082,15 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         today = now.astimezone(data_status_history.TAIPEI).date()
         audit = ma_selector_health.inspect(indexed, Path(root) / "docs/report/ma-selector", today)
         if audit is not None:
-            ma["reason"] += " " + ma_selector_health.reason(audit)
             ma["maCoverage"] = audit
             if not (audit["v2"] or audit["v3"]):
                 ma["status"] = "missing"
             elif ma["status"] == "ok" and (audit["missing"] or audit["invalid"] or audit["staleIndividual"]):
                 ma["status"] = "retained"
+            if ma["status"] in ("retained", "missing"):
+                explain_issue(ma, ma_selector_health.reason(audit))
+            else:
+                ma["reason"] += " " + ma_selector_health.reason(audit)
             if history is not None:
                 observed = next((item for item in reversed(history)
                                  if item.get("kind") == "source" and item.get("id") == "ma-selector"), None)
@@ -1070,12 +1110,11 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
             insider["reason"] += ("最近 SEC Form 4 收集未成功，尚無可驗證的正常輸出。"
                                   "請查看下方工作流程的失敗步驟；失敗不代表本期沒有申報。")
     insider_report, _ = loaded.get("insider-buys-us.json", (None, None))
-    if (insider and isinstance(insider_report, dict) and insider_report.get("incomplete") is True
-            and insider["status"] != "missing"):
-        insider["reason"] += "部分 Form 4 申報尚未取得；未列出不代表沒有買進。"
-        if insider["status"] == "ok":
-            insider["status"] = "late"
     if insider:
+        initial_status = insider["status"]
+        incomplete = isinstance(insider_report, dict) and insider_report.get("incomplete") is True and initial_status != "missing"
+        if incomplete:
+            explain_issue(insider, incomplete_form4_reason(insider_report, insider["dataDate"]))
         try:
             progress = json.loads((Path(root) / "docs/report" / INSIDER_PROGRESS).read_text())
         except (OSError, ValueError):
@@ -1083,9 +1122,15 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         note = collection_note(progress, insider_report if isinstance(insider_report, dict) else None,
                                now.astimezone(data_status_history.TAIPEI).date())
         if note:
-            insider["reason"] += note
-            if insider["status"] == "ok":
-                insider["status"] = "late"
+            if initial_status == "ok" and not incomplete:
+                explain_issue(insider, note.strip())
+            else:
+                insider["reason"] += note
+        if initial_status == "ok" and (incomplete or note):
+            insider["status"] = "late"
+            if history is not None:
+                observed = next(r for r in reversed(history) if r["kind"] == "source" and r["id"] == insider["id"])
+                observed.update(status="late", reasonCode="late-source")
     skipped = insider_report.get("permanentlySkipped404") if isinstance(insider_report, dict) else None
     if insider and isinstance(skipped, list) and skipped:
         insider["reason"] += f"有 {len(skipped)} 份 Form 4 申報超過 7 天仍回傳 404，已永久略過；未列出不代表沒有買進。"
