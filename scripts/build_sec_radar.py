@@ -20,7 +20,6 @@ import re
 import sys
 import time
 import urllib.error
-import urllib.request
 import zlib
 from research_io import ROOT, SourceError, meta, read, stamp, universe, write
 from research_store import MarketStore
@@ -28,8 +27,8 @@ from sec_daily_index import company_rows
 
 sys.path.insert(0, str(ROOT / "atlas/scripts"))
 from seed_financials_sec import parse_ticker_map, TICKERS_URL
-from sec_client import MIN_INTERVAL, resolve_user_agent, sec_request
-from sec_edgar_throttle import ArchivesThrottle, REQUEST_GAP_SECONDS, identified_agent
+from sec_client import MIN_INTERVAL, sec_request
+from sec_edgar_throttle import ArchivesThrottle, REQUEST_GAP_SECONDS, configured_agent
 
 ITEMS = {
     "1.01": ("agreement", "重大正式協議"),
@@ -76,15 +75,11 @@ def cooldown_seconds(exc, retries, limited):
 
 
 class SecHttp:
-    def __init__(self, state, opener=urllib.request.urlopen, sleeper=time.sleep):
-        self.state, self.opener, self.sleep, self.last = state, opener, sleeper, 0
-        if not os.environ.get("SEC_USER_AGENT", "").strip():
-            raise ValueError(
-                "SEC_USER_AGENT is required; no fallback identity is permitted"
-            )
-        self.agent = resolve_user_agent(os.environ)
-        self.agent = identified_agent(self.agent)
-        self.throttle = ArchivesThrottle()
+    def __init__(self, state, opener=None, sleeper=time.sleep):
+        self.state, self.sleep, self.last = state, sleeper, 0
+        self.agent = configured_agent()
+        self.throttle = ArchivesThrottle.network() if opener is None else ArchivesThrottle()
+        self.opener = opener or self.throttle.opener(self.agent)
         self.successful = 0
         self.retries = 0
         self.deadline = None

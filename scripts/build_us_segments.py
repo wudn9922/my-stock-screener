@@ -21,6 +21,7 @@ from lxml import etree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import build_conservative_pe as pe
+from atlas.scripts.sec_edgar_throttle import ArchivesThrottle, configured_agent
 
 US_SEC = pe.ROOT / "docs/report/fundamentals/us-sec.json"
 SOURCE = "SEC EDGAR submissions and 10-K iXBRL"
@@ -71,6 +72,7 @@ def latest_filing(document, cik, today):
 class Client:
     def __init__(self, session, agent, budget, *, clock=time.monotonic, sleep=time.sleep):
         self.session, self.agent, self.clock, self.sleep = session, agent, clock, sleep
+        self.throttle = ArchivesThrottle.network() if isinstance(session, requests.Session) else None
         self.deadline, self.next_request = clock() + budget, 0
 
     def remaining(self):
@@ -87,8 +89,18 @@ class Client:
             self.sleep(wait)
         timeout = min(30, self.remaining())
         self.next_request = self.clock() + 0.2
-        with self.session.get(url, headers={"User-Agent": self.agent}, timeout=timeout,
-                              allow_redirects=False, stream=True) as response:
+        headers = {"User-Agent": self.agent}
+        opts = dict(headers=headers, timeout=timeout, allow_redirects=False, stream=True)
+        if self.throttle:
+            if self.throttle.active():
+                raise StopFetch("SEC shared EDGAR cooldown active")
+            try:
+                response = self.throttle.requests_get(self.session.get, url, **opts)
+            except (OSError, ValueError) as err:
+                raise StopFetch("SEC transport unavailable") from err
+        else:
+            response = self.session.get(url, **opts)
+        with response:
             if response.status_code in (403, 429):
                 raise StopFetch(f"SEC HTTP {response.status_code}: {url}")
             if response.status_code != 200:
@@ -262,14 +274,14 @@ def main(argv=None):
         return refresh_due(args.selector, args.budget, args.out)
     # The existing local-only SEC policy and User-Agent implementation are shared.
     sys.path.insert(0, str(pe.ROOT / "atlas/scripts"))
-    from seed_financials_sec import refusal_reason, resolve_user_agent, UserAgentError
+    from seed_financials_sec import refusal_reason
     from sec_client import TICKERS_URL, parse_ticker_map
 
     if reason := refusal_reason(os.environ):
         parser.error(reason)
     try:
-        agent = resolve_user_agent(os.environ)
-    except UserAgentError as error:
+        agent = configured_agent()
+    except ValueError as error:
         parser.error(str(error))
     current = pe.now()
     selected = pe.select_public(args.selector, current)
