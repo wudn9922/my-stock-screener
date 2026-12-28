@@ -24,6 +24,9 @@ REASON = "kline-archive/us-source-minor-revision"
 PROOF_DIR = "us-revision-proofs"
 MINOR_PROOF = 1
 EXACT_PROOF = 2
+RECENT_PROOF = 3
+ANCHORS = 5
+MAX_TAIL = 40
 
 
 def object_id(value):
@@ -32,7 +35,7 @@ def object_id(value):
     ).hexdigest()
 
 
-def source_packet(payload, symbol):
+def source_packet(payload, symbol, *, taiwan=False):
     """Select only public quote fields. Unknown or malformed split metadata is not 'no splits'."""
     try:
         chart = payload["chart"]
@@ -42,7 +45,8 @@ def source_packet(payload, symbol):
         meta = result["meta"]
         keys = ["symbol", "currency", "exchangeTimezoneName", "dataGranularity", "instrumentType"]
         values = [meta.get(k) for k in keys]
-        if values != [symbol, "USD", "America/New_York", "1d", "EQUITY"]:
+        currency, zone = ("TWD", "Asia/Taipei") if taiwan else ("USD", "America/New_York")
+        if values != [symbol, currency, zone, "1d", "EQUITY"]:
             return None
         timestamps = result["timestamp"]
         quote = result["indicators"]["quote"]
@@ -55,7 +59,7 @@ def source_packet(payload, symbol):
         def day(ts):
             if type(ts) is not int or ts <= 0:
                 raise ValueError("invalid timestamp")
-            return datetime.fromtimestamp(ts, NY).date().isoformat()
+            return datetime.fromtimestamp(ts, ZoneInfo(zone)).date().isoformat()
 
         # Network.chart and chart_period explicitly request events=splits. Yahoo
         # omits the events/splits member entirely when a successful chart has none.
@@ -94,7 +98,7 @@ def completed(first, as_of):
 def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=MINOR_PROOF):
     from scripts.kline_archive import normalize
 
-    if type(version) is not int or version not in (MINOR_PROOF, EXACT_PROOF):
+    if type(version) is not int or version not in (MINOR_PROOF, EXACT_PROOF, RECENT_PROOF):
         raise ValueError("Unknown US source proof version")
 
     if as_of.tzinfo is None or not isinstance(packet, dict) or not archive:
@@ -107,7 +111,11 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
         "exchangeTimezoneName": "America/New_York",
     }:
         raise ValueError("source-identity-mismatch")
-    first = archive[0][0]
+    recent = version == RECENT_PROOF
+    overlap = archive[-ANCHORS:] if recent else archive
+    if recent and len(overlap) < ANCHORS:
+        raise ValueError("missing-session-evidence")
+    first = overlap[0][0]
     sessions = completed(first, as_of)
     if not sessions:
         raise ValueError("missing-session-evidence")
@@ -130,8 +138,9 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
     )
     trimmed = [r for r in packet["rows"] if r[0] >= first and not (open_current and r[0] == current_day)]
     result = policy.evaluate_final(
-        symbol, archive, trimmed, split_days=packet["splitDays"], completed_sessions=sessions,
+        symbol, overlap, trimmed, split_days=packet["splitDays"], completed_sessions=sessions,
         exact_overlap=version == EXACT_PROOF,
+        recent=recent,
     )
     if result["status"] != "would-append":
         detail = result.get("invalidRow")
@@ -143,6 +152,10 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
         raise ValueError("accepted-frame-disagrees-with-yahoo-packet")
     tip = archive[-1][0]
     tail = [normalize(r) for r in trimmed if r[0] > tip]
+    if recent:
+        check_transition(archive, tail)
+        result["receipt"].update(preservedFrom=archive[0][0], archiveSha256=policy._hash(archive),
+                                 comparedFrom=first)
     proof = {
         "version": version,
         "symbol": symbol,
@@ -151,6 +164,14 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
         "receipt": result["receipt"],
     }
     return proof, tail
+
+
+def check_transition(archive, tail):
+    if not tail or len(tail) > MAX_TAIL:
+        raise ValueError("tail-session-gap")
+    for previous, row in zip([archive[-1], *tail[:-1]], tail, strict=True):
+        if abs(float(row[1]) / float(previous[4]) - 1) > .30:
+            raise ValueError("unexplained-price-gap")
 
 
 def proof_path(root, symbol):
@@ -189,7 +210,7 @@ def make_record(proof):
         "fetchedAt": stamp,
         "revision": r,
         "proofSha256": object_id(proof),
-        **({"proofVersion": EXACT_PROOF} if proof.get("version") == EXACT_PROOF else {}),
+        **({"proofVersion": proof["version"]} if proof.get("version") in (EXACT_PROOF, RECENT_PROOF) else {}),
     }
     return {**obj, "loggedAt": stamp, "id": object_id(obj)}
 
@@ -208,9 +229,11 @@ def verify_record(record):
         or obj.get("date") != r.get("appendThrough")
         or r.get("kind") != policy.KIND
         or r.get("units") != policy.UNITS
-        or ("proofVersion" in obj and (obj["proofVersion"] != EXACT_PROOF or r.get("changedDays") != 0))
+        or ("proofVersion" in obj and obj["proofVersion"] not in (EXACT_PROOF, RECENT_PROOF))
+        or (obj.get("proofVersion") == EXACT_PROOF and r.get("changedDays") != 0)
     ):
         raise ValueError("Invalid US source revision receipt")
+    recent = obj.get("proofVersion") == RECENT_PROOF
     try:
         sku = r["symbol"]
         span = [
@@ -228,7 +251,9 @@ def verify_record(record):
             or type(r["appendCount"]) is not int
             or r["appendCount"] < 1
             or not 0 <= r["changedDays"] <= r["comparedDays"]
-            or r["maxTicksWitness"]["close"]["ticks"] > 1
+            or r["maxTicksWitness"]["close"]["ticks"] > (5 if recent else 1)
+            or (recent and (r["comparedDays"] != ANCHORS or r["appendCount"] > MAX_TAIL
+                            or r["ohlBeyondMinor"] or not span[0] <= date.fromisoformat(r["comparedFrom"]) <= span[1]))
             # Receipts written before OHL-only revisions were admitted omit the flag.
             or type(r.get("ohlBeyondMinor", False)) is not bool
         ):

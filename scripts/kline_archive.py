@@ -32,6 +32,7 @@ import universe_cache as uc
 import market_sessions as sessions
 import tw_archive_segment_limits as segment_limits
 
+from scripts import held_kline_recovery as recovery
 from scripts import us_revision_evidence as us_revision
 
 BRANCH = "kline-archive"
@@ -456,6 +457,7 @@ class _AdjustmentBatch:
         self.root, self.scratch = Path(root), Path(scratch)
         self.watched, self.snapshots, self.pending, self.events = set(), {}, {}, []
         self.applied_daily = {}
+        self.split_symbols = set()
         self.conflicts = _ConflictBatch(root)
         self.validated = set()
 
@@ -548,6 +550,19 @@ def put_symbol(root, symbol, incoming, mode="daily", correction=None, fetched_at
             raise ValueError("Adjustment lacks a cache comparison witness")
         # A fresh max download must cover every archived earlier session. A short or
         # truncated provider response never mixes old/new split bases in one symbol.
+        if recovery.SPLIT in correction:
+            evidence = correction[recovery.SPLIT]
+            if all(by_date.get(d) == r for d, r in source.items()):
+                return counts
+            when = datetime.fromisoformat(correction["fetchedAt"])
+            if when.tzinfo is None or evidence["symbol"] != symbol:
+                raise ValueError("Invalid split receipt")
+            observed = {k: v for k, v in evidence.items() if k != "firstSeen"}
+            event = (evidence["day"], evidence["new"], evidence["old"])
+            first_seen = datetime.fromisoformat(evidence["firstSeen"])
+            if (first_seen.tzinfo is None or (when - first_seen).days < 1
+                    or recovery.split_evidence(symbol, current, incoming, event, when) != observed):
+                raise ValueError("Unverified split adjustment")
         missing = by_date.keys() - source.keys()
         if missing:
             # A previously applied receipt can arrive again after later daily
@@ -600,6 +615,8 @@ def put_symbol(root, symbol, incoming, mode="daily", correction=None, fetched_at
                           reason="kline-archive/adjustment-year:" + correction["id"])
             # The signed yearly audit names both sources instead of silently
             # presenting an official OHLCV observation as supplied by Yahoo.
+            if recovery.SPLIT in correction:
+                record[recovery.SPLIT] = correction[recovery.SPLIT]
             if "twOfficialRetainedSessions" in correction:
                 record["twOfficialRetainedSessions"] = [p for p in correction["twOfficialRetainedSessions"]
                                                          if p["date"].startswith(year + "-")]
@@ -1154,6 +1171,14 @@ def _apply_operations(archive, payload, now, audit):
     label = payload.name
     print(f"K-line apply: {label} validate start symbols={len(plan['symbols'])}", flush=True)
     for index, item in enumerate(plan["symbols"], 1):
+        correction = item.get("correction") or {}
+        if recovery.SPLIT in correction:
+            audit.split_symbols.add(item["symbol"])
+            if len(audit.split_symbols) > recovery.MAX_SPLITS:
+                raise ValueError("Split recovery batch limit exceeded")
+            stamp = datetime.fromisoformat(correction["fetchedAt"])
+            if stamp.tzinfo is None or stamp > now:
+                raise ValueError("Future split evidence")
         expected = f"{market_of(item['symbol'])}/{item['symbol']}.csv"
         if item["file"] != expected:
             raise ValueError("Unsafe payload path")
@@ -1287,6 +1312,8 @@ def stage_adjustment(cache, symbol, frame, comparison, now):
     receipt = {"version": 1, "symbol": symbol, "comparison": comparison,
                "sha256": digest(content.encode()), "fetchedAt": now.isoformat(),
                "sourceUrl": "https://query1.finance.yahoo.com/v8/finance/chart/" + symbol}
+    if recovery.SPLIT in frame.attrs:
+        receipt[recovery.SPLIT] = frame.attrs[recovery.SPLIT]
     if "twOfficialRetainedSessions" in frame.attrs:
         receipt["twOfficialRetainedSessions"] = frame.attrs["twOfficialRetainedSessions"]
     receipt["id"] = digest(json.dumps(receipt, sort_keys=True).encode())

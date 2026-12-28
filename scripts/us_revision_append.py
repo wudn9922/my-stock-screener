@@ -126,7 +126,7 @@ def minor_overlap(archived, fresh):
     return changed
 
 
-def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, exact_overlap=False):
+def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, exact_overlap=False, recent=False):
     """A final-rule preview receipt is returned only for complete, contiguous US evidence."""
     out = dict(symbol=symbol, status="hold", reason=None, changedDays=None, comparedDays=0,
                maxDifference=None, appendCount=0, receipt=None)
@@ -159,7 +159,11 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
             changed += int(any(diffs))
             # Report the price grid for this archived day; never derive it from revised rows.
             close_tick = Decimal(".01") if a[3] >= 1 else Decimal(".0001")
-            close_bad |= diffs[3] > close_tick
+            # Some sub-dollar closes are republished on a three-decimal grid.
+            # Permit rounding only for append-only recent evidence, never corrections.
+            rounded = (recent and a[3] < 1 and b[3] % Decimal(".001") == 0
+                       and diffs[3] <= min(Decimal(".0005"), a[3] * Decimal(".005")))
+            close_bad |= diffs[3] > close_tick and not rounded
             # Per-field tick floor: for p>=1, 1% already covers $.01. This is
             # algebraically identical to the pre-existing max($.0001,p*1%) limit,
             # even when open/low < $1 on a date whose archived close is >= $1.
@@ -204,6 +208,8 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
             return hold("tail-session-gap")
         if close_bad:
             return hold("close-mismatch")
+        if recent and ohl_bad:
+            return hold("ohl-outside-tolerance")
         # Yahoo later revises US open/high/low (often thin-volume prints) while every
         # retained close stays within one tick. As with Taiwan volume-only revisions,
         # that is not a price adjustment: the archived rows stay exactly as they are
@@ -213,7 +219,7 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
         if exact_overlap:
             if changed:
                 return hold("retained-overlap-not-identical")
-        elif not minor_overlap(old, src):
+        elif not (recent and not changed) and not minor_overlap(old, src):
             return hold("not-a-current-minor-revision")
         receipt = {k:out[k] for k in ("symbol", "changedDays", "comparedDays","changedByField",
                                          "maxDifference", "maxUsdWitness", "maxTicksWitness")}
