@@ -4,7 +4,7 @@ import { isKnownFund } from '../market-data/fundIdentity';
 import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
-import { newestStockQuote, usDailyClose, waitingForStockClose } from '../market-data/stockClosingQuote';
+import { newestStockQuote, taiwanCloseDue, usDailyClose } from '../market-data/stockClosingQuote';
 import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } from '../ui/StockHeaderIdentity';
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
@@ -912,9 +912,12 @@ export function App({
   const dedicatedQuote = quote?.symbol === symbol && quote.provider === providerId ? quote.quote : null;
   const barQuote = result?.quote?.symbol === symbol ? result.quote : null;
   const usIndexHeadline = isUsIndexDailyHeadline(symbol, tf, providerId);
+  const twStockQuote = useTaiwanQuoteFeed && !isIndex && !asset;
+  const nowForQuote = Date.now();
+  const closeDue = twStockQuote ? taiwanCloseDue(market, nowForQuote / 1000, marketCalendar.session(market, nowForQuote)) : null;
   const fallbackQuote = usIndexHeadline
     ? newestIndexQuote(symbol, dedicatedQuote, currentSeries ? barQuote : null)
-    : market.market === 'TW' && !isIndex && !asset ? newestStockQuote(dedicatedQuote, barQuote) : dedicatedQuote ?? barQuote;
+    : closeDue !== null ? newestStockQuote(dedicatedQuote, barQuote, closeDue) : dedicatedQuote ?? barQuote;
   const entryQuote = useTaiwanQuoteFeed && quoteAccess.status === 'ready' && taiwanQuote?.symbol === symbol ? taiwanQuote : null;
   const loadingTaiwanQuote = useTaiwanQuoteFeed && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
     && !entryQuote && fallbackQuote?.dataState !== 'live' && inRegularSession(getMarketProfile(symbol), Date.now(), 0);
@@ -937,14 +940,10 @@ export function App({
       projectedCandle.current = null;
     }
   }, [taiwanHeadline, chartContext, result, currentSeries]);
-  const twStockQuote = useTaiwanQuoteFeed && !isIndex && !asset;
-  const chosenQuote = twStockQuote ? newestStockQuote(entryQuote?.quote, fallbackQuote) : entryQuote?.quote ?? fallbackQuote;
-  const nowForQuote = Date.now();
+  const chosenQuote = twStockQuote ? newestStockQuote(entryQuote?.quote, fallbackQuote, closeDue) : entryQuote?.quote ?? fallbackQuote;
   const witnessedAuction = taiwanHeadline && result?.bars.at(-1)?.time && result.bars.at(-1)!.volume > 0
     ? { asOf: result.bars.at(-1)!.time } : null;
-  const stockSession = marketCalendar.session(market, nowForQuote);
-  const staleStockClose = twStockQuote &&
-    waitingForStockClose(witnessedAuction && witnessedAuction.asOf > (chosenQuote?.asOf ?? 0) ? witnessedAuction : chosenQuote ?? null, market, nowForQuote / 1000, stockSession);
+  const staleStockClose = closeDue !== null && witnessedAuction?.asOf !== closeDue && chosenQuote?.asOf !== closeDue;
   const pendingStockClose = staleStockClose && !entryQuote && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
     && (!chosenQuote || calendarDate(chosenQuote.asOf, market) !== calendarDate(nowForQuote / 1000, market));
   const showTaiwanQuoteLoading = loadingTaiwanQuote && !taiwanHeadline;
@@ -1611,11 +1610,12 @@ export function App({
   const dailyTime = tf === '1D' && currentSeries ? result?.bars.at(-1)?.time : undefined;
   const dailyDate = dailyTime === undefined ? undefined : calendarDate(dailyTime, market);
   const today = calendarDate(clockNow / 1000, market);
-  const provisionalTwDay = twStockQuote && dailyDate === today && !inactiveTaiwan && result
-    && waitingForStockClose(null, market, clockNow / 1000, stockSession)
-    && !(result.archive && result.archive.lastDate >= today)
-    && (waitingForStockClose(result.quote ?? null, market, clockNow / 1000, stockSession)
-      || Math.abs((result.bars.at(-1)?.close ?? -1) - (result.quote?.price ?? -2)) >= 0.005);
+  const dailyRange = fullDaily?.symbol === symbol ? fullDaily.taiwanRange : undefined;
+  const drawnDay = tf === '1D' && currentSeries ? result?.bars.at(-1) : undefined;
+  const provisionalTwDay = closeDue !== null && dailyDate === today && !inactiveTaiwan && drawnDay
+    && !(result?.archive && result.archive.status !== 'split' && result.archive.lastDate >= today)
+    && (dailyRange?.asOf !== closeDue ||
+        (['open','high','low','close'] as const).some(key => dailyRange.bar[key] !== drawnDay[key]));
   const staleDaily = !inactiveTaiwan?.notice && !asset && providerId !== 'demo' && !isIndex
     ? staleDailyBarStatus(symbol, dailyDate, clockNow, currentSeries?.closedSessions) : null;
   const compactLiveStatus = staleDaily ?? (inactiveTaiwan

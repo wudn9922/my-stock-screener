@@ -1,8 +1,8 @@
 import type { Bar, BarResult, Quote } from './MarketDataProvider';
 import { normalizeSymbol } from './MarketDataProvider';
-import { waitingForStockClose } from './stockClosingQuote';
+import { taiwanCloseDue } from './stockClosingQuote';
 import { calendarDate, calendarPeriodStart, getMarketProfile, marketDateTime, type MarketProfile } from './MarketProfile';
-import { normalizeYahooResponse, YAHOO_SOURCE } from './YahooNormalizer';
+import { normalizeYahooResponse, TWSE_MIS_SOURCE, YAHOO_SOURCE } from './YahooNormalizer';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from './EdgeYahooProvider';
 import { foreignIndexPrintDate, type IndexObservation } from './foreignIndex';
 import { worldAssetFor } from './worldAssets';
@@ -35,6 +35,8 @@ export interface LiveDaily {
   listedFlow?: true;
   /** Official TPEx closes are session publications, not trade timestamps. */
   officialTpexCloseDay?: string;
+  /** A regular Taiwan stock print and its full same-session range, attested together. */
+  taiwanRange?: { asOf: number; bar: Bar };
   symbol: string;
   /** Validated daily rows (about one month), oldest first. */
   bars: readonly Bar[];
@@ -146,6 +148,17 @@ export function quotesUrl(proxyUrl: string, symbols: readonly string[]): string 
   return `${proxyUrl}${separator}quotes=${symbols.map(encodeURIComponent).join(',')}`;
 }
 
+/** A meta close alone cannot settle a daily candle. MIS supplies the whole regular
+ * OHLC in one row; Yahoo must additionally repeat the daily high and low in metadata. */
+function corroboratedTaiwanRange(raw: unknown, result: BarResult, symbol: string): LiveDaily['taiwanRange'] {
+  const quote = result.quote, bar = result.bars.at(-1);
+  if (!/^\d{4,6}[A-Z]?\.TW(?:O)?$/.test(symbol) || !quote || !bar || quote.regularSessionPrint?.asOf !== quote.asOf
+      || calendarDate(quote.asOf, result.market) !== calendarDate(bar.time, result.market) || bar.close !== quote.price) return;
+  const meta = (raw as {chart?:{result?:{meta?:Record<string,unknown>}[]}})?.chart?.result?.[0]?.meta;
+  if (quote.source === TWSE_MIS_SOURCE || (meta?.regularMarketDayHigh === bar.high && meta?.regularMarketDayLow === bar.low
+      && (meta.regularMarketOpen == null || meta.regularMarketOpen === bar.open))) return { asOf: quote.asOf, bar };
+}
+
 /** Normalizes one symbol of a batch with the same validation as the chart; returns null when no usable response remains. */
 export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number): LiveDaily | null {
   if (symbol === '^TWOII' && raw && typeof raw === 'object' && 'atlasTpexIndexDaily' in raw) {
@@ -177,7 +190,8 @@ export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number)
     const result: BarResult = normalizeYahooResponse(raw, retrievedAt, '1D', symbol);
     const quote = result.quote && { ...result.quote, market: result.market, source: (result.quote.source ?? YAHOO_SOURCE).replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
     const sydneyObservation = result.indexObservation?.sydneyCashIndex ? result.indexObservation : undefined;
-    return { symbol, bars: result.bars, ...(quote ? { quote } : {}), retrievedAt,
+    const taiwanRange = corroboratedTaiwanRange(raw, result, symbol);
+    return { symbol, bars: result.bars, ...(quote ? { quote } : {}), ...(taiwanRange ? {taiwanRange} : {}), retrievedAt,
       ...(sydneyObservation ? { sydneyObservation } : {}),
       ...(result.normalization?.healedDailyClose ? { healedDailyCloseAt: result.normalization.healedDailyClose.time } : {}),
       ...(result.missingVolumeAt?.length ? { missingVolumeAt: result.missingVolumeAt } : {}),
@@ -403,13 +417,16 @@ export class LiveQuoteFeed {
     if (calendar && !opening) await calendar;
     if (lifetime?.aborted || !this.visible()) return;
     const now = this.now();
-    const closeSymbols = new Set([...this.entries].flatMap(([symbol, entry]) => {
-      if (!/^\d{4,6}[A-Z]?\.TW(?:O)?$/.test(symbol) || ![...entry.listeners.values()].some(o => o.awaitTaiwanClose)) return [];
-      const profile = getMarketProfile(symbol), session = this.calendar.session(profile, now);
-      if (session === null) return [];
-      const close = session?.close ?? marketDateTime(calendarDate(now / 1000, profile), profile.sessionCloseMinutes, profile);
-      return now / 1000 < close + 3600 && waitingForStockClose(entry.last?.quote ?? null, profile, now / 1000, session) ? [symbol] : [];
-    }));
+    const closing = new Map<string, number>();
+    const closeSymbols = new Set<string>();
+    for (const [symbol, entry] of this.entries) {
+      if (!/^\d{4,6}[A-Z]?\.TW(?:O)?$/.test(symbol) || ![...entry.listeners.values()].some(o => o.awaitTaiwanClose)) continue;
+      const profile = getMarketProfile(symbol);
+      const close = taiwanCloseDue(profile, now / 1000, this.calendar.session(profile, now));
+      if (close === null) continue;
+      closing.set(symbol, close);
+      if (now / 1000 < close + 3600 && entry.last?.taiwanRange?.asOf !== close) closeSymbols.add(symbol);
+    }
     const due = [...this.entries].filter(([symbol, entry]) =>
       now - entry.fetchedAt >= FRESH_MS &&
       // Opening still reads the last close once. Known closed sessions never
@@ -446,10 +463,15 @@ export class LiveQuoteFeed {
         this.lastUpdatedAt = retrievedAt * 1000;
         for (const symbol of batch) {
           const raw = body.results?.[symbol];
-          const value = raw === undefined ? null : normalizeLive(raw, symbol, retrievedAt);
+          let value = raw === undefined ? null : normalizeLive(raw, symbol, retrievedAt);
           if (value && body.listedFlow === true && symbol.endsWith('.TW')) value.listedFlow = true;
           const entry = this.entries.get(symbol);
           if (!entry) { if (value) this.remember(symbol, { fetchedAt: now, last: value }); continue; }
+          // A slower Yahoo batch in the usual 15-minute grace period must not undo
+          // a confirmed 13:30 print (or its OHLC) already seen by this chart.
+          const close = closing.get(symbol);
+          if (close !== undefined && entry.last?.quote?.asOf === close
+              && (value?.quote?.asOf !== close || (entry.last.taiwanRange?.asOf === close && value?.taiwanRange?.asOf !== close))) value = entry.last;
           if (!value) {
             for (const options of entry.listeners.values()) options.onError?.();
             continue;
