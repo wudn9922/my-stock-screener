@@ -53,7 +53,7 @@ export function peerFigures(history: FinancialHistory, kind: PeriodKind, alignTo
       if (index < 0) return { value: null, reason: `沒有${kind === 'quarterly' ? '季度' : '年度'}資料` };
       if (!growth) return METRICS[id].compute(ctx, index);
       const values = comparableValues(metricSeries(ctx, id));
-      const result = yoy(values, ends, index, METRICS[id].unit, id);
+      const result = yoy(values, ends, index, METRICS[id].unit, id, ctx.series);
       return { value: result.value, reason: result.label ?? result.reason,
         baseEnd: result.baseIndex === null ? null : ends[result.baseIndex] };
     }),

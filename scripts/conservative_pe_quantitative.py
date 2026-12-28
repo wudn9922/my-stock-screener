@@ -104,7 +104,7 @@ def source_row(kind, source, url, day, quote, number, cap, *, period=None, corro
             "corroborates": corroborates}
 
 
-def comparable_statement(data):
+def comparable_statement(data, *, latest_scope=True):
     """Private calculation view. Preserve dates and positions so a gap cannot shorten a TTM window."""
     if not isinstance(data, dict):
         return data
@@ -114,10 +114,18 @@ def comparable_statement(data):
         if not isinstance(block, dict) or not isinstance(block.get("yearBasis"), list):
             continue
         marks = block["yearBasis"]
+        # Stress scenarios compare with the latest presentation. A co-filed
+        # YoY denominator must never enter any rolling sum or margin.
+        scope = (marks[-1] or {}).get("revenueScope") if marks else None
+
+        def blocked(name, i, marks=marks, scope=scope):
+            mark = (marks[i] or {}) if i < len(marks) else {}
+            return mark.get(name) or (latest_scope and name == "revenue" and mark.get("revenueScope") != scope)
+
         values = block.get("values")
         if isinstance(values, dict):
             result[kind] = dict(block, values={
-                name: [None if i < len(marks) and (marks[i] or {}).get(name) else x for i, x in enumerate(col)]
+                name: [None if blocked(name, i) else x for i, x in enumerate(col)]
                 if isinstance(col, list) else col for name, col in values.items()
             })
     return result

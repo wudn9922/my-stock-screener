@@ -117,7 +117,7 @@ export function buildView(
           break;
         }
       const comparable = comparableValues(results);
-      const changes = comparable.map((_, index) => yoy(comparable, ends, index, def.unit, def.id));
+      const changes = comparable.map((_, index) => yoy(comparable, ends, index, def.unit, def.id, ctx.series));
       // CAGR only where growth means something; ratios and the sign-flipping non-operating line get an average.
       const ratio = def.unit === 'pct' || def.unit === 'times' || id === 'nonOperatingIncome';
       metrics[id] = {

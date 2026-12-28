@@ -35,6 +35,7 @@ except ModuleNotFoundError as error:  # Direct invocation: python scripts/<name>
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.conservative_pe_quantitative import comparable_statement
+from scripts.revenue_comparison import denominator, observation
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs/report/conservative-pe"
@@ -2140,7 +2141,7 @@ def tw_quarter_number(raw):
 def reported_trend(symbol, financials=None):
     """Latest, previous and year-ago quarters from the project's official statements: growth, margins, capex."""
     try:
-        data = comparable_statement(json.loads((Path(financials or FINANCIALS) / f"{symbol}.json").read_text(encoding="utf-8")))
+        data = comparable_statement(json.loads((Path(financials or FINANCIALS) / f"{symbol}.json").read_text(encoding="utf-8")), latest_scope=False)
         quarters = data["quarterly"]
         ends, values = quarters["end"], quarters["values"]
     except (OSError, ValueError, KeyError, TypeError):
@@ -2210,7 +2211,10 @@ def reported_trend(symbol, financials=None):
         if not revenue or revenue <= 0:
             continue
         gross = value("grossProfit", index)
-        row = dict(end=ends[index], revenueYoY=growth(revenue, value("revenue", index - 4)),
+        prior = value("revenue", index - 4)
+        if not tw and prior is not None and (quarters.get("revenueComparison") or quarters.get("yearBasis")):
+            prior = denominator(observation(quarters, index), observation(quarters, index - 4))
+        row = dict(end=ends[index], revenueYoY=growth(revenue, prior),
                    # Services report almost no cost of revenue; their "gross margin" means nothing.
                    grossMargin=share(gross, revenue) if gross is not None and gross < revenue * .9 else None,
                    operatingMargin=share(value("operatingIncome", index), revenue),

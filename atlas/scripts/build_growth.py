@@ -89,6 +89,7 @@ from us_fiscal_basis import select_statement_periods
 from us_history_freshness import domestic_quarter_stale, quarter_observation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.revenue_comparison import denominator
 from scripts.output_guard import finite, require, retain_keys, unique_keys
 
 VERSION = 1
@@ -199,6 +200,7 @@ def read_periods(section, quarterly, market=None):
         periods.append({
             "secEnd": (sec_ends[i] if i < len(sec_ends) else None) or end,
             "revenueComparison": comparisons[i] if quarterly and i < len(comparisons) else None,
+            **({"revenueScope": mark["revenueScope"]} if mark.get("revenueScope") else {}),
             **({"mixed": True} if mark.get("revenue") else {}),
             **({"mixedEps": True} if mark.get("epsDiluted") else {}),
             "end": end, "day": day, "fy": fy, "fq": fq,
@@ -293,13 +295,7 @@ def eps_pair(current, base, events):
 def default_pair(current, base, events):
     """Financials files: → (EPS yoy, turnaround, revenue yoy) of one pair."""
     value, turn = eps_pair(current, base, events)
-    denominator = base["rev"]
-    # A co-filed comparison belongs to these exact two observations only.
-    proof = current.get("revenueComparison")
-    if (isinstance(proof, dict) and proof.get("end") == current.get("secEnd") and proof.get("baseEnd") == base.get("secEnd")
-            and current["rev"] == proof.get("value") and denominator == proof.get("stored")):
-        denominator = finite_number(proof.get("comparable"))
-    return value, turn, growth_pct(current["rev"], denominator)
+    return value, turn, growth_pct(current["rev"], denominator(current, base))
 
 
 def same_period(current, base):
@@ -685,6 +681,8 @@ def us_annual_pair(document, quarterly, annual, events, frames=None):
 
     def pair(current, base):
         value, turn, revenue = default_pair(current, base, events)
+        if current.get("revenueScope") != base.get("revenueScope"):
+            return value, turn, None
         return value, turn, comparable_growth(current, base, facts[current["end"]], facts[base["end"]], revenue, growth_pct,
                                               frames_revenue_yoy(frames, current["day"]))
     return pair
@@ -886,7 +884,14 @@ def screen_mixed(block, section, quarterly):
     if not stop:
         return None
     blocked = {"eps": set(), "rev": set()}
-    for end, mark in zip(section["end"], marks, strict=False):
+    step = 4 if quarterly else 1
+    for i, (end, mark) in enumerate(zip(section["end"], marks, strict=False)):
+        scope = (mark or {}).get("revenueScope")
+        prior = (marks[i - step] or {}).get("revenueScope") if i >= step else None
+        if scope != prior and (d := parse_day(end)):
+            blocked["rev"].add(round((stop - d).days / (91.31 if quarterly else 365.25)))
+        if scope and i + step >= len(marks) and (d := parse_day(end)):
+            blocked["rev"].add(round((stop - d).days / (91.31 if quarterly else 365.25)) - step)
         if mark and (d := parse_day(end)):
             offset = round((stop - d).days / (91.31 if quarterly else 365.25))
             for name, field in (("eps", "epsDiluted"), ("rev", "revenue")):

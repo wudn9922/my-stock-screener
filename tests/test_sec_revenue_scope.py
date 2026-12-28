@@ -127,6 +127,96 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(len(repair(d, f)), 5)
         self.assertEqual(d["annual"]["values"]["revenue"], [sum(d["quarterly"]["values"]["revenue"])])
 
+    def test_full_year_needs_matching_9m_and_one_edition(self):
+        d, f = example(dict.fromkeys((Q1, Q2, Q3, Q4, "2027-03-31"), 10*M), {Q4: 40*M})
+        d["quarterly"]["derived"] = [None, None, None, 1, None]
+        add(f, Q4, {scope.EX: 40*M, scope.TOTAL: 170*M, "RevenueNotFromContractWithCustomer": 130*M},
+            annual=True, accn=B)
+        for i, end in enumerate((Q1, Q2, Q3)):
+            add(f, end, sales(), accn=f"0001840776-26-{43+i:06}")
+        add(f, "2027-03-31", sales(), accn="0001840776-27-000014", filed="2027-03-31")
+        for case in ("missing", "other-document", "wrong-version", "wrong-sum", "recast", "gap", "gross", "other-source", "valid"):
+            data, payload = deepcopy(d), deepcopy(f)
+            if case != "missing":
+                add(payload, Q3, sales(121 if case == "wrong-sum" else 120),
+                    start="2026-01-02" if case == "gap" else "2026-01-01", accn=B if case == "other-document" else A)
+            if case == "wrong-version":
+                for tag in payload["facts"]["us-gaap"].values():
+                    for row in tag["units"]["USD"]:
+                        if row["end"] == Q1:
+                            row["filed"] = "2027-03-30"
+            if case == "recast":
+                add(payload, Q1, sales(38), accn="0001840776-27-000014", filed="2027-03-31")
+            if case == "gross":
+                data["quarterly"]["values"]["grossProfit"] = [None, None, None, 51*M, None]
+            if case == "other-source":
+                data["quarterly"]["src"][2] = "yahoo"
+            repair(data, payload)
+            if case != "valid":
+                self.assertEqual(data["annual"]["values"]["revenue"], [40*M], case)
+                self.assertEqual(data["quarterly"]["values"]["revenue"][:4], [10*M]*4, case)
+                continue
+            self.assertEqual(data["annual"]["values"]["revenue"], [170*M])
+            self.assertEqual(data["quarterly"]["values"]["revenue"][:4], [40*M]*3 + [50*M])
+            q4 = next(r for r in data["quality"]["revisions"] if r["end"] == Q4 and r["period"] == "quarterly")
+            self.assertEqual((q4["old"], q4["accn"], q4["evidence"]["nine"]["accn"]), (10*M, B, A))
+            saved = deepcopy(data)
+            self.assertEqual(repair(data, payload), [])
+            self.assertEqual(data, saved)
+            self.assertEqual(fin.keep_filed_loss_signs(deepcopy(d), SEEN, data), saved)
+
+    def test_hgty_original_9m_cannot_be_subtracted_from_recast_fy(self):
+        ends = ["2025-03-31", "2025-06-30", OLD, "2025-12-31"]
+        fees = [148392, 188431, 189988, 150792]
+        d, f = example(dict(zip([*ends, Q3], [x*1000 for x in [*fees, 71243]], strict=True)),
+                       {ends[-1]: 677634000})
+        d["quarterly"]["derived"] = [None, None, None, 1, None]
+
+        def lines(amount, fee, income=scope.PRETAX):
+            return {scope.TOTAL: amount*1000, scope.EX: fee*1000,
+                    "BenefitsLossesAndExpenses": (amount-1000)*1000, income: M}
+
+        add(f, ends[-1], lines(1456389, 677634), annual=True, accn="0001840776-26-000002")
+        add(f, Q3, lines(354242, 71243), filed="2026-11-03")
+        for i, (original, revised, filed) in enumerate(zip(
+            [319593, 368699, 379994], [328336, 379309, 391417],
+            ["2026-05-06", "2026-08-05", "2026-11-03"], strict=True,
+        )):
+            add(f, ends[i], lines(original, fees[i], "OperatingIncomeLoss"), accn=f"0001840776-25-{i+1:06}")
+            add(f, ends[i], lines(revised, fees[i]), accn=f"0001840776-26-{43+i:06}", filed=filed)
+        add(f, OLD, lines(1068286, 526811, "OperatingIncomeLoss"), start="2025-01-01", accn="0001840776-25-000003")
+        held = deepcopy(d)
+        repair(held, f)
+        self.assertEqual(held["annual"]["values"], d["annual"]["values"])
+        self.assertEqual(held["quarterly"]["values"]["revenue"][:4], [x*1000 for x in fees])
+        add(f, OLD, lines(1099062, 526842), start="2025-01-01", filed="2026-11-03")
+        repair(d, f)
+        self.assertEqual(d["quarterly"]["values"]["revenue"], [328336000, 379309000, 391417000, 357327000, 354242000])
+        self.assertEqual(d["annual"]["values"]["revenue"], [1456389000])
+        self.assertEqual(repair(d, f), [])
+
+    def test_scope_break_and_bound_comparative_in_both_python_consumers(self):
+        from scripts import build_conservative_pe as pe
+        from scripts.conservative_pe_quantitative import comparable_statement
+        d, _ = example({OLD: 494_676_000, "2025-12-31": 734_394_000, Q1: 679_589_000,
+                        Q2: 744_323_000, Q3: 775_849_000})
+        q = d["quarterly"]
+        q["values"]["netIncome"] = [M]*5
+        q["values"]["operatingIncome"] = [M]*5
+        q["yearBasis"] = [{"revenueScope": "before-" + Q3}]*4 + [None]
+        q["revenueComparison"] = [None]*4 + [dict(end=Q3, baseEnd=OLD, value=775_849_000,
+                                                   stored=494_676_000, comparable=484_653_000)]
+        self.assertIn(None, comparable_statement(d)["quarterly"]["values"]["revenue"][-4:])
+        with TemporaryDirectory() as folder:
+            for expected in (60.1, None):
+                Path(folder, "EX.json").write_text(json.dumps(d))
+                row = pe.reported_trend("EX", folder)[0]
+                self.assertEqual(row.get("revenueYoY"), "+60.1%" if expected else None)
+                blocks = growth.financials_blocks(d, date(2026, 12, 1))
+                block = blocks and blocks[1]
+                self.assertEqual((block["rev"] or [None])[0] if block else None, expected)
+                q["revenueComparison"][-1]["stored"] += 1
+
     def test_new_extraction_corrects_coverage_ranking(self):
         _, f = example({})
         for year in range(2022, 2026):

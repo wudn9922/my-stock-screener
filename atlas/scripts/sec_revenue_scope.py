@@ -50,6 +50,7 @@ def statements(gaap, today):
                 continue
             days = (end - start).days
             kind = ("annual" if 350 <= days <= 380 and p["form"].startswith("10-K") else
+                    "nine" if 255 <= days <= 285 and p["form"].startswith("10-Q") else
                     "quarterly" if 75 <= days <= 105 else None)
             if not kind:
                 continue
@@ -149,7 +150,7 @@ def check_year(group, proposals, index, tag):
     return None
 
 
-def comparisons(cells, index, changes, tag):
+def comparisons(cells, index, changes, tag, *, established=False):
     """A held prior year cannot supply a fee as the denominator of a total.
     Store the comparative only for this pair, never as a change to the prior row.
     """
@@ -172,7 +173,7 @@ def comparisons(cells, index, changes, tag):
             continue
         base = previous[0]
         rows = index["quarterly", base["end"]]
-        if (base["key"] in changes or not material(rows, base["old"])
+        if (base["key"] in changes or (not established and not material(rows, base["old"]))
                 or not any(r.get(TOTAL) and base["old"] in (r.get(EX), r.get(INC)) for r in rows)
                 or any(base["old"] in (r.get(TOTAL), r.get(NET)) for r in rows)):
             continue
@@ -255,14 +256,39 @@ def stored_cells(doc):
 
 def repair(doc, payload, today):
     """Called by the bulk-only revenue pass after verifying CIK and eligibility."""
+    from sec_revenue_years import apply_marks, extend
+
     held, pairs = {}, {}
-    changes = select(list(stored_cells(doc)), payload, today, held, pairs)
+
+    cells = list(stored_cells(doc))
+    changes = select(cells, payload, today, held, pairs)
+    # Only extend a series with an independently established scope.
+    anchors = [*changes.values(), *pairs.values(),
+               *(r["evidence"] for r in (doc.get("quality") or {}).get("revisions", [])
+                 if r.get("kind") == KIND and r.get("evidence")),
+               *(p for p in (doc.get("quarterly") or {}).get(COMPARISON, []) if isinstance(p, dict))]
+    tags = {p.get("tag") for p in anchors}
+    gaap = ((payload or {}).get("facts") or {}).get("us-gaap") or {}
+    if (tags in ({NET}, {TOTAL}) and (doc.get("annual") or {}).get("end") and isinstance(gaap, dict) and TOTAL in gaap
+            and not {bank.DEPOSITS, bank.NET_INTEREST, bank.NONINTEREST} <= gaap.keys()):
+        tag = tags.pop()
+        index = statements(gaap, today)
+        pairs.update(comparisons(cells, index, changes, tag, established=True))
+        extend(doc, cells, index, tag, changes)
+        updated = [dict(c, old=changes[c["key"]]["value"]) if c["key"] in changes else c for c in cells]
+        yield from apply_marks(doc, updated, index, tag)
+        revised = {c["end"]: c["old"] for c in updated if c["kind"] == "quarterly" and c["key"] in changes}
+        for pair in pairs.values():
+            if pair["baseEnd"] in revised:
+                pair["stored"] = revised[pair["baseEnd"]]
     for (kind, i), pair in pairs.items():
         section = doc[kind]
         if cell(section, COMPARISON, i) != pair:
             section.setdefault(COMPARISON, [None] * len(section["end"]))[i] = pair
             yield kind, section["end"][i], dict(pair, method="cofiled-comparison"), None
     for (kind, i), reason in held.items():
+        if (kind, i) in changes:
+            continue
         yield kind, doc[kind]["end"][i], None, reason
     for (kind, i), p in changes.items():
         block = doc[kind]
@@ -277,6 +303,16 @@ def repair(doc, payload, today):
 def protect(doc, previous):
     if doc.get("market") != "US" or doc.get("currency") != "USD":
         return
+    for kind in ("annual", "quarterly"):
+        block = doc.get(kind) or {}
+        old = (previous or {}).get(kind) or {}
+        marks = {cell(old, "secEnd", i) or end: cell(old, "yearBasis", i) or {}
+                 for i, end in enumerate(old.get("end") or ())}
+        for i, end in enumerate(block.get("end") or ()):
+            mark = marks.get(cell(block, "secEnd", i) or end, {})
+            if mark.get("revenueScope") or mark.get("revenue") == "scope-unverified":
+                target = block.setdefault("yearBasis", [None] * len(block["end"]))
+                target[i] = {**{k: v for k, v in mark.items() if k in ("revenueScope", "revenue")}, **(target[i] or {})}
     # Restore the same comparison on a refresh that dropped per-period
     # metadata. The consumer also checks the two exact amounts and ends.
     q = doc.get("quarterly") or {}
