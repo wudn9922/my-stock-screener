@@ -54,7 +54,8 @@ export function marketTimeFormatter(market: MarketProfile, timeframe: Timeframe)
   return time => full.format(asDate(time)) + ' 台北';
 }
 
-export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): DeepPartial<ChartOptions> {
+export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe,
+  fit: (time: Time, label: string) => string = (_time, label) => label): DeepPartial<ChartOptions> {
   const timeZone = chartTimeZone(market, timeframe);
   const intraday = !['1D', '1W', '1M'].includes(timeframe);
   const formats = [
@@ -71,7 +72,7 @@ export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): 
     },
     timeScale: {
       timeVisible: intraday,
-      tickMarkFormatter: (time: Time, type: TickMarkType) => formats[type].format(asDate(time)),
+      tickMarkFormatter: (time: Time, type: TickMarkType) => fit(time, formats[type].format(asDate(time))),
     },
   };
 }

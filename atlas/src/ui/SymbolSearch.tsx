@@ -1,3 +1,5 @@
+import { bareTaiwanCode, recentNeedsName } from '../app/recentSearch';
+import { getStorageContextKey } from '../auth/storage';
 import { watchlistStore } from '../watchlists/store';
 import { matchTaiwanEnglishNames, taiwanAdrs } from '../market-data/taiwanAdrs';
 import { INITIAL_IPOS } from '../ipo/initial';
@@ -9,7 +11,7 @@ import { sitePreferences, type RecentSearch } from '../app/sitePreferences';
 import { isCanonicalSymbol, isIndexSymbol, MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { displayTicker, stockDisplayName } from './format';
 import { worldAssetFor } from '../market-data/worldAssets';
-import { matchLocalSymbols, type LocalSymbol } from './searchRanking';
+import { idleSearchGroups, matchLocalSymbols, type LocalSymbol } from './searchRanking';
 
 export type { LocalSymbol } from './searchRanking';
 
@@ -76,6 +78,7 @@ export function SymbolSearch({
   const rootRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(mode === 'sheet');
+  const [ipoExpanded, setIpoExpanded] = useState(false);
   const [selection, setSelection] = useState<string | null>(null);
   const queuedEnter = useRef<string | null>(null);
   const [remote, setRemote] = useState<{
@@ -98,6 +101,17 @@ export function SymbolSearch({
       .then(symbols => { if (!abort.signal.aborted) setListedUs(symbols); }, () => undefined);
     return () => abort.abort();
   }, [open]);
+  useEffect(() => {
+    if (!open || !recent.some(row => bareTaiwanCode(row.symbol) || recentNeedsName(row))) return;
+    let active = true;
+    const context = getStorageContextKey();
+    // Use this picker's catalog: the financial stock/peer pickers must not load Taiwan funds.
+    const needsFunds = includeTaiwanFunds && recent.some(row => bareTaiwanCode(row.symbol.split('.')[0]!));
+    void dataSources().then(module => module.recentSearchDirectory(needsFunds)).then(rows => {
+      if (active && getStorageContextKey() === context) sitePreferences.reconcileRecent(rows);
+    }, () => undefined);
+    return () => { active = false; };
+  }, [open, recent, includeTaiwanFunds]);
   const trimmed = query.trim();
   useEffect(() => {
     if (!trimmed || unsupportedMainlandSymbol(trimmed)) return;
@@ -130,14 +144,19 @@ export function SymbolSearch({
   }, [includeTaiwanFunds, trimmed]);
   const store = watchlistStore();
   const lists = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot).document.lists;
+  const ipoResults = useMemo<SearchResult[]>(() => matchIpos(ipos.companies, trimmed, listedUs).map(ipo => ({
+    symbol: ipo.symbol || ipo.id, name: ipo.name, badge: ipo.status === '已上市' ? 'IPO 已上市' : 'IPO 申報', kind: 'ipo', ipo,
+  })), [ipos, trimmed, listedUs]);
+  const idle = useMemo(() => idleSearchGroups(
+    recent.filter(item => !unsupportedMainlandSymbol(item.symbol)),
+    lists.map(list => list.symbols.filter(symbol => !unsupportedMainlandSymbol(symbol))), localSymbols,
+  ), [recent, lists, localSymbols]);
   const results = useMemo<SearchResult[]>(() => {
-    const ipoResults: SearchResult[] = matchIpos(ipos?.companies ?? [], trimmed, listedUs).map(ipo => ({ symbol: ipo.symbol || ipo.id, name: ipo.name, badge: ipo.status === '已上市' ? 'IPO 已上市' : 'IPO 申報', kind: 'ipo', ipo }));
     if (unsupportedMainlandSymbol(trimmed)) return [];
     if (!trimmed) {
-      const symbols = [...new Set(lists.flatMap(list=>list.symbols))].filter(symbol=>!unsupportedMainlandSymbol(symbol));
-      const previous = recent.filter(item=>!unsupportedMainlandSymbol(item.symbol));
-      const first = previous.length ? previous : symbols.map(symbol=>({symbol,name:localSymbols.find(item=>item.symbol===symbol)?.name ?? symbol}));
-      return [...first.slice(0,5).map(item=>({...item,name:stockDisplayName(item.symbol,item.name),badge:previous.length?'最近':'自選',kind:'recent' as const})), ...ipoResults];
+      const rows = (items: LocalSymbol[], badge: string) => items.map(row =>
+        ({ ...row, name: stockDisplayName(row.symbol, row.name), badge, kind: 'recent' as const }));
+      return [...rows(idle.recent, '最近'), ...rows(idle.favorites, '自選'), ...(ipoExpanded ? ipoResults.slice(0, 3) : [])];
     }
     const aliases = taiwanAdrs.filter(a=>a.name.includes(trimmed)||a.symbol===trimmed.toUpperCase()).flatMap(a=>[
       ...(a.name.includes(trimmed)?[{symbol:a.ticker+'.TW',name:a.name,kind:'stock' as const,badge:'台股'}]:[]),
@@ -169,7 +188,7 @@ export function SymbolSearch({
     if (!ipoResults.some(item => item.symbol.toUpperCase() === upper) && !seen.has(upper) && isCanonicalSymbol(upper) && !/^\d+$/.test(upper))
       merged.push({ symbol: upper, name: '直接開啟代號', badge: isIndexSymbol(upper) ? '指數' : '代號', kind: 'direct' });
     return merged.slice(0, 20);
-  }, [trimmed, recent, lists, localSymbols, remote, ipos, listedUs]);
+  }, [trimmed, idle, localSymbols, remote, ipoResults, ipoExpanded]);
   const currentRemote = remote?.query === trimmed ? remote : null;
   const pending = !!trimmed && !unsupportedMainlandSymbol(trimmed) && !currentRemote?.complete;
   const mayAutoSelect = (result: SearchResult) => result.kind !== 'direct';
@@ -191,6 +210,7 @@ export function SymbolSearch({
   const clearQuery = () => {
     queuedEnter.current = null;
     setRemote(null);
+    setIpoExpanded(false);
     setQuery('');
     setSelection(null);
   };
@@ -206,6 +226,7 @@ export function SymbolSearch({
       if (!rootRef.current?.contains(event.target as Node)) {
         queuedEnter.current = null;
         setOpen(false);
+        setIpoExpanded(false);
       }
     };
     document.addEventListener('pointerdown', outside);
@@ -262,11 +283,38 @@ export function SymbolSearch({
       if (query) clearQuery();
       else {
         setOpen(false);
+        setIpoExpanded(false);
         inputRef.current?.blur();
         onClose?.();
       }
     }
   };
+  const option = (result: SearchResult, index: number) => (
+    <li
+      key={resultKey(result)}
+      id={`${listId}-${index}`}
+      data-index={index}
+      role="option"
+      aria-selected={index === activeIndex}
+      className={index === activeIndex ? 'active' : ''}
+      onPointerDown={(event) => {
+        // Keep input focus on mouse/pen selection. WebKit needs the
+        // touch pointer's default action to deliver the tap's click.
+        if (event.pointerType !== 'touch') event.preventDefault();
+      }}
+      onPointerEnter={() => { if (mayAutoSelect(result)) setSelection(resultKey(result)); }}
+      onClick={() => choose(result)}
+    >
+      <span className="result-icon" aria-hidden="true">
+        {result.kind === 'recent' ? <Clock size={15} /> : result.kind === 'direct' ? <ArrowUpRight size={15} /> : resultGlyph(result)}
+      </span>
+      <span className="result-text">
+        <b>{unlistedIpo(result) ? result.name : displayTicker(result.symbol)}</b>
+        <small>{unlistedIpo(result) ? '代號未定' : result.name}</small>
+      </span>
+      <span className="result-badge">{result.badge}</span>
+    </li>
+  );
   return (
     <div ref={rootRef} className={`symbol-search-box ${mode}`}>
       <div className="search-field">
@@ -277,7 +325,7 @@ export function SymbolSearch({
           role="combobox"
           aria-label={inputLabel}
           aria-expanded={showList && !selectedIpo}
-          aria-controls={listId}
+          aria-controls={[listId, ...(!trimmed && idle.favorites.length ? [listId + '-favorites'] : []), ...(!trimmed && ipoExpanded && ipoResults.length ? [listId + '-ipo'] : [])].join(' ')}
           aria-autocomplete="list"
           aria-activedescendant={showList && !selectedIpo && activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
           placeholder={inputPlaceholder}
@@ -292,6 +340,7 @@ export function SymbolSearch({
             queuedEnter.current = null;
             setSelectedIpo(null);
             if (event.target.value.trim() !== trimmed) setRemote(null);
+            setIpoExpanded(false);
             setQuery(event.target.value);
             setSelection(null);
             setOpen(true);
@@ -308,44 +357,27 @@ export function SymbolSearch({
       {showList && (
         <div className="search-results" role="presentation">
           {selectedIpo ? <IpoDetails company={selectedIpo} onBack={() => { setSelectedIpo(null); inputRef.current?.focus(); }} /> : <>
-          {!trimmed && (
-            <div className="search-section-title">
-              <span>{recent.length ? '最近開過' : lists.some(list=>list.symbols.length) ? '自選' : '近期 IPO'}</span>
-              {!!recent.length && (
-                <button type="button" onClick={() => sitePreferences.clearRecent()}>
-                  清除
-                </button>
-              )}
-            </div>
-          )}
+          {!trimmed && !!idle.recent.length &&
+            <div className="search-section-title"><span>最近開過</span><button type="button" onClick={() => sitePreferences.clearRecent()}>清除</button></div>}
           <ul id={listId} role="listbox" aria-label="搜尋結果">
-            {results.map((result, index) => (
-              <li
-                key={resultKey(result)}
-                id={`${listId}-${index}`}
-                data-index={index}
-                role="option"
-                aria-selected={index === activeIndex}
-                className={index === activeIndex ? 'active' : ''}
-                onPointerDown={(event) => {
-                  // Keep input focus on mouse/pen selection. WebKit needs the
-                  // touch pointer's default action to deliver the tap's click.
-                  if (event.pointerType !== 'touch') event.preventDefault();
-                }}
-                onPointerEnter={() => { if (mayAutoSelect(result)) setSelection(resultKey(result)); }}
-                onClick={() => choose(result)}
-              >
-                <span className="result-icon" aria-hidden="true">
-                  {result.kind === 'recent' ? <Clock size={15} /> : result.kind === 'direct' ? <ArrowUpRight size={15} /> : resultGlyph(result)}
-                </span>
-                <span className="result-text">
-                  <b>{unlistedIpo(result) ? result.name : displayTicker(result.symbol)}</b>
-                  <small>{unlistedIpo(result) ? '代號未定' : result.name}</small>
-                </span>
-                <span className="result-badge">{result.badge}</span>
-              </li>
-            ))}
+            {(trimmed ? results : results.slice(0, idle.recent.length)).map(option)}
           </ul>
+          {!trimmed && !!idle.favorites.length && <>
+            <div className="search-section-title">自選</div>
+            <ul id={listId + '-favorites'} role="listbox" aria-label="自選股票">
+              {results.slice(idle.recent.length, idle.recent.length + idle.favorites.length)
+                .map((row, i) => option(row, idle.recent.length + i))}
+            </ul>
+          </>}
+          {!trimmed && ipoResults.length > 0 && <>
+            <div className="search-section-title"><button type="button" aria-expanded={ipoExpanded}
+              aria-controls={listId + '-ipo'} onClick={() => setIpoExpanded(value => !value)}>
+              <span>近期 IPO</span><span aria-hidden="true">{ipoExpanded ? ' ▴' : ' ▾'}</span>
+            </button></div>
+            <ul id={listId + '-ipo'} role="listbox" aria-label="近期 IPO" hidden={!ipoExpanded}>
+              {results.slice(idle.recent.length + idle.favorites.length).map((row, i) => option(row, idle.recent.length + idle.favorites.length + i))}
+            </ul>
+          </>}
           {trimmed && !results.length && !pending && (
             <p className="search-empty">
               {unsupportedMainlandSymbol(trimmed) ? MAINLAND_UNSUPPORTED_MESSAGE : currentRemote?.failed ? '股票清單暫時無法載入，請輸入完整代號（例如 2330.TW、NVDA）。' : `找不到「${trimmed}」相關的股票`}
