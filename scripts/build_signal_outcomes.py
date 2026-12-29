@@ -546,6 +546,12 @@ def window_summary(results, cutoff, *, unverifiable=()):
             "pendingVerification": pending_summary(pending), "unverifiable": pending_summary(failed)}
 
 
+def window_coverage(batches, cutoff):
+    """Count captured ledger sessions, including confirmed empty lists, not calendar days or individual signals."""
+    days = [stamp for stamp, _ in batches if stamp >= cutoff]
+    return {"firstDate": min(days, default=None), "lastDate": max(days, default=None), "sessions": len(days)}
+
+
 def months_before(value, months):
     # Calendar-month rolling cohort, not a fixed number of trading days.
     from calendar import monthrange
@@ -615,7 +621,8 @@ def build(root, archive):
                 # Omit only this cohort's figures; the ledger stays and is scored again next run.
                 print(f"::warning::{LABEL}: {kind} outcomes withheld: {error}")
                 continue
-            windows = {m: window_summary(results, cutoff, unverifiable=unverifiable) for m, cutoff in cutoffs.items()}
+            windows = {m: {**window_summary(results, cutoff, unverifiable=unverifiable),
+                           "coverage": window_coverage(batches, cutoff)} for m, cutoff in cutoffs.items()}
             types[kind] = {"startDate": batches[0][0], "lastSignalDate": batches[-1][0],
                            "capturedSessions": len(batches), "pendingVerification": windows["6"]["pendingVerification"],
                            "unverifiable": windows["6"]["unverifiable"], "windows": windows}

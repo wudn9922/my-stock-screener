@@ -3,7 +3,7 @@ import { fetchSignalOutcomes, type SignalOutcomes } from '../report/signalOutcom
 import type { UniverseMarketKey } from '../report/universe';
 import './breakouts.css';
 import './signal-outcomes.css';
-import { signalSampleSufficient, formatSignalPercent, sharedZeroPending } from './signalOutcomesDisplay';
+import { coverageCaption, signalSampleSufficient, formatSignalPercent, sharedZeroPending } from './signalOutcomesDisplay';
 
 const TYPES = ['ambush-v2', 'ambush-v1', 'daily-scan-v1', 'daily-scan-v2', 'us-hot-v1'] as const;
 const NAMES = { 'ambush-v2': '全市場潛伏 v2（流動性門檻）', 'ambush-v1': '全市場潛伏 v1（歷史條件）', 'daily-scan-v1': '每日公開掃描清單', 'daily-scan-v2': '標普 500 成分股潛伏（新規則）', 'us-hot-v1': '美股熱門 20 檔' };
@@ -88,7 +88,7 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
           const legacyScope = !result.pendingVerification && months !== '6';
           return <section key={kind} className="signal-cohort" aria-label={NAMES[kind]}>
             <h3>{NAMES[kind]}</h3>
-            <p className="bo-note">自 {signal.startDate} 開始累積 · 最近訊號日 {signal.lastSignalDate} · {signal.capturedSessions} 個已記錄交易日</p>
+            <p className="bo-note">{coverageCaption(Number(months), entry.asOf, signal, result.coverage)}</p>
             {kind === 'ambush-v1' && <p className="bo-note">來自同日全市場行情快照，不是每日公開掃描的入選名單。</p>}
             <p className="bo-ratio"><strong>{result.samples.toLocaleString()}</strong> 筆訊號</p>
             {pending && !(zeroPendingShared && !pending.count && !legacyScope && result.pendingVerification) && <p className="bo-note" role="note" aria-label={legacyScope ? '近 6 月待查證訊號（舊版資料）' : `近 ${months} 月待查證訊號`}>

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { coverageCaption } from '../src/ui/signalOutcomesDisplay';
 import { parseSignalOutcomes } from '../src/report/signalOutcomes';
 
 const horizon = { mature: 0, pending: 0, mean: null, median: null, winRate: null,
@@ -33,4 +34,12 @@ describe('signal verification window metadata', () => {
       expect(cohort?.pendingVerification).toEqual(legacy);
     }
   });
+});
+
+it('uses the selected recorded dates; old overlapping reports do not invent a count', () => {
+  const group = { startDate: '2026-08-01', lastSignalDate: '2026-12-29', capturedSessions: 29 };
+  expect(coverageCaption(1, '2026-12-29', group, { firstDate: '2026-12-04', lastDate: '2026-12-28', sessions: 9 })).toBe('近 1 月：2026-12-04 至 2026-12-28 · 9 個已記錄交易日');
+  expect(coverageCaption(1, '2026-12-29', group)).toContain('舊版報告未分列');
+  expect(coverageCaption(6, '2026-12-29', group)).toBe('近 6 月：2026-08-01 至 2026-12-29 · 29 個已記錄交易日');
+  expect(coverageCaption(1, '2027-03-31', { ...group, lastSignalDate: '2027-02-26' })).toBe('近 1 月：0 個已記錄交易日');
 });
