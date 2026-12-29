@@ -299,6 +299,7 @@ const managerCloudRow = (name: string) => {
 
 test('list manager automatically shows this account’s cloud lists without replacing the device copy', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date('2026-12-29T18:00:00Z'));
   await mockSite(page);
   await mockDeviceAccount(page, false, 'cloud');
   let reads = 0, deletions = 0;
@@ -314,13 +315,17 @@ test('list manager automatically shows this account’s cloud lists without repl
   });
   await page.goto('./?page=console&view=lists');
   const cloud = page.getByRole('region', { name: '雲端清單', exact: true });
+  // The same fixture can capture main before the new-behaviour assertions below fail.
+  const oldControl = page.locator('.console-cloud-disclosure > summary').filter({ visible: true });
+  await expect(cloud.or(oldControl).first()).toBeVisible();
+  if (await cloud.count()) await expect(cloud.getByText('長期觀察', { exact: true })).toBeVisible();
+  await settleLayout(page);
+  await page.screenshot({ path: info.outputPath('me-layout-b43-cloud-lists-390.png'), scale: 'css' });
   await expect(cloud.getByText('長期觀察', { exact: true })).toBeVisible();
   await expect(cloud.getByRole('button', { name: '重新載入雲端清單' })).toHaveCount(0);
   const key = accountPreference('atlas-saved-watchlists-v1', DEVICE_USER_ID, 'cloud');
   expect(await page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? '{"lists":[]}').lists, key)).toEqual([]);
   expect(reads).toBe(1);
-  await settleLayout(page);
-  await page.screenshot({ path: info.outputPath('me-layout-b43-cloud-lists-390.png'), scale: 'css' });
   await cloud.getByRole('button', { name: '加入這台裝置' }).click();
   await expect(page.locator('.list-card-name').filter({ hasText: '長期觀察' })).toHaveCount(1);
   await expect(cloud.getByRole('button', { name: '加入這台裝置' })).toHaveCount(0);
