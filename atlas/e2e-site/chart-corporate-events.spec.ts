@@ -243,3 +243,48 @@ test("compact NVDA dividend buttons open the full date and amount without clippi
     expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
   }
 });
+
+test("the dividend view restores candles and averages for viewing only, and drawing returns to traded prices", async ({ page }, info) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const bars = dailyBars("2330.TW");
+  const exDate = bars.at(-6)!.time, amount = bars.at(-7)!.close * 0.2;
+  await page.route("https://edge.test/functions/v1/market-chart**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("symbol") !== "2330.TW" || params.has("quotes")) return route.fallback();
+    const raw = yahooChart("2330.TW", params.get("interval") || "1d");
+    Object.assign(raw.chart.result[0]!, { events: { dividends: { [exDate]: { date: exDate, amount, currency: "TWD" } } } });
+    await route.fulfill({ json: raw });
+  });
+  await page.goto("./?page=chart&symbol=2330.TW&tf=1D");
+  const legend = page.locator(".chart-overlay");
+  await expect(page.getByRole("group", { name: "除息與分割事件時間軸" }).getByRole("button")).toHaveCount(1);
+  const average = legend.locator("[data-indicator-value]").first();
+  const header = page.getByTestId("ohlc-header");
+  await expect(average).toHaveText(/\d/);
+  const traded = { average: await average.textContent(), header: await header.getAttribute("title") };
+  const phone = (page.viewportSize()?.width ?? 1440) <= 480;
+  const openPanel = async () => {
+    const box = page.getByRole("checkbox", { name: "還原股利（K 線與均線）" });
+    if (!(await box.isVisible())) await page.getByRole("button", { name: "管理指標", exact: true }).filter({ visible: true }).first().click();
+    await expect(box).toBeVisible();
+    return box;
+  };
+  await (await openPanel()).check();
+  await page.screenshot({ path: info.outputPath("panel.png") });
+  if (phone) await page.keyboard.press("Escape");
+  await expect(page.getByTestId("dividend-view-tag")).toHaveText("還原股利");
+  // Only the past moves: the latest candle is still the traded one, the average over the ex-date is lower.
+  await expect(average).not.toHaveText(traded.average!);
+  expect(parseFloat((await average.textContent())!.replaceAll(",", ""))).toBeLessThan(parseFloat(traded.average!.replaceAll(",", "")));
+  await page.screenshot({ path: info.outputPath("restored.png") });
+  await (await openPanel()).uncheck();
+  await expect(average).toHaveText(traded.average!);
+  await (await openPanel()).check();
+  if (phone) await page.keyboard.press("Escape");
+  await expect(page.getByTestId("dividend-view-tag")).toBeVisible();
+  await page.getByRole("button", { name: "繪圖工具", exact: true }).filter({ visible: true }).first().click();
+  await page.getByRole("button", { name: "水平線", exact: true }).filter({ visible: true }).first().click();
+  await expect(page.getByTestId("dividend-view-tag")).toBeHidden();
+  await expect(average).toHaveText(traded.average!);
+});
