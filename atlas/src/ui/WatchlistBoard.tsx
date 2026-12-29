@@ -1,9 +1,9 @@
 import { stockDisplayName } from './format';
-import {metric,orderRows,useColumns,MetricCell} from './MarketColumns';
+import {metric,orderRows,useColumns,MetricCell,ttmPeNumber,type TtmPe} from './MarketColumns';
 import {useCompactLayout} from './useCompactLayout';
 import {loadUniverse} from '../report/universe';
 import type {GroupItem} from '../report/schema';
-import {getPeFigures,screenerPeValue} from '../fundamentals/peFigures';
+import {getPeFigures} from '../fundamentals/peFigures';
 import { listSnapshot } from '../watchlists/listSnapshot';
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { OpenChartOptions } from '../app/Site';
@@ -15,6 +15,7 @@ import { inRegularSession, isLiveSymbol, liveQuotes, mergeDailyBars } from '../m
 import { defaultMarketProxyUrl } from '../market-data/EdgeYahooProvider';
 import { useLiveExtendedQuote } from './useLiveExtendedQuote';
 import { ExtendedQuoteLine } from './ExtendedQuotes';
+import { extendedWindowAt } from '../market-data/extendedMarketHours';
 import { calendarDate, getMarketProfile, isIndexSymbol, sessionDate, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import { indexZone } from '../market-data/foreignIndex';
@@ -41,7 +42,7 @@ export type BoardTab = 'list' | 'trending' | 'signals';
 interface BoardRow {
   symbol: string;
   name: string;
-  item?:GroupItem; pe?:number|null; mode?:string; shares?:boolean;
+  item?:GroupItem; pe?:TtmPe; mode?:string; shares?:boolean;
 }
 
 const FIRST_ROWS = 20;
@@ -105,7 +106,11 @@ function useNear<T extends Element>() {
   return { ref, near, visible };
 }
 
-type QuoteRowProps = { row: BoardRow; onOpen: (row: BoardRow) => void; onLoginRequired?: () => void;
+function supportsBoardExtended(symbol: string) {
+  return getMarketProfile(symbol).market === 'US' && !isIndexSymbol(symbol) && !worldAssetFor(symbol) && isLiveSymbol(symbol);
+}
+
+type QuoteRowProps = { first: boolean; extendedLoginNote: string | null; row: BoardRow; onOpen: (row: BoardRow) => void; onLoginRequired?: () => void;
   calendarPending: boolean; cutoff?: WatchlistMarketCutoff };
 function QuoteRow(props: QuoteRowProps) {
   if (unsupportedMainlandSymbol(props.row.symbol)) return <li><span className="wb-row">
@@ -113,7 +118,7 @@ function QuoteRow(props: QuoteRowProps) {
   </span></li>;
   return <SupportedQuoteRow {...props} />;
 }
-function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cutoff }: QuoteRowProps) {
+function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPending, cutoff, extendedLoginNote }: QuoteRowProps) {
   const { ref, near, visible } = useNear<HTMLLIElement>();
   const [bars, setBars] = useState<readonly Bar[] | null>(null);
   const barsRef = useRef<readonly Bar[] | null>(null);
@@ -197,7 +202,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
   const awaitingLive = live && !liveSettled && !failure;
   const cachedQuote = Array.isArray(bars) ? rowQuote(bars) : null;
   const profile = getMarketProfile(row.symbol);
-  const supportsExtended = profile.market === 'US' && !isIndexSymbol(row.symbol) && !worldAssetFor(row.symbol) && isLiveSymbol(row.symbol);
+  const supportsExtended = supportsBoardExtended(row.symbol);
   const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, serverMarketAccess);
   const extended = useLiveExtendedQuote(row.symbol, live && supportsExtended && access.status === 'ready' && !!defaultMarketProxyUrl(), 'board');
   const cachedDay = cachedQuote?.time == null ? null : calendarDate(cachedQuote.time, profile);
@@ -205,7 +210,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
   const quote = hidingOldDaily ? null : cachedQuote;
   const quoteDay = hidingOldDaily ? null : cachedDay;
   const waitingForQuote = awaitingLive || (hidingOldDaily && !failure);
-  const quoteDayId = useId(), sparkId = useId();
+  const quoteDayId = useId();
   const ticker = displayTicker(row.symbol);
   const rawName = row.name !== row.symbol ? row.name : resolvedName?.symbol === row.symbol ? resolvedName.name : null;
   const fullName = rawName ? stockDisplayName(row.symbol, rawName) : null;
@@ -217,8 +222,8 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
         title={'日漲跌比對：' + historyNote}
         data-quote-history-window="6mo"
         href={`?page=chart&symbol=${encodeURIComponent(row.symbol)}`}
-        aria-describedby={quoteDay ? quoteDayId : sparkId}
-        aria-label={`${fullName ? `${fullName} ${ticker}` : ticker} 行情，開啟個股`}
+        aria-describedby={quoteDay ? quoteDayId : undefined}
+        aria-label={`${fullName ? `${fullName} ${ticker}` : ticker} 行情，開啟個股${supportsExtended && extendedLoginNote ? `；${extendedLoginNote}` : ''}`}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
@@ -229,7 +234,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
           <b>{ticker}</b>
           {fullName && <small title={fullName}>{fullName}</small>}
         </span>
-        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} descriptionId={sparkId} change={quote?.changePct}/>
+        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} showHistoryCaption={first} change={quote?.changePct}/>
         <span className={waitingForQuote ? 'wb-quote wb-quote-pending' : 'wb-quote'} aria-busy={waitingForQuote || undefined}
           title={hidingOldDaily ? '等待較新的日線資料' : awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
           {hidingOldDaily ? <b className="wb-quote-skeleton" aria-label="等待較新的日線資料">—</b> : <b>{formatPrice(quote?.close)}</b>}
@@ -245,7 +250,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
         {row.mode && <>
           <MetricCell item={row.item} column="volume" shares={row.shares}/>
           {row.mode!=='fundamental' && <><MetricCell item={row.item} column="ratio"/><MetricCell item={row.item} column="ma"/></>}
-          {row.mode!=='technical' && <span className="market-number">{row.pe?.toFixed(2)??'—'}</span>}
+          {row.mode!=='technical' && <MetricCell column="pe" pe={row.pe} />}
         </>}
       </a>
     </li>
@@ -314,6 +319,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, serverMarketAccess);
   const pageActive = usePageActive();
   const [checkedCalendar, setCheckedCalendar] = useState<string>();
+  const [extendedMode, setExtendedMode] = useState(() => extendedWindowAt(Date.now() / 1000)?.mode);
   const now = Date.now();
   useEffect(() => {
     if (!pageActive || holdingsActive || tab === 'signals') return;
@@ -322,10 +328,11 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
     const refresh = () => {
       if (document.hidden) return;
       const time = Date.now();
+      setExtendedMode(extendedWindowAt(time / 1000)?.mode);
       const key = [getMarketProfile('2330.TW'), getMarketProfile()].map(profile => sessionDate(time / 1000, profile)).join('|');
       if (validatedKey === key && marketCalendar.validThrough) return;
       void marketCalendar.ensure(time).then(() => {
-        if (mounted) { validatedKey = key; setCheckedCalendar(key); }
+        if (mounted) { validatedKey = key; setCheckedCalendar(key); setExtendedMode(extendedWindowAt(Date.now() / 1000)?.mode); }
       });
     };
     refresh();
@@ -359,7 +366,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const compact=useCompactLayout();
   const [mode,setMode]=useState('default');
   const columns=useColumns();
-  const [facts,setFacts]=useState(new Map<string,{item:GroupItem,pe:number|null}>());
+  const [facts,setFacts]=useState(new Map<string,{item:GroupItem,pe:TtmPe}>());
   const symbols=compact||charts||details?'':rows.map(r=>r.symbol).join(',');
   useEffect(()=>{
     if(!symbols)return;
@@ -368,15 +375,17 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       if(!active||data.status!=='ok')return;
       const wanted=new Set(symbols.split(','));
       const items=Object.values(data.universe.markets).flatMap(m=>m?.items??[]).filter(i=>wanted.has(i.symbol));
-      const entries=await Promise.all(items.map(async item=>[item.symbol,{item,pe:screenerPeValue(await getPeFigures(item.symbol,item.close))}] as const));
+      const entries=await Promise.all(items.map(async item=>[item.symbol,{item,pe:await getPeFigures(item.symbol,item.close)}] as const));
       if(active)setFacts(new Map(entries));
     });
     return ()=>{active=false};
   },[symbols]);
   const shares=rows.some(r=>getMarketProfile(r.symbol).market==='US');
   const ordered=compact?rows:orderRows(rows.map(r=>({...r,mode,shares,...facts.get(r.symbol)})),columns.sort,(r,k)=>
-    k==='price'?liveQuotes().latest(r.symbol)?.quote?.price??r.item?.close:metric(r.item,k,r.pe));
+    k==='price'?liveQuotes().latest(r.symbol)?.quote?.price??r.item?.close:metric(r.item,k,ttmPeNumber(r.pe)));
   const shown = expanded ? ordered : ordered.slice(0, FIRST_ROWS);
+  const extendedLoginNote = access.status === 'signed-out' && !calendarPending && extendedMode && shown.some(row => supportsBoardExtended(row.symbol))
+    ? `${extendedMode === 'pre' ? '盤前' : '盤後'}價需登入才會即時更新` : null;
   const latestQuote = latestBoardQuote(shown.map(row => liveQuotes().latest(row.symbol)?.quote));
   const statusSymbol = latestQuote?.symbol ?? shown[0]?.symbol;
   const inSession = !!statusSymbol && inRegularSession(getMarketProfile(statusSymbol), now, 0);
@@ -437,11 +446,12 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       {empty ? <div className="wb-empty"><div role="status">{empty}</div>{inlineRestore && <CloudRestoreNotice inline />}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
         parameters={parameters} groupPeriods={tab === 'list' ? list?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
         <div className={compact?undefined:'wb-grid '+mode}>
+          {extendedLoginNote && <small className="wb-list-notes">{extendedLoginNote}</small>}
           {!compact && <>
             <div className="market-head" role="row">{columns.headers(mode==='default'?['symbol','trend','price','volume','ratio','ma','pe']:mode==='technical'?['symbol','trend','price','volume','ratio','ma']:['symbol','trend','price','volume','pe'],shares)}</div>
           </>}
         <ul className="wb-rows" aria-label="自選行情列表">
-          {shown.map((row) => <QuoteRow key={row.symbol} row={row} onOpen={open} calendarPending={calendarPending} cutoff={indexZone(row.symbol) || worldAssetFor(row.symbol) ? undefined : cutoffs[getMarketProfile(row.symbol).market]} onLoginRequired={() => setLoginRequired(true)} />)}
+          {shown.map((row, index) => <QuoteRow key={row.symbol} row={row} first={index === 0} extendedLoginNote={extendedLoginNote} onOpen={open} calendarPending={calendarPending} cutoff={indexZone(row.symbol) || worldAssetFor(row.symbol) ? undefined : cutoffs[getMarketProfile(row.symbol).market]} onLoginRequired={() => setLoginRequired(true)} />)}
         </ul></div>
       )}
       {!charts && rows.length > shown.length && (

@@ -87,6 +87,7 @@ export function intradayIndexVolume(
 
 export const INTRADAY_VOLUME_NOTE = '今日量為同來源 5 分 K 累計（已用前幾個交易日驗證與日線同口徑）';
 
+export const TWII_VOLUME_LABEL = '成交量（參考）';
 export const TWII_SOURCE_VOLUME_NOTE = '來源量的單位未能和證交所全市場成交股數核對；未轉成股或張。';
 
 /** Daily bars whose volume this module wrote; only those may be overwritten by a newer estimate. */

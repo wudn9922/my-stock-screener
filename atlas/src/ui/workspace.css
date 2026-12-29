@@ -2766,6 +2766,7 @@
   min-width: auto; max-width: none;
   font: inherit; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: inherit;
 }
+.chart-plot-frame > .chart-overlay .legacy-volume-pair { display: contents; }
 .chart-plot-frame > .chart-overlay .indicator-average { margin-left: 4px; }
 .chart-plot-frame > .chart-overlay :is(.indicator-value, .indicator-average, .mexc-inspect-volume) { color: var(--text-2); }
 .chart-plot-frame > .chart-overlay .mexc-inspect-ma { display: contents; }
@@ -2802,6 +2803,19 @@
   .chart-plot-frame > .chart-overlay [data-short]::after {
     content: attr(data-short); font-size: 11px; line-height: var(--legend-line); letter-spacing: -.2px; word-spacing: -1px;
   }
+  /* The longer weighted-index label must not cost a third plot row. Keep the full
+     label/values and reduce only the separators in this index's compact legend. */
+  .chart-plot-frame > .chart-overlay[data-index-day]:has([data-indicator-volume-label='true']) {
+    padding-inline: 1px;
+    & .ohlc-header:not([hidden]) { margin-right: 1px; }
+    & .inspection-token { margin-right: 1px; }
+    & :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip) { margin-right: 1px; gap: 1px; }
+    /* Wrap before the average if needed, not before an indivisible volume+average group. */
+    & .legacy-volume-chip { display: inline; white-space: normal; }
+    & .legacy-volume-pair { display: inline-flex; gap: 1px; white-space: nowrap; vertical-align: top; }
+    & .indicator-average { margin-left: 0; gap: 1px; vertical-align: top; }
+    & [data-short]::after { letter-spacing: -.4px; }
+  }
   /* Only when all four prices are whole numbers (see renderInspectionHeader). */
   .chart-plot-frame > .chart-overlay .inspection-cents { display: none; }
 }
@@ -2810,7 +2824,7 @@
 .chart-overlay .inspection-more { flex: none; padding: 0 2px; min-height: 0; border: 0; font: inherit; color: var(--accent); background: none; }
 .chart-overlay .indicator-chips[data-short-labels] [data-indicator-volume-label] { font-size: 0; }
 .chart-overlay .indicator-chips[data-short-labels] [data-indicator-volume-label]::after { content: '量'; font-size: 11px; }
-.chart-overlay[data-index-day] .indicator-chips[data-short-labels] [data-indicator-volume-label]::after { content: '來源量'; }
+.chart-overlay[data-index-day] .indicator-chips[data-short-labels] [data-indicator-volume-label='true']::after { content: attr(data-short); }
 .inspection-field-detail {
   position: absolute; z-index: 5; left: 4px; bottom: 32px;
   max-width: calc(100% - var(--chart-inspect-right, 0px) - 8px);

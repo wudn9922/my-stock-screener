@@ -20,7 +20,21 @@ for (const symbol of ['^TWII', '^TWOII', '^GSPC']) {
     await expect(page.getByTestId('chart')).toHaveAttribute('data-compact-volume-pane', '');
     const axis = page.locator('.chart-host tr').first().locator('td').last();
     await expect.poll(async () => (await axis.boundingBox())!.width).toBeLessThanOrEqual(58); // was 76, 68 for ^GSPC
-    expect((await legend.boundingBox())!.height).toBeLessThan(34); // two 14px rows
+    const measured = await legend.evaluate(el => ({ height: el.getBoundingClientRect().height,
+      fields: [...el.querySelectorAll('.inspection-prices,.inspection-change,.indicator-chip,.legacy-volume-chip,.inspection-more')]
+        .map(node => ({ label:node.textContent, width:Math.round(node.getBoundingClientRect().width),
+          row:Math.round(node.getBoundingClientRect().top - el.getBoundingClientRect().top) })) }));
+    expect(measured.height, JSON.stringify(measured.fields)).toBeLessThan(34); // two 14px rows
+    if (symbol === '^TWII') {
+      const label = legend.locator('[data-indicator-volume-label]');
+      await expect(label).toHaveText('成交量（參考）');
+      await expect(label).toHaveAttribute('data-short', '成交量（參考）');
+      const amount = legend.locator('[data-volume-value]');
+      await expect(amount).toBeVisible();
+      // If a long set of values cannot fit, each additional average must still be accessible.
+      for (const study of await legend.locator('[data-inspection-folded] .indicator-name').all())
+        await expect(legend.locator('.inspection-more')).toHaveAttribute('aria-label', new RegExp((await study.textContent())!.trim()));
+    }
     // The phone wording is only a wording: text and title keep every decimal.
     await expect(header.locator('.inspection-prices')).toHaveText(/O [\d,]+\.\d\d .*C [\d,]+\.\d\d/);
     await expect(header).toHaveAttribute('title', /O [\d,]+\.\d\d/);
@@ -42,7 +56,7 @@ test('a small index chart reads the held candle: the cursor stays, drags and goe
   const canvas = chart.locator('.mini-chart-canvas tr:first-child td:nth-child(2) canvas').last();
   const plot = (await canvas.boundingBox())!;
   const at = (x: number, y: number) => ({ x: Math.round(plot.x + plot.width * x), y: Math.round(plot.y + plot.height * y) });
-  const complete = /^\S+ O [\d,]+ H [\d,]+ L [\d,]+ C [\d,]+ [+-]?[\d,.]+ \([+-]?[\d.]+%\) MA23 [\d,]+ MA29 [\d,]+ MA62 [\d,]+ 來源量 [\d.]+萬/;
+  const complete = /^\S+ O [\d,]+ H [\d,]+ L [\d,]+ C [\d,]+ [+-]?[\d,.]+ \([+-]?[\d.]+%\) MA23 [\d,]+ MA29 [\d,]+ MA62 [\d,]+ 成交量（參考） [\d.]+萬/;
   if (!isMobile) {
     const spot = at(.6, .5);
     await page.mouse.move(spot.x, spot.y);

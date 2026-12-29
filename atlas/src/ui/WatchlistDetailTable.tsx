@@ -1,4 +1,5 @@
 import { stockDisplayName } from './format';
+import { ttmPeText } from './MarketColumns';
 import { useEffect, useRef, useState } from 'react';
 import { getPeFigures, type PeFigures } from '../app/dataSources';
 import { usePageActive } from '../app/pageActivity';
@@ -8,7 +9,7 @@ import type { Quote } from '../market-data/MarketDataProvider';
 import { getMarketProfile, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { loadUniverse } from '../report/universe';
 import type { GroupItem } from '../report/schema';
-import { displayTicker, formatPe, formatPercent, formatPrice, toneClass } from './format';
+import { displayTicker, formatPercent, formatPrice, toneClass } from './format';
 
 export function figuresForSymbol(pe: { symbol: string; result: PeFigures } | undefined, symbol: string) {
   return pe?.symbol === symbol ? pe.result : undefined;
@@ -176,7 +177,7 @@ function DetailRow({
           : '—'}
       </td>
       <td title={figures?.reason ?? figures?.source ?? ''}>
-        {formatPe(figures?.peTtm, figures?.peTtmLoss ?? false)}
+        {ttmPeText(figures)}
       </td>
       <td title={source?.river?.priceThrough ?? ''}>
         {river ? 'P' + river[0] : '—'}
