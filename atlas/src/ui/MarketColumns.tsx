@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { GroupItem } from '../report/schema';
-import { maDistance, maValue, formatPercent, formatRatio } from './format';
+import { maDistance, maValue, compactShareCount, formatPercent, formatRatio } from './format';
 import { MONTH_RETURN, MONTH_RETURN_PERIOD } from '../pages/screenerLabels';
 import './marketColumns.css';
 
@@ -85,11 +85,12 @@ export function useColumns() {
 export function MetricCell({ item, column, shares = false, className }: { item?: GroupItem; column: Key; shares?: boolean; className?: string }) {
   const value = metric(item, column);
   return (
-    <span className={className ? `market-number ${className}` : 'market-number'}>
+    <span className={className ? `market-number ${className}` : 'market-number'}
+      title={column === 'volume' && shares && value != null ? `${Math.trunc(value).toLocaleString('zh-TW')} 股` : undefined}>
       {value == null
         ? '—'
         : column === 'volume'
-          ? Math.trunc(value / (shares ? 1 : 1000)).toLocaleString('zh-TW')
+          ? shares ? compactShareCount(value) : Math.trunc(value / 1000).toLocaleString('zh-TW')
           : column === 'rs'
             ? value
             : column === 'ratio'

@@ -113,11 +113,21 @@ export function formatMarketVolume(shares: number | null | undefined, symbolOrMa
 
 /** A count short enough for a phone's price axis: 1.25萬, 1749萬, 3.4億. The unit is in the legend. */
 export function compactAxisCount(value: number): string {
+  return compactCount(value, false);
+}
+
+/** Table/closing-volume labels have space for grouped thousands; raw shares stay sortable. */
+export function compactShareCount(shares: number): string {
+  return compactCount(Math.trunc(shares), true);
+}
+
+function compactCount(value: number, grouped: boolean): string {
   if (!Number.isFinite(value)) return '';
   const size = Math.abs(value), yi = size >= 99_995_000;
   if (size < 10_000) return volumeNumber(value, size < 10 ? 2 : 0);
   const scaled = value / (yi ? 100_000_000 : 10_000), whole = Math.abs(scaled);
-  return Number(scaled.toFixed(whole >= 1000 ? 0 : whole >= 100 ? 1 : 2)) + (yi ? '億' : '萬');
+  const digits = whole >= 1000 ? 0 : whole >= 100 ? 1 : 2;
+  return (grouped ? volumeNumber(scaled, digits) : Number(scaled.toFixed(digits))) + (yi ? '億' : '萬');
 }
 
 /** Three digits (435萬, 45.1億): an index's volume pane must not be wider than its price labels. */
