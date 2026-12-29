@@ -126,6 +126,18 @@ class InterestReview(TestCase):
         self.assertIsNone(reader.quarter_value(ie.GROSS, end))
         self.assertEqual(reader.quarter_value("Revenues", end), (111, True))
 
+    def test_sec_reader_keeps_the_recast_of_a_positive_first_quarter(self):
+        """CMS 2020: the next year's 10-Q recast the half-year for a business it was selling (137 -> 121)."""
+        for sign, expected in ((1, (121, True)), (-1, (137, False))):
+            data = {"cik": 1, "facts": {"us-gaap": {}}}
+            statement(data, "2025-01-01", Q1, {ie.GROSS: 137}, filed="2025-05-01")
+            statement(data, "2025-01-01", Q2, {ie.GROSS: 270}, filed="2025-08-01", accn=B)
+            statement(data, "2025-01-01", Q2, {ie.GROSS: 241 * sign}, filed="2026-08-01", accn="0000000001-26-000003")
+            statement(data, "2025-04-01", Q2, {ie.GROSS: 120 * sign}, filed="2026-08-01", accn="0000000001-26-000003")
+            with self.subTest(sign=sign):
+                reader = sec_parse._Facts(data)
+                self.assertEqual(reader.quarter_value(ie.GROSS, date.fromisoformat(Q1)), expected)
+
     def test_tw_finmind_wrong_label_and_affected_year_including_later_positive(self):
         for label in ("其他費用", "財務成本淨額", "收取之利息"):
             self.assertEqual(tw.hits_of("cf", "InterestExpense", label), [])

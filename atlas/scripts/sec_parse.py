@@ -831,9 +831,9 @@ class _Facts:
 
     def _quarter_value(self, concept, end):
         direct = self.quarter.get(concept, {}).get(end)
-        # A later cumulative can use the opposite sign convention. Keep the
-        # actual quarter for the filing-level interest review.
-        if concept == "InterestExpense" and direct is not None:
+        # A later cumulative can use the opposite sign convention. Keep a negative quarter as filed
+        # for the filing-level interest review; a positive one is still replaced by its recast.
+        if concept == "InterestExpense" and direct is not None and direct.value < 0:
             return direct.value, False, direct.filed
         options = [self._derived_quarter(concept, end)]
         if direct is not None:
@@ -919,6 +919,8 @@ class _Facts:
         if (concept, key) not in self.restated_ytd:
             return None             # the 6-month value was never restated: the reported Q1 stands
         if second.start <= direct.end or (second.start - direct.end).days > SAME_PERIOD_DAYS:
+            return None
+        if concept == "InterestExpense" and min(ytd.value, second.value) < 0:
             return None
         value = _norm(concept, ytd.value) - _norm(concept, second.value)
         return self._checked(concept, value, min(ytd.filed, second.filed))
