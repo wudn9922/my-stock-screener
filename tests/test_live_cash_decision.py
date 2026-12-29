@@ -175,3 +175,13 @@ class LiveCashDecisionTests(unittest.TestCase):
         unrelated=idx.view("2330.TW",DAY)["sessions"]
         self.assertEqual(list(unrelated),[day])
         self.assertFalse(any(r["events"] or r.get("announced") for r in unrelated[day]))
+
+    def test_pending_day_failure_is_not_released_as_a_false_alert_next_morning(self):
+        empty,_=bundle(issuer="1707.TW")
+        for price, expects in ((90.,False),(102.,True)):
+            # 2382's prior ex-day downward signal was withheld. Now there is
+            # no new event for that ticker; only a fresh, actual crossing counts.
+            old={"ma_period":3,"previous_side":"above","last_price":price,
+                 "metadata":{"session_date":PREV.isoformat(),"cashDecision":{"tag":"","todayPending":True}}}
+            _,_,note,_=self.observe("2382.TW",90.,empty,old)
+            self.assertEqual(note.send_breakout.called,expects)
