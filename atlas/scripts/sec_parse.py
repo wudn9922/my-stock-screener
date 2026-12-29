@@ -831,6 +831,10 @@ class _Facts:
 
     def _quarter_value(self, concept, end):
         direct = self.quarter.get(concept, {}).get(end)
+        # A later cumulative can use the opposite sign convention. Keep a negative quarter as filed
+        # for the filing-level interest review; a positive one is still replaced by its recast.
+        if concept == "InterestExpense" and direct is not None and direct.value < 0:
+            return direct.value, False, direct.filed
         options = [self._derived_quarter(concept, end)]
         if direct is not None:
             options.append(self._first_quarter_from_ytd(concept, end, direct))
@@ -847,7 +851,7 @@ class _Facts:
 
     def _checked(self, concept, value, filed):
         """A derived (value, filed), or None when a never-negative concept came out negative."""
-        if concept in _NON_NEGATIVE_CONCEPTS and value < 0:
+        if (concept in _NON_NEGATIVE_CONCEPTS or concept == "InterestExpense") and value < 0:
             return None
         return value, filed
 
@@ -869,10 +873,14 @@ class _Facts:
         if previous is None:
             return None
         for total in totals:
+            if concept == "InterestExpense" and total.value < 0:
+                continue
             start = self.start_of[total.start]
             # Year-to-date difference: both values must start on the same day
             prior = self.cumulative.get(concept, {}).get((start, previous))
             if prior is not None and prior.start == total.start:
+                if concept == "InterestExpense" and prior.value < 0:
+                    continue
                 if is_q4 and not self._q4_consistent(concept, total, prior, previous):
                     continue            # mixed versions: no Q4 rather than a fabricated one
                 value = _norm(concept, total.value) - _norm(concept, prior.value)
@@ -884,6 +892,8 @@ class _Facts:
                 continue
             parts = [self._quarter(concept, day) for day in ends]
             if all(part is not None for part in parts):
+                if concept == "InterestExpense" and any(part[0] < 0 for part in parts):
+                    continue
                 filed = min([total.filed] + [part[2] for part in parts])
                 if is_q4 and not self._annual_consistent(concept, total, filed):
                     continue
@@ -909,6 +919,8 @@ class _Facts:
         if (concept, key) not in self.restated_ytd:
             return None             # the 6-month value was never restated: the reported Q1 stands
         if second.start <= direct.end or (second.start - direct.end).days > SAME_PERIOD_DAYS:
+            return None
+        if concept == "InterestExpense" and min(ytd.value, second.value) < 0:
             return None
         value = _norm(concept, ytd.value) - _norm(concept, second.value)
         return self._checked(concept, value, min(ytd.filed, second.filed))
