@@ -46,7 +46,9 @@ test('without lists the board opens on LINE 熱門 with quotes, and explains the
   await expect(rows(page).first().locator('.wb-change')).toHaveText(/^▲ \d+\.\d{2}%$/);
   await expect(rows(page).nth(2).locator('.wb-change')).toHaveText(/^▼ \d+\.\d{2}%$/);
   await expect(rows(page).first().locator('polyline')).toHaveAttribute('points', /^0\.0,/);
-  await expect(rows(page).first().locator('.wb-spark-cell small')).toHaveText(/^(分時走勢|近半年日線)$/);
+  await expect(rows(page).first().getByRole('img')).toHaveAccessibleName(/分時走勢|近半年日線/);
+  await expect(rows(page).first().locator('.wb-spark-cell small')).toHaveText(/分時走勢|近半年日線/);
+  await expect(rows(page).nth(1).getByText('近半年日線', { exact:true })).toHaveCount(0);
   expect(requested).toEqual(expect.arrayContaining(['NVDA', 'AAPL']));
   await expect(board(page).getByRole('group', { name: '主要指數' })).toHaveCount(0);
 
@@ -309,7 +311,7 @@ test('upcoming events retain the last successful report on 503 after reopening a
   });
   await page.goto('./?page=watchlist');
   const card = page.locator('.upcoming-events');
-  const toggle = card.locator('summary');
+  const toggle = card.locator(':scope > summary');
   const timestamp = (value: string) => card.locator(`time[datetime="${value}"]`);
   const failure = card.getByRole('status').filter({ hasText: '事件更新失敗' });
   // The guest trending board inserts its login prompt above this card as the
@@ -374,7 +376,7 @@ test('upcoming events on 我的 distinguish first failure, valid zero and stale 
     } });
   });
   await page.goto('./?page=console');
-  const card = page.locator('.upcoming-events'), toggle = card.locator('summary');
+  const card = page.locator('.upcoming-events'), toggle = card.locator(':scope > summary');
   await toggle.click();
   await expect(card.getByRole('status')).toContainText('尚無上次成功資料');
   await expect(card.locator('time')).toHaveCount(0);
@@ -521,8 +523,11 @@ test('LINE six-month fallback colors follow six-month movement, even opposite to
     await expect(orcl.locator('.wb-change')).toHaveText('▲ 4.00%');
     await expect(meta.locator('.wb-spark.up polyline')).toHaveCount(1);
     await expect(orcl.locator('.wb-spark.down polyline')).toHaveCount(1);
-    await expect(meta.getByText('近半年日線')).toBeVisible();
-    await expect(orcl.getByText('近半年日線')).toBeVisible();
+    await expect(board(page).getByText('近半年日線', { exact:true })).toHaveCount(1);
+    await expect(rows(page).first().getByText('近半年日線', { exact:true })).toBeVisible();
+    for (const row of [meta, orcl]) {
+      await expect(row.getByRole('img')).toHaveAccessibleName(/近半年日線/);
+    }
     if (width === 390 && testInfo.project.name.startsWith('desktop-')) {
       const screenshot = 'pwa-atlas-b18-wl1-' + width + '.png';
       await page.screenshot({ path: testInfo.outputPath(screenshot) });
@@ -646,7 +651,9 @@ test('LINE watchlist: every row draws the open session, then the same daily line
     for (const symbol of symbols) {
       const row = rows(page).filter({ hasText: symbol });
       await expect(row.locator('.wb-quote b')).toHaveText(rowsAtClose[symbol].close.toFixed(2));
-      await expect(row.locator('.wb-spark-cell small')).toHaveText(caption);
+      await expect(row.getByRole('img')).toHaveAccessibleName(new RegExp(caption));
+      if (caption === '近半年日線' && symbol !== symbols[0]) await expect(row.locator('.wb-spark-cell small')).toHaveCount(0);
+      else await expect(row.locator('.wb-spark-cell small')).toHaveText(caption);
       await expect(row.locator('.wb-spark-time')).toHaveCount(time);
       await expect(row.locator('svg.wb-spark polyline')).toBeAttached();
     }
@@ -727,4 +734,25 @@ test('old daily and extended caches do not flash on the first watchlist screen',
     await expect(row.locator('.wb-quote b')).toHaveText('92.87');
     await expect(row.getByTestId('board-extended-quote')).toHaveCount(0);
   } finally { release(); }
+});
+
+test('upcoming events show localised calendar rows before the collapsed methodology', async ({ page }) => {
+  await mockSite(page);
+  const now = '2026-12-20T15:00:00Z';
+  await page.clock.setFixedTime(new Date(now));
+  await page.route('**/report/upcoming-events.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: now, coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 },
+    events: [{ symbol: null, market: 'US', date: '2026-12-25', kind: 'holiday', detail: '聖誕節', source: 'exchange_calendars' }], moves: {},
+  } }));
+  await page.goto('./?page=watchlist');
+  const card = page.locator('.upcoming-events');
+  await card.locator(':scope > summary').click();
+  const row = card.getByText('聖誕節 · 交易所行事曆', { exact: true }), help = card.locator('.upcoming-event-help');
+  await expect(row).toBeVisible();
+  await expect(card).not.toContainText('exchange_calendars');
+  await expect(help).toHaveJSProperty('open', false);
+  expect(await row.evaluate(el => Boolean(el.compareDocumentPosition(el.closest('.upcoming-events')!.querySelector('.upcoming-event-help')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+  await help.getByText('資料說明').click();
+  await expect(help.getByText(/財報日期涵蓋/)).toBeVisible();
+  await expect(row).toBeVisible();
 });

@@ -14,6 +14,7 @@ import subprocess
 
 from build_valuation_us import write_atomic
 import filing_gross_profit as gp
+import filed_review_arbitration as arb
 import sec_client
 import sec_gross_reconcile as strict
 
@@ -176,7 +177,8 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
         market == "US" and industry in ("Investment Bankers/Brokers/Service", "Specialty Insurers") and sic is None)
     finance = noncommercial(industry, market, sic, tw_format, cik) or (
         unresolved_format and document.get("grossProfitNotApplicable", False))
-    changed, events = False, []
+    pins = arb.pinned_values(document)
+    changed, events = arb.restore(document, pins), []
     if finance and not document.get("grossProfitNotApplicable"):
         document["grossProfitNotApplicable"] = True
         changed = True
@@ -245,6 +247,13 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
                     secondary = next((v["new"] for v in found if r["field"] == "revenue" and v["field"] == "costOfRevenue"), None)
                     d = gp.Decision(r["decision"], r["reason"], r["field"], r["new"], r["source"],
                                     tuple(r["tags"]), tuple(r["inputs"]), secondary)
+        if d and d.category in ("revenue", "cost", "gross") and arb.blocks_reverse(
+                pins.get((kind, end, d.field)), current[gp.FIELDS.index(d.field)], d.value):
+            # This identity fits a discredited reporting perimeter/period. It
+            # cannot establish gross on the certified sales basis either.
+            if kind == "quarterly" and d.field == "revenue" and indexed:
+                changed = arb.mark_recast_boundary(document, sec, i, pins[(kind, end, d.field)], indexed) or changed
+            d = gp.Decision("unverified", "filed-period-or-basis-conflict", source=d.source)
         marker = None
         if d and d.category in ("keep", "unverified", "revenue-unverified"):
             marker = {"category": d.category, "reason": d.reason, "original": gross}
@@ -402,6 +411,11 @@ def main(argv=None):
                         more, again = strict.review(doc, cik, archive, seen,
                                                     (prior or {}).get(path.stem), prior is not None, incoming=incoming)
                         report, changed = report + more, changed or again
+                    if (doc.get("quality") or {}).get("duplicatePeriodReview"):
+                        # That gate ran earlier today. Remove only observations whose old
+                        # value the final review just changed, not unresolved peer cells.
+                        from review_duplicate_periods import unresolved
+                        changed = unresolved(doc, []) or changed
                     if prior is not None:
                         strict.assert_publishable(doc, prior.get(path.stem))
             except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:

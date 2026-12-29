@@ -1,11 +1,10 @@
 """USD/CNY quality evidence and an independent, single-price ECB reference."""
-from datetime import date, time, timedelta, timezone
+from datetime import date, timedelta, timezone
 from http.client import HTTPException
 import math
 from xml.etree import ElementTree
-from zoneinfo import ZoneInfo
 
-from dateutil.easter import easter
+from research_ecb_calendar import ECB_METHOD, ecb_due_day, target_session
 from research_freshness import cny_market_session, world_next_session
 from research_io import SourceError, meta, retain
 from scripts.http_fetch import get_bytes
@@ -13,24 +12,7 @@ from scripts.http_fetch import get_bytes
 ECB_SOURCE = "European Central Bank (ECB)"
 ECB_PUBLIC_URL = "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html"
 ECB_XML = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml"
-ECB_METHOD = "ecb-eur-cross"
-ECB_ZONE = ZoneInfo("Europe/Berlin")
 ECB_NS = {"fx": "http://www.ecb.int/vocabulary/2002-08-01/eurofxref"}
-
-
-def target_session(day):
-    # https://www.ecb.europa.eu/press/pr/date/2000/html/pr001214_4.en.html
-    sunday = easter(day.year)
-    return (day.weekday() < 5 and (day.month, day.day) not in {(1, 1), (5, 1), (12, 25), (12, 26)}
-            and (day - sunday).days not in (-2, 1))
-
-
-def ecb_due_day(now):
-    local = now.astimezone(ECB_ZONE)
-    day = local.date() - timedelta(days=local.time() < time(16))
-    while not target_session(day):
-        day -= timedelta(days=1)
-    return day
 
 
 def ecb_cross_rates(body, due):
@@ -84,8 +66,16 @@ def ecb_cny_reference(previous, now, fetch):
     try:
         rows = ecb_cross_rates(fetch(), due)
         asof = rows[-1][0]
-        if asof < due.isoformat() and prior:
+        if prior and asof <= prior["asOf"] and asof < due.isoformat():
             raise SourceError(f"ECB 尚未公布 {due.isoformat()} 參考匯率，沿用上次資料。")
+        # A late release may nevertheless advance our previous observation. Keep
+        # previously verified ECB dates omitted by a later download in the same
+        # rolling window. Never invent a TARGET date or insert a Yahoo close.
+        if prior:
+            cutoff = (due - timedelta(days=90)).isoformat()
+            combined = {day: value for day, value in prior["history"] if cutoff <= day <= asof}
+            combined.update(rows)
+            rows = [[day, combined[day]] for day in sorted(combined)]
         return {
             **meta(ECB_SOURCE, ECB_PUBLIC_URL, asof, fetched=now.astimezone(timezone.utc).isoformat(),
                    status="ok" if asof == due.isoformat() else "stale",

@@ -116,6 +116,39 @@ class FredFallbackTest(unittest.TestCase):
         self.assertEqual(origin, {"DGS10": "api", "DGS2": "api"})
         self.assertTrue(all("fredgraph" not in url for url in calls))
 
+    def test_api_logs_last_observation_and_valid_point_without_echoing_payload(self):
+        calls = []
+
+        def http_get(url, params, timeout):
+            calls.append(params)
+            return 200, json.dumps({"observations": [
+                {"date": "2026-12-25", "value": "."},
+                {"date": "2026-12-22", "value": "5.02"},
+                {"date": "2026-12-24", "value": f"invalid api_key={SECRET}"},
+                {"date": "2026-12-23", "value": "5.0300"},
+            ], "count": 4, "offset": 0})
+
+        series, origin, output = self.run_load(http_get, SECRET)
+        self.assertEqual(series["DGS10"][-1], ("2026-12-23", 5.03))
+        self.assertEqual(origin["DGS10"], "api")
+        self.assertIn("DGS10: FRED API last observation 2026-12-25, last usable 2026-12-23", output)
+        self.assertIn("2026-12-23=5.0300 2026-12-24=(invalid) 2026-12-25=.", output)
+        self.assertNotIn("api_key", output)
+        self.assertNotIn(SECRET, output)
+        self.assertTrue(all(p["observation_start"] == build_rates.HISTORY_START for p in calls))
+        self.assertTrue(all(not {"realtime_start", "realtime_end", "observation_end"} & p.keys() for p in calls))
+
+    def test_csv_logs_blank_and_dot_without_treating_them_as_zero(self):
+        def http_get(url, params, timeout):
+            csv = self.CSV.format(id=params["id"]) + "2024-01-04,\n2024-01-05,.\n"
+            return 200, csv
+
+        series, origin, output = self.run_load(http_get, None)
+        self.assertEqual(series["DGS10"][-1], ("2024-01-03", 4.0))
+        self.assertEqual(origin["DGS10"], "csv")
+        self.assertIn("DGS10: fredgraph.csv last observation 2024-01-05, last usable 2024-01-03", output)
+        self.assertIn("2024-01-03=4.00 2024-01-04=(blank) 2024-01-05=.", output)
+
     def test_csv_fallback_and_key_never_printed(self):
         def http_get(url, params, timeout):
             if "fredgraph" in url:
@@ -690,6 +723,31 @@ class RunTest(unittest.TestCase):
                 code, output = self.run_build(tmp, self.fred_http(broken={broken}))
                 self.assertEqual(code, 1, output)
                 self.assertIn(broken, output)
+
+    def test_only_complete_valid_response_certifies_the_latest_observation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode in ("valid", "partial", "bad-tail"):
+                with self.subTest(mode=mode):
+                    def http_get(url, params, timeout, mode=mode):
+                        points = market()[params["series_id"]]
+                        rows = [{"date": d, "value": str(v)} for d, v in points]
+                        if params["series_id"] == "DGS10":
+                            rows.append({"date": "2026-10-12", "value": SECRET if mode == "bad-tail" else "."})
+                        count = len(rows) + (mode == "partial" and params["series_id"] == "DGS10")
+                        return 200, json.dumps({"observations": rows, "count": count, "offset": 0})
+
+                    code, output = self.run_build(tmp, http_get)
+                    self.assertEqual(code, 0, output)
+                    with open(os.path.join(tmp, "rates.json"), encoding="utf-8") as file:
+                        rates = json.load(file)
+                    self.assertEqual(rates["asOf"], "2026-10-09")
+                    self.assertNotIn(SECRET, output)
+                    if mode == "valid":
+                        self.assertEqual(rates["fredDgs10Observation"], {
+                            "latestObservation": "2026-10-12", "latestUsable": "2026-10-09",
+                        })
+                    else:
+                        self.assertNotIn("fredDgs10Observation", rates)
 
     def test_no_yahoo_dependency(self):
         for name in ("build_rates.py", "rates_analytics.py", "rates_config.py"):

@@ -1,4 +1,4 @@
-import { INTRADAY_VOLUME_NOTE, isReconstructedIntradayIndexVolume, TWII_SOURCE_VOLUME_NOTE } from '../market-data/IntradayVolume';
+import { INTRADAY_VOLUME_NOTE, isReconstructedIntradayIndexVolume, TWII_SOURCE_VOLUME_NOTE, TWII_VOLUME_LABEL } from '../market-data/IntradayVolume';
 import { chartVolumeScope } from '../market-data/chartVolumeScope';
 import { palette } from '../app/palette';
 import { usGridMinutes, usGridStart } from '../market-data/usIntradayGrid';
@@ -1368,7 +1368,7 @@ export class ChartEngine {
       const taiwanLots = format === 'volume' && marketVolumeUnit(volumeSymbol) === '張';
       const name = target.parentElement?.querySelector('[data-indicator-volume-label]');
       if (format === 'volume' && !average && name) {
-        const label = taiwanWeighted ? '來源量（口徑待確認）' : '成交量';
+        const label = taiwanWeighted ? TWII_VOLUME_LABEL : '成交量';
         if (name.textContent !== label) name.textContent = label;
       }
       target.textContent = hidden

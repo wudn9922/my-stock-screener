@@ -7,9 +7,10 @@ that its shares already trade in the US. Nothing is inferred: an unreadable fiel
 from __future__ import annotations
 
 from datetime import date, timedelta
+from functools import partial
+from urllib.error import HTTPError
 import html
 import json
-import os
 from pathlib import Path
 import re
 import sys
@@ -20,7 +21,7 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'atlas/scripts'))
-from sec_edgar_throttle import REQUEST_GAP_SECONDS, ArchivesThrottle, identified_agent  # noqa: E402
+from sec_edgar_throttle import REQUEST_GAP_SECONDS, ArchivesThrottle, configured_agent, identified_agent  # noqa: E402
 
 ARCHIVES = 'https://www.sec.gov/Archives/'
 LOOKBACK_DAYS = 14
@@ -85,8 +86,10 @@ def ipo_row(raw, form, cik, path, day, checked):
 class Edgar:
     def __init__(self, agent, *, get=None, sleep=time.sleep, clock=time.monotonic, throttle=None):
         self.agent = identified_agent(agent)
-        self.get, self.sleep, self.clock = get or requests.Session().get, sleep, clock
-        self.throttle = throttle or ArchivesThrottle()
+        self.throttle = throttle or (ArchivesThrottle.network() if get is None else ArchivesThrottle())
+        self.live = get is None
+        self.get = get or partial(self.throttle.requests_get, requests.Session().get)
+        self.sleep, self.clock = sleep, clock
         self.deadline = clock() + TIME_BUDGET_SECONDS
         self.last = float('-inf')
 
@@ -101,13 +104,19 @@ class Edgar:
         headers = {'User-Agent': self.agent, **({'Range': f'bytes=0-{limit}'} if limit else {})}
         try:
             response = self.get(ARCHIVES + path, headers=headers, timeout=20, allow_redirects=False)
-        except requests.RequestException as exc:
+        except HTTPError as exc:
+            raise SecIpoError(f'EDGAR HTTP {exc.code}; source requested a wait') from None
+        except (requests.RequestException, OSError, ValueError) as exc:
             raise SecIpoError(f'EDGAR {type(exc).__name__}') from None
-        if response.status_code in (403, 429):
-            self.throttle.record(response.headers)
-        if response.status_code not in (200, 206):
-            raise SecIpoError(f'EDGAR HTTP {response.status_code}')
-        return response.content.decode('utf-8', 'replace')
+        try:
+            if response.status_code in (403, 429):
+                self.throttle.record(response.headers)
+            if response.status_code not in (200, 206):
+                raise SecIpoError(f'EDGAR HTTP {response.status_code}')
+            return response.content.decode('utf-8', 'replace')
+        finally:
+            if self.live:
+                response.close()
 
 
 def index_paths(edgar, first, last):
@@ -129,7 +138,7 @@ def index_paths(edgar, first, last):
 
 def sec_ipos(through, now, *, edgar=None):
     """New rows and the CIKs of withdrawn registrations since `through`, and the last day read completely."""
-    edgar = edgar or Edgar(os.environ.get('SEC_USER_AGENT', ''))
+    edgar = edgar or Edgar(configured_agent())
     last = now.astimezone(ZoneInfo('America/New_York')).date() - timedelta(days=1)
     first = last - timedelta(days=LOOKBACK_DAYS - 1)
     try:

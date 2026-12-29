@@ -190,9 +190,15 @@ class DailySessionTests(unittest.TestCase):
         for symbol, cal in required.items():
             source = next(s for s in build_data_status.SOURCES if s.date_field == f"worldIndices.{symbol}.asOf")
             self.assertEqual(source.calendar, cal)
-            self.assertEqual(build_data_status.expected_date(source, NOW), "2026-12-22")
             old = {"generatedAt": NOW.isoformat(), "worldIndices": [{"symbol": symbol, "asOf": "2026-12-21"}]}
-            result = build_data_status.evaluate(source, old, NOW)
+            # The 09:40Z report is inside the 11:00Z publication deadline.
+            # Preserve the actual exchange date and late assertion after that deadline.
+            self.assertEqual(build_data_status.expected_date(source, NOW), "2026-12-21")
+            pending = build_data_status.evaluate(source, old, NOW)
+            self.assertEqual((pending["status"], pending["dataDate"], pending["lagTradingDays"]), ("ok", "2026-12-21", 0))
+            overdue = NOW.replace(hour=11, minute=0)
+            self.assertEqual(build_data_status.expected_date(source, overdue), "2026-12-22")
+            result = build_data_status.evaluate(source, old, overdue)
             self.assertEqual((result["status"], result["dataDate"], result["lagTradingDays"]), ("late", "2026-12-21", 1))
 
     def test_stale_or_nonconsecutive_archive_quote_cannot_skip_chart(self):

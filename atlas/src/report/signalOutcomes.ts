@@ -10,7 +10,11 @@ const horizon = z.object({
   insufficient: z.boolean(),
 });
 const pendingVerification = z.object({ count, symbols: z.array(z.string()).max(30), reasons: z.record(z.string(), count) });
+const windowCoverage = z.object({ firstDate: day.nullable(), lastDate: day.nullable(), sessions: count })
+  .refine(c => c.sessions === 0 ? c.firstDate === null && c.lastDate === null
+    : c.firstDate !== null && c.lastDate !== null && c.firstDate <= c.lastDate);
 const window = z.object({
+  coverage: windowCoverage.optional(),
   samples: count, horizons: z.object({ '1': horizon, '5': horizon, '20': horizon }),
   unverifiable: pendingVerification.optional(),
   mfe: number, mae: number, unavailable: count.optional(), pendingVerification: pendingVerification.optional(),

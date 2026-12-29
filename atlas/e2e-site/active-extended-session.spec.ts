@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { mockDeviceAccount } from './account-fixture';
-import { openListActions } from './archive-fixture';
+import { archives, openListActions } from './archive-fixture';
 import { directory, mockSite, yahooChart } from './mocks';
 import calendar from '../tests/fixtures/market-calendar.json' with { type: 'json' };
 
@@ -114,6 +114,42 @@ test('an outage in the current premarket can only expose yesterday’s post as h
   await expect(details).toContainText('12/15 19:59');
   await expect(details).toContainText('非目前時段');
 });
+
+for (const signedOut of [true, false]) {
+  test(`NVDA labels the Dec 28 post trade while the Dec 24 daily close is shown (signedOut=${signedOut})`, async ({ page }) => {
+    // The owner's Taipei midday example. Both timestamps are still Dec 28 in New York.
+    const when = '2026-12-29T04:28:00Z';
+    await page.clock.install({ time: new Date(when) });
+    if (!signedOut) await mockDeviceAccount(page);
+    await mockSite(page);
+    await archives(page, ['NVDA'], () => [
+      { time: sec('2026-12-23T14:30:00Z'), open: 140, high: 143, low: 138, close: 140.86, volume: 100 },
+      { time: sec('2026-12-24T14:30:00Z'), open: 141, high: 142, low: 139, close: 141.83, volume: 200 },
+    ]);
+    await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+    await page.route('**/report/extended-quotes/NVDA.json', route => route.fulfill({ json: {
+      version: 1, symbol: 'NVDA', checkedAt: when, source: 'Yahoo 延長時段報價快照（非即時）',
+      pre: { status: 'unavailable' },
+      post: { status: 'ok', price: 141.81, asOf: '2026-12-29T00:59:58Z' },
+    } }));
+    let protectedRequests = 0;
+    await page.route('**/market-chart**', route => {
+      protectedRequests++;
+      return route.fulfill({ status: signedOut ? 401 : 503 });
+    });
+    await page.goto('./?page=chart&symbol=NVDA');
+    const regular = page.getByTestId('header-quote');
+    await expect(regular).toHaveAttribute('title', '紐約交易日 2026-12-24 收盤');
+    await expect(regular.locator('b')).toHaveText('141.83');
+    const line = page.getByTestId('extended-quotes-toggle');
+    await expect(line).toHaveText(`盤後${signedOut ? '快照' : ''} 141.81（12/28 19:59 紐約） · 12/28 收盤尚未載入`);
+    await expect(page.getByText('盤後價需登入才會即時更新')).toHaveCount(signedOut ? 1 : 0);
+    const box = (await line.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    if (signedOut) expect(protectedRequests).toBe(0);
+  });
+}
 
 test('an early premarket public snapshot reaches a guest NVDA chart without protected requests', async ({ page }) => {
   const when = '2026-12-24T10:57:00Z';
@@ -240,7 +276,9 @@ test('a guest watchlist shows a public post snapshot without starting protected 
   const price = row.getByTestId('board-extended-quote');
   await expect(price).toContainText('盤後快照 132.75');
   await expect(price).toHaveAttribute('title', /18:58紐約/);
-  await expect(row.getByText('盤後價需登入才會即時更新')).toBeVisible();
+  await expect(page.locator('.wb-list-notes')).toContainText('盤後價需登入才會即時更新');
+  await expect(row.getByText('盤後價需登入才會即時更新')).toHaveCount(0);
+  await expect(row).toHaveAccessibleName(/盤後價需登入才會即時更新/);
   await page.clock.fastForward(61_000);
   await expect(price).toContainText('盤後快照 132.75');
   expect(protectedRequests).toBe(0);

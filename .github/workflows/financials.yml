@@ -218,6 +218,7 @@ jobs:
             python atlas/scripts/review_fiscal_years.py --apply
           fi
           python atlas/scripts/review_gross_profit.py --apply --tickers "$ATLAS_GROSS_TICKER_FILE" --previous-snapshot "$RUNNER_TEMP/gross-before.json"
+          python atlas/scripts/review_interest.py --apply
 
       # 即使上一步中途失敗，也用已寫入的財報檔重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)

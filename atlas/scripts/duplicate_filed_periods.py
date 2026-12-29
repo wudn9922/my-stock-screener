@@ -585,6 +585,109 @@ def corroborated_peer(doc, kind, i, facts, cik, book):
     return access(cik, af)
 
 
+def reject_copied_normalizations(doc, cik, book, today):
+    """A compound signature can disprove a vendor series, not supply a replacement.
+    Require both independently identified periods, their reported operating-income bridge
+    and *all three* normalized vendor metrics in the peer. No computed number is published."""
+    q = doc.get("quarterly") or {}
+    audit = []
+    revisions = (doc.get("quality") or {}).get("revisions", [])
+    for item in book:
+        fp = item.get("normalizedFingerprints")
+        if not fp or str(item["cik"]).lstrip("0") != str(cik).lstrip("0") or fp["units"] != doc.get("currency"):
+            continue
+        own, peer = item["end"], item["peerEnd"]
+        if own not in q.get("end", ()) or peer not in q["end"]:
+            continue
+        i, j = q["end"].index(own), q["end"].index(peer)
+        certified, _ = reviewed_table(doc, i, [j], item)
+        if not all(f in certified and cell(q["values"], f, i) == certified[f]["value"] for f in PAIR):
+            continue
+        if not any(
+            r.get("kind") == KIND
+            and r.get("field") == "revenue"
+            and r.get("end") == own
+            and r.get("old") == item["peerPair"][0]
+            and r.get("new") == certified["revenue"]["value"]
+            and r.get("accn") == item["accn"]
+            for r in revisions
+        ):
+            continue
+        columns = fp["printedColumns"]
+        signature = {}
+        for k, n in ((i, "own"), (j, "peer")):
+            a = columns[n]
+            normalized = a["revenue"] - a["totalExpenses"] + a["otherOperating"]
+            if (
+                a["revenue"] != cell(q["values"], "revenue", k)
+                or normalized + a["derivatives"] != a["reportedOperating"]
+                or a["reportedOperating"] != cell(q["values"], "operatingIncomeReported", k)
+            ):
+                break
+            cost = a["vesselExpenses"] + a["depreciation"]
+            signature[n] = {"costOfRevenue": cost, "grossProfit": a["revenue"] - cost, "operatingIncome": normalized}
+        if len(signature) != 2 or any(cell(q["values"], f, j) != v for f, v in signature["peer"].items()):
+            continue
+        fields = {}
+        for field, wrong in signature["peer"].items():
+            if (
+                wrong == signature["own"][field]
+                or cell(q["values"], field, i) != wrong
+                or (cell(q, "fieldSrc", i) or {}).get(field, cell(q, "src", i)) != "yahoo"
+            ):
+                continue
+            proof = {
+                "method": "wrong-period-normalized-components",
+                "value": None,
+                "accn": fp["sourceAccn"],
+                "anchorAccn": item["accn"],
+                "peerAccn": fp["peerAccn"],
+                "url": fp["source"],
+                "peerUrl": fp["peerSource"],
+                "currency": fp["units"],
+                "ownEnd": own,
+                "peerEnd": peer,
+                "printedColumns": columns,
+            }
+            receipt = {
+                "kind": KIND,
+                "period": "quarterly",
+                "end": own,
+                "field": field,
+                "old": wrong,
+                "new": None,
+                "accn": fp["sourceAccn"],
+                "source": fp["source"],
+                "duplicateEnds": [peer],
+                "peerSource": fp["peerSource"],
+                "proof": proof,
+                "currency": doc["currency"],
+            }
+            if not any(all(r.get(k) == v for k, v in receipt.items()) for r in revisions):
+                revisions.append({**receipt, "seen": today})
+            q["values"][field][i] = None
+            fields[field] = {
+                "old": wrong,
+                "new": None,
+                "reason": "other-quarter-fingerprint-no-filed-replacement",
+                "proof": proof,
+            }
+        if fields:
+            pair = [certified[f]["value"] for f in PAIR]
+            audit.append(
+                {
+                    "symbol": doc["symbol"],
+                    "period": "quarterly",
+                    "end": own,
+                    "peerEnds": [peer],
+                    "oldPair": pair,
+                    "fields": fields,
+                    "status": "foreign-period-normalization-refuted",
+                }
+            )
+    return audit
+
+
 def source_meta(doc, section, i, r):
     """Supersede the disproved *active* source, not an unrelated receipt or the whole row."""
     f, end = r["field"], r["end"]
@@ -627,9 +730,12 @@ def restore(doc, previous=None):
             continue
         idx = section["end"].index(r["end"])
         if cell(section.get("values", {}), r["field"], idx) == r["old"]:
+            if (r.get("proof") or {}).get("method") == "wrong-period-normalized-components" and (
+                    (cell(section, "fieldSrc", idx) or {}).get(r["field"], cell(section, "src", idx)) != "yahoo"):
+                continue  # this disproof identifies the peer's vendor normalization, not a new direct filing
             section["values"][r["field"]][idx] = r["new"]
             changed = True
-        if cell(section.get("values", {}), r["field"], idx) == r["new"]:
+        if r["new"] is not None and cell(section.get("values", {}), r["field"], idx) == r["new"]:
             changed = source_meta(doc, section, idx, r) or changed
     if changed:
         doc.setdefault("quality", {})["revisions"] = active
@@ -779,7 +885,8 @@ def review(doc, cik, payload, book, today, *, facts=None, shared_cik=False):
     changed = restore(doc)
     found = list(groups(doc))
     if not found:
-        return [], changed
+        refuted = reject_copied_normalizations(doc, cik, book, today) if not shared_cik else []
+        return refuted, bool(refuted) or changed
     positions = {(k, i) for k, indices in found for i in indices}
     facts = facts or Facts(doc, cik, payload)
     index = {(str(r["cik"]).lstrip("0"), r["period"], r["end"]): r for r in book}
@@ -930,4 +1037,5 @@ def review(doc, cik, payload, book, today, *, facts=None, shared_cik=False):
             sec["values"][field][i] = v["new"]
             source_meta(doc, sec, i, doc["quality"]["revisions"][-1])
             changed = True
-    return audited, changed
+    refuted = reject_copied_normalizations(doc, cik, book, today) if not shared_cik else []
+    return audited + refuted, changed or bool(refuted)

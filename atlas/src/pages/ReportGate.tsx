@@ -1,4 +1,4 @@
-import { trendPresentation } from '../ui/marketPresentation';
+import { TREND_TEXT, trendPresentation } from '../ui/marketPresentation';
 import type { ReactNode } from 'react';
 import { PageState } from '../ui/PageState';
 import type { Report } from '../report/schema';
@@ -26,15 +26,8 @@ export function ReportGate({
   );
 }
 
-export const TREND_TEXT: Record<string, string> = {
-  bull: '多頭',
-  bear: '空頭',
-  neutral: '盤整',
-  unknown: '未判定',
-};
-
 export function TrendBadge({ trend, label }: { trend: string; label?: string }) {
-  const { text, direction } = trendPresentation(trend, label, TREND_TEXT[trend] ?? '未判定');
+  const { text, direction } = trendPresentation(trend, label);
   return (
     <span className={`trend-badge trend-${TREND_TEXT[trend] ? trend : 'unknown'}`} title={text}>
       <span aria-hidden="true">{direction} </span>{text}

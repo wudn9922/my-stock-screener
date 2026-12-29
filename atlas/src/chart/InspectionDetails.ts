@@ -10,13 +10,27 @@ export function fitInspectionChips(strip: HTMLElement) {
   // Phone Taiwan intraday charts flow the strip inline after the price, where it
   // has no width of its own; the legend box is then what a long value overflows.
   const box = strip.clientWidth < 1 && strip.parentElement ? strip.parentElement : strip;
-  if (box.clientWidth < 1 || box.scrollWidth <= box.clientWidth + 1) return;
+  if (box.clientWidth < 1) return;
+  // On a phone the legend flows inline. A third wrapped row is not horizontal
+  // overflow. Reserve two readable rows for the full Taiwan weighted-index
+  // label, preferring a normal wrap before ever moving a study into +N.
+  const overlay = strip.parentElement, weighted = overlay?.hasAttribute('data-index-day') &&
+    !!strip.querySelector('[data-indicator-volume-label="true"]') && getComputedStyle(strip).display === 'inline';
+  const legendLine = weighted && overlay ? parseFloat(getComputedStyle(overlay).getPropertyValue('--legend-line')) : 0;
+  const tall = () => {
+    if (!legendLine || !overlay) return false;
+    const top = overlay.getBoundingClientRect().top;
+    const bottom = Math.max(...[...rows,more].map(el => el.getBoundingClientRect().bottom));
+    return bottom - top > legendLine * 2 + 4;
+  };
+  if (box.scrollWidth <= box.clientWidth + 1 && !tall()) return;
   strip.setAttribute('data-short-labels', '');
-  if (box.scrollWidth <= box.clientWidth + 1) return;
+  if (box.scrollWidth <= box.clientWidth + 1 && !tall()) return;
   const order = rows.sort((a,b) => Number(b.matches('.mexc-inspect-volume') || !!b.querySelector('[data-volume-average]')) - Number(a.matches('.mexc-inspect-volume') || !!a.querySelector('[data-volume-average]')));
   const gap = parseFloat(getComputedStyle(strip).columnGap) || 0;
+  const overWidth = box.scrollWidth > box.clientWidth + 1;
   more.textContent = '+' + rows.length; more.hidden = false;
-  let available = box.clientWidth - more.offsetWidth - gap;
+  let available = overWidth ? box.clientWidth - more.offsetWidth - gap : Infinity;
   const hidden: string[] = [];
   const widths = order.map(row => row.getBoundingClientRect().width);
   order.forEach((row,i) => {
@@ -28,6 +42,16 @@ export function fitInspectionChips(strip: HTMLElement) {
       row.setAttribute('data-inspection-folded', '');
     }
   });
+  // Use the existing keyboard/touch details rather than clipping text or
+  // dropping numeric values. The volume and its average have priority.
+  if (weighted) for (const row of [...order].reverse()) {
+    if (!tall()) break;
+    if (row.hasAttribute('data-inspection-folded') || row.querySelector('[data-volume-average]')) continue;
+    const fields = Array.from(row.querySelectorAll<HTMLElement>('.indicator-name,[data-indicator-value]'));
+    hidden.push(fields.map(el => el.title || el.textContent).join(' ') || row.title || row.textContent || '');
+    row.setAttribute('data-inspection-folded', '');
+    more.textContent = '+' + hidden.length;
+  }
   more.hidden = !hidden.length;
   more.textContent = '+' + hidden.length;
   more.title = hidden.join('；');

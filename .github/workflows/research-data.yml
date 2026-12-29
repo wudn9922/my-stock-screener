@@ -187,12 +187,11 @@ jobs:
             python scripts/research_refresh_module.py "$MODULE" --market "$MARKET" --days "$BACKFILL_DAYS" --dest /tmp/research-output
           fi
       - name: Restore shared EDGAR cooldown
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: matrix.module == 'sec'
+        uses: ./.github/actions/sec-fair-access
         with:
-          path: .cache/sec-edgar-cooldown.json
-          key: sec-edgar-cooldown-v1-${{ github.run_id }}-${{ github.run_attempt }}-radar
-          restore-keys: sec-edgar-cooldown-v1-
+          mode: start
+          lane: archives
       - name: Refresh SEC with operator-provided contact only
         if: matrix.module == 'sec'
         env:
@@ -201,11 +200,11 @@ jobs:
           BACKFILL_DAYS: ${{ inputs.days || '95' }}
         run: python scripts/research_refresh_module.py sec --days "$BACKFILL_DAYS"
       - name: Save shared EDGAR cooldown
-        if: ${{ !cancelled() && matrix.module == 'sec' && hashFiles('.cache/sec-edgar-cooldown.json') != '' }}
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: always() && (matrix.module == 'sec')
+        uses: ./.github/actions/sec-fair-access
         with:
-          path: .cache/sec-edgar-cooldown.json
-          key: sec-edgar-cooldown-v1-${{ github.run_id }}-${{ github.run_attempt }}-radar
+          mode: finish
+          lane: archives
       - name: Stage validated module only
         if: matrix.module != 'btc'
         env:
@@ -329,12 +328,11 @@ jobs:
           python scripts/research_refresh_module.py recollect-public --modules "$MODULES" \
             --market "$MARKET" --days "$BACKFILL_DAYS" --dest /tmp/research-retry
       - name: Restore shared EDGAR cooldown
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         if: contains(fromJSON(needs.plan.outputs.modules), 'sec')
+        uses: ./.github/actions/sec-fair-access
         with:
-          path: .cache/sec-edgar-cooldown.json
-          key: sec-edgar-cooldown-v1-${{ github.run_id }}-${{ github.run_attempt }}-recollect
-          restore-keys: sec-edgar-cooldown-v1-
+          mode: start
+          lane: archives
       - name: Collect SEC only when requested by the original plan
         if: contains(fromJSON(needs.plan.outputs.modules), 'sec')
         env:
@@ -344,11 +342,11 @@ jobs:
           python scripts/research_refresh_module.py sec --days "$BACKFILL_DAYS"
           python scripts/research_publish.py stage sec --dest /tmp/research-retry
       - name: Save shared EDGAR cooldown
-        if: ${{ !cancelled() && contains(fromJSON(needs.plan.outputs.modules), 'sec') && hashFiles('.cache/sec-edgar-cooldown.json') != '' }}
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: always() && (contains(fromJSON(needs.plan.outputs.modules), 'sec'))
+        uses: ./.github/actions/sec-fair-access
         with:
-          path: .cache/sec-edgar-cooldown.json
-          key: sec-edgar-cooldown-v1-${{ github.run_id }}-${{ github.run_attempt }}-recollect
+          mode: finish
+          lane: archives
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: recollected-research

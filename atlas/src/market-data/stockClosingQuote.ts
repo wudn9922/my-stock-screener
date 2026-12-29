@@ -62,3 +62,28 @@ export function usDailyClose(symbol: string, tf: Timeframe, series: BarResult, q
   };
   return { headline, day, hasPrevious: !!previous };
 }
+
+/** Display-only reading. Never feeds an estimate, historical profile or comparison with another feed. */
+export interface DailyClosingVolume { date: string; shares: number | null }
+export function chartClosingVolume(symbol: string, daily: BarResult | null, now: number, provisional: boolean,
+  calendar: Pick<typeof marketCalendar, 'sessionForDate'> = marketCalendar): DailyClosingVolume | undefined {
+  const profile = getMarketProfile(symbol), date = sessionDate(now, profile);
+  const session = calendar.sessionForDate(profile.market, date);
+  if (session === null || (!session && [0, 6].includes(new Date(date + 'T12:00:00Z').getUTCDay()))
+    || daily?.closedSessions?.includes(date)) return undefined;
+  const close = session?.close ?? marketDateTime(date, profile.sessionCloseMinutes, profile);
+  if (now < close) return undefined;
+  const unavailable = { date, shares: null };
+  const bar = daily?.bars.at(-1);
+  if (!daily || !bar || provisional || daily.dataState === 'simulated' || daily.session !== 'regular'
+    || daily.sourceStale || daily.cacheStatus === 'stale' || calendarDate(bar.time, profile) !== date
+    || bar.volumeUnknown || bar.volumeSuspect || daily.missingVolumeAt?.includes(bar.time)
+    || daily.volumeConflictDates?.includes(date) || !Number.isFinite(bar.volume) || bar.volume < 0) return unavailable;
+  // A late download of an intraday snapshot does not certify the closing volume.
+  const archived = daily.archive && daily.archive.status !== 'split' && daily.archive.lastDate === date;
+  const q = daily.quote;
+  const print = q?.regularSessionPrint ?? (!q?.dailyBucketTime ? q : undefined);
+  const closingPrint = q?.symbol === symbol && print && print.asOf >= close && print.asOf <= Math.min(now, close + 900)
+    && Math.abs(bar.close - print.price) < 0.005 && (daily.asOf ?? 0) >= close;
+  return archived || closingPrint ? { date, shares: bar.volume } : unavailable;
+}

@@ -1,0 +1,67 @@
+name: Repository SEC fair access
+description: Hand off SEC cooldowns using the existing jobs without queueing non-SEC work
+inputs:
+  lane:
+    required: true
+    description: Existing job concurrency lane (archives, ipo, pe, pe-fill)
+  mode:
+    required: true
+    description: start or finish
+runs:
+  using: composite
+  steps:
+    - name: Preserve the existing report-cache deadline before restoring shared snapshots
+      if: inputs.mode == 'start'
+      shell: bash
+      env:
+        LANE: ${{ inputs.lane }}
+      run: python "$GITHUB_ACTION_PATH/checkpoint.py" remember "$LANE"
+    - name: Restore legacy shared EDGAR cooldown
+      if: inputs.mode == 'start'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .cache/sec-edgar-cooldown.json
+        key: sec-edgar-cooldown-v1-${{ github.run_id }}-${{ github.run_attempt }}-guard
+        restore-keys: sec-edgar-cooldown-v1-
+    - name: Restore archives SEC deadline
+      if: inputs.mode == 'start'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .cache/sec-holds/archives.json
+        key: sec-edgar-hold-v2-archives-snapshot-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        restore-keys: sec-edgar-hold-v2-archives-snapshot-
+    - name: Restore ipo SEC deadline
+      if: inputs.mode == 'start'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .cache/sec-holds/ipo.json
+        key: sec-edgar-hold-v2-ipo-snapshot-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        restore-keys: sec-edgar-hold-v2-ipo-snapshot-
+    - name: Restore pe SEC deadline
+      if: inputs.mode == 'start'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .cache/sec-holds/pe.json
+        key: sec-edgar-hold-v2-pe-snapshot-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        restore-keys: sec-edgar-hold-v2-pe-snapshot-
+    - name: Restore pe-fill SEC deadline
+      if: inputs.mode == 'start'
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .cache/sec-holds/pe-fill.json
+        key: sec-edgar-hold-v2-pe-fill-snapshot-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        restore-keys: sec-edgar-hold-v2-pe-fill-snapshot-
+    - name: Activate or export the longest applicable deadline
+      id: checkpoint
+      if: always() && (inputs.mode == 'finish' || success())
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        LANE: ${{ inputs.lane }}
+      run: python "$GITHUB_ACTION_PATH/checkpoint.py" "$MODE" "$LANE"
+    - name: Publish a newly observed refusal for the next participating collectors
+      if: always() && inputs.mode == 'finish' && steps.checkpoint.outputs.changed == 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: .cache/sec-holds/${{ inputs.lane }}.json
+        key: sec-edgar-hold-v2-${{ inputs.lane }}-snapshot-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}

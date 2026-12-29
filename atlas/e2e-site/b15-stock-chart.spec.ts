@@ -82,6 +82,7 @@ test('2382: 13:46 shows the 13:12 print and provisional candle until the confirm
   let phase: Phase = 'no-print-time', closeReads = 0;
   await page.route('**/functions/v1/market-chart**',async route => {
     const q = new URL(route.request().url()).searchParams;
+    if (q.has('volumeProfile')) return route.fulfill({status:503,json:{status:'unavailable'}});
     if (q.get('quotes')?.split(',').includes(ticker)) {
       if(q.get('twClose')?.split(',').includes(ticker)) closeReads++;
       return route.fulfill({json:{results:{[ticker]:sample(phase)},errors:{}}});
@@ -101,6 +102,8 @@ test('2382: 13:46 shows the 13:12 print and provisional candle until the confirm
   await expect(page.getByText('收盤價尚未取得 · 13:12 報價', {exact:true}).filter({visible:true}).last()).toBeVisible();
   if (compactHeader) await expect(page.locator('.ws-live-short:visible')).toHaveText('收盤價尚未取得 · 13:12 報價');
   await expect(provisional).toContainText('今日 K 棒暫定');
+  const volume = page.getByTestId('stock-volume-forecast').filter({visible:true});
+  await expect(volume).toContainText('今日量尚未取得');
   await expect(page.getByTestId('ohlc-header')).toContainText('C 286.00');
   await expect.poll(()=>closeReads).toBeGreaterThan(0);
   phase = 'price-only';
@@ -113,6 +116,8 @@ test('2382: 13:46 shows the 13:12 print and provisional candle until the confirm
   await expect(quote).toContainText('295.50');
   await expect(provisional).toHaveCount(0);
   await expect(page.getByTestId('ohlc-header')).toContainText('C 295.50');
+  // The drawn series refreshes independently of the frozen backtest snapshot.
+  await expect(volume).toContainText('收盤量 30 張');
   const finished = closeReads;
   await page.clock.fastForward(62_000);
   expect(closeReads).toBe(finished);

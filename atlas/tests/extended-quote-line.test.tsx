@@ -41,6 +41,19 @@ it('labels historic dates in New York instead of presenting them as today', () =
   expect(extendedLineText({ mode: 'post', price: 102, asOf: now - 2700 }, false, now * 1000)).toBe('盤後 102.00（16:45 紐約）');
   expect(extendedLineText({ mode: 'post', price: 102, asOf: now - 2700 }, true, (now + 86400) * 1000)).toContain('11/04 16:45紐約');
 });
+it('dates a newer post trade across the Christmas holiday and weekend in New York, not UTC', () => {
+  const trade = { mode: 'post' as const, price: 141.81, asOf: unix('2026-12-29T00:59:58Z') };
+  const clock = Date.parse('2026-12-29T04:28:00Z');
+  expect(extendedLineText(trade, false, clock, '2026-12-24')).toBe('盤後 141.81（12/28 19:59 紐約） · 12/28 收盤尚未載入');
+  expect(extendedLineText(trade, false, clock, '2026-12-28')).toBe('盤後 141.81（19:59 紐約）');
+  expect(extendedLineText(trade, false, clock)).toBe('盤後 141.81（19:59 紐約）');
+  expect(extendedLineText(trade, true, clock, '2026-12-24')).toBe('盤後 141.81 · 19:59紐約');
+});
+it('dates a premarket trade on a newer New York session without changing the price', () => {
+  const trade = { mode: 'pre' as const, price: 142.13, asOf: unix('2026-12-28T09:36:00Z') };
+  expect(extendedLineText(trade, false, Date.parse('2026-12-28T10:57:00Z'), '2026-12-24'))
+    .toBe('盤前 142.13（12/28 04:36 紐約） · 12/28 收盤尚未載入');
+});
 it('shares one static request between row/header/details, with explicit retry and no timer', async () => {
   const fetcher = vi.fn(async () => Response.json({ ...snapshot, symbol: 'CACHE' }));
   vi.stubGlobal('fetch', fetcher);

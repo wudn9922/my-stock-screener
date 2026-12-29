@@ -439,6 +439,44 @@ class DataStatusTests(unittest.TestCase):
         row = evaluate(source, {"asOf": "2026-12-18", "generatedAt": "2026-12-22T09:37:34Z"}, now("2026-12-23T10:35:00Z"))
         self.assertEqual((row["status"], row["lagTradingDays"]), ("late", 2))
 
+    def test_fred_unpublished_observation_is_explained_without_changing_lag_thresholds(self):
+        source = next(s for s in SOURCES if s.id == "rates")
+        at = now("2026-12-28T12:00:00Z")
+        report = {
+            "asOf": "2026-12-22", "generatedAt": "2026-12-28T09:34:00Z",
+            "fredDgs10Observation": {"latestObservation": "2026-12-22", "latestUsable": "2026-12-22"},
+        }
+        row = evaluate(source, report, at)
+        self.assertEqual((row["status"], row["lagTradingDays"]), ("late", 2))
+        self.assertIn("FRED 來源尚未公布 2026-12-24", row["reason"])
+        self.assertIn("最後有效資料日 2026-12-22", row["reason"])
+        stale = evaluate(source, {**report, "asOf": "2026-12-21", "fredDgs10Observation": {
+            "latestObservation": "2026-12-24", "latestUsable": "2026-12-21",
+        }}, at)
+        self.assertEqual((stale["status"], stale["lagTradingDays"]), ("stale", 3))
+        self.assertIn("來源尚未公布", stale["reason"])
+
+    def test_fred_does_not_infer_pending_from_legacy_older_or_malformed_metadata(self):
+        source = next(s for s in SOURCES if s.id == "rates")
+        at = now("2026-12-28T12:00:00Z")
+        base = {"asOf": "2026-12-22", "generatedAt": "2026-12-28T09:34:00Z"}
+        proof = {"latestObservation": "2026-12-22", "latestUsable": "2026-12-22"}
+        cases = (
+            base,
+            base | {"generatedAt": "2026-12-23T09:34:00Z", "fredDgs10Observation": proof},
+            base | {"generatedAt": "2026-12-28T13:00:00Z", "fredDgs10Observation": proof},
+            base | {"fredDgs10Observation": proof | {"latestObservation": "2026-12-99"}},
+            base | {"fredDgs10Observation": proof | {"latestUsable": "2026-12-21"}},
+        )
+        for report in cases:
+            with self.subTest(report=report):
+                row = evaluate(source, report, at)
+                self.assertEqual((row["status"], row["lagTradingDays"]), ("late", 2))
+                self.assertNotIn("來源尚未公布", row["reason"])
+        unavailable = evaluate(source, base | {"fredDgs10Observation": proof}, at, error="來源未能取得")
+        self.assertEqual(unavailable["status"], "missing")
+        self.assertNotIn("來源尚未公布", unavailable["reason"])
+
     def test_insider_missing_is_not_evidence_of_zero_purchases(self):
         at = now("2026-12-16T12:00:00Z")
         with tempfile.TemporaryDirectory() as folder:
@@ -519,6 +557,27 @@ class DataStatusTests(unittest.TestCase):
             self.assertIn("已達正常更新範圍", row["reason"])
             self.assertNotIn("申報尚未", row["reason"])
 
+    def test_partial_filing_only_when_data_current_and_index_complete(self):
+        at = now("2026-12-29T11:04:00Z")
+        base = {"asOf": "2026-12-28", "generatedAt": at.isoformat(), "incomplete": True,
+                "filingsSkipped": {"malformed": 1}, "filterCoverage": {"unavailableFilings": 3, "missingIndexDates": []}}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "docs/report/insider-buys-us.json"
+            path.parent.mkdir(parents=True)
+            for doc, expected in [(base, "partial"), (base | {"asOf": "2026-12-23"}, "late"),
+                                  (base | {"coverage": {"partialWindow": True}}, "late")]:
+                path.write_text(json.dumps(doc))
+                history = []
+                snap = build(folder, at, history=history)
+                row = next(r for r in snap["sources"] if r["id"] == "us-insider-buys")
+                self.assertEqual(row["status"], expected)
+                self.assertIn("已知缺 3 筆", row["reason"])
+                self.assertEqual(snap["summary"]["partial"], int(expected == "partial"))
+                if expected == "partial":
+                    self.assertEqual(row["lagTradingDays"], 0)
+                    obs = next(r for r in history if r["id"] == row["id"])
+                    self.assertEqual((obs["status"], obs["reasonCode"]), ("partial", "partial-input"))
+
     def test_insider_pending_filing_is_incomplete_not_zero_or_current(self):
         at = now("2026-12-23T13:00:00Z")
         with tempfile.TemporaryDirectory() as folder:
@@ -530,7 +589,7 @@ class DataStatusTests(unittest.TestCase):
             report.write_text(json.dumps({**doc, "incomplete": True, "pendingFilings": [pending]}))
             progress.write_text(json.dumps({"state": "pending-filings", "targetDate": "2026-12-22", "pendingFilings": 1}))
             source = next(row for row in build(folder, at)["sources"] if row["id"] == "us-insider-buys")
-            self.assertEqual(source["status"], "late")
+            self.assertEqual(source["status"], "partial")
             self.assertIn("未列出不代表沒有買進", source["reason"])
             self.assertIn("1 份 Form 4 因暫時連線問題待補", source["reason"])
             self.assertTrue(source["reason"].startswith("部分 Form 4 申報尚未取得（待補 1 筆）"))
@@ -538,7 +597,7 @@ class DataStatusTests(unittest.TestCase):
             # A newer collection receipt alone also supersedes the date-only verdict.
             report.write_text(json.dumps(doc))
             source = next(row for row in build(folder, at)["sources"] if row["id"] == "us-insider-buys")
-            self.assertEqual(source["status"], "late")
+            self.assertEqual(source["status"], "partial")
             self.assertTrue(source["reason"].startswith("尚有 1 份 Form 4"))
             self.assertNotIn("已達正常更新範圍", source["reason"])
             progress.write_text(json.dumps({"state": "finished", "targetDate": "2026-12-22"}))
@@ -672,46 +731,119 @@ class DataStatusTests(unittest.TestCase):
         twse = evaluate(chips[0], no_status, at)
         self.assertEqual((twse["status"], twse["dataDate"]), ("missing", "2026-10-28"))
 
-    def test_tw_warning_uses_only_its_own_date_and_expires_at_the_next_taiwan_close(self):
+    def test_tw_warning_uses_its_own_date_and_waits_for_publication(self):
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "docs/report/breakout-warning.json"
             report.parent.mkdir(parents=True)
 
             def tw_row(at, markets):
-                report.write_text(json.dumps({"generatedAt": at, "markets": markets}))
+                report.write_text(json.dumps({"generatedAt": "2026-12-28T04:17:00Z", "markets": markets}))
                 sources = build(directory, now(at))["sources"]
                 return next(row for row in sources if row["id"] == "breakout-warning-tw")
 
             markets = {"tw": {"asOf": "2026-12-24"}, "us": {"asOf": "2026-12-28"}}
-            # Dec 25 was an exchange holiday; Monday does not count before 13:30 Taipei.
-            before = tw_row("2026-12-28T05:29:59Z", markets)
-            self.assertEqual((before["expectedDate"], before["status"]), ("2026-12-24", "ok"))
-            expired = tw_row("2026-12-28T05:30:00Z", markets)
+            # Dec 25 was an exchange holiday; Monday's market close alone is
+            # not the expected publication time for universe-full.yml.
+            for at in ("2026-12-28T05:29:59Z", "2026-12-28T05:30:00Z", "2026-12-28T11:59:59Z"):
+                with self.subTest(at=at):
+                    before = tw_row(at, markets)
+                    self.assertEqual((before["expectedDate"], before["status"]), ("2026-12-24", "ok"))
+            expired = tw_row("2026-12-28T12:00:00Z", markets)
             self.assertEqual((expired["dataDate"], expired["expectedDate"], expired["lagTradingDays"], expired["status"]),
-                             ("2026-12-24", "2026-12-28", 1, "stale"))
+                             ("2026-12-24", "2026-12-28", 1, "late"))
             self.assertIn("2026-12-24", expired["reason"])
+            # A genuinely missing run continues aging even with a new status snapshot.
+            stale = tw_row("2026-12-30T12:00:00Z", markets)
+            self.assertEqual((stale["expectedDate"], stale["lagTradingDays"], stale["status"]),
+                             ("2026-12-30", 3, "stale"))
             markets["tw"]["asOf"] = "2026-12-28"
-            self.assertEqual(tw_row("2026-12-28T09:56:00Z", markets)["status"], "ok")
+            for at, expected, status in (
+                ("2026-12-28T09:56:00Z", "2026-12-24", "ok"),
+                ("2026-12-29T07:06:00Z", "2026-12-28", "ok"),
+                ("2026-12-29T12:30:00Z", "2026-12-29", "late"),
+            ):
+                with self.subTest(at=at):
+                    row = tw_row(at, markets)
+                    self.assertEqual((row["expectedDate"], row["status"]), (expected, status))
             self.assertEqual(tw_row("2026-12-28T09:56:00Z", {"us": markets["us"]})["status"], "missing")
 
-    def test_us_themes_and_warning_measure_from_last_closed_exchange_session(self):
+    def test_us_themes_and_warning_use_their_distinct_producer_windows(self):
         sources = {s.id: s for s in SOURCES}
-        for key in ("themes-us", "breakout-warning-us"):
+        for key, deadline in (("themes-us", "11:00:00"), ("breakout-warning-us", "06:00:00")):
             source = sources[key]
             self.assertEqual((source.calendar, source.normal_delay), ("XNYS", 0))
+
             def observation(day, at, source=source):
-                document = {"generatedAt": at, "asOf": day, "markets": {"us": {"asOf": day}}}
+                document = {"generatedAt": "2026-11-25T23:00:00Z", "asOf": day, "markets": {"us": {"asOf": day}}}
                 row = evaluate(source, document, now(at))
                 return row["expectedDate"], row["lagTradingDays"], row["status"]
 
-            self.assertEqual(observation("2026-12-10", "2026-12-12T10:42:17Z"), ("2026-12-11", 1, "late"))
-            self.assertEqual(observation("2026-12-11", "2026-12-12T10:42:17Z"), ("2026-12-11", 0, "ok"))
-            # Thanksgiving closed, Friday early close at 13:00 New York.
-            self.assertEqual(observation("2026-11-25", "2026-11-27T17:59:59Z"), ("2026-11-25", 0, "ok"))
-            self.assertEqual(observation("2026-11-25", "2026-11-27T18:00:00Z"), ("2026-11-27", 1, "late"))
+            # Friday's close is due on Saturday even though TW is not traded.
+            due = now(f"2026-12-12T{deadline}Z")
+            self.assertEqual(observation("2026-12-10", (due - timedelta(seconds=1)).isoformat()), ("2026-12-10", 0, "ok"))
+            self.assertEqual(observation("2026-12-10", due.isoformat()), ("2026-12-11", 1, "late"))
+            self.assertEqual(observation("2026-12-11", due.isoformat()), ("2026-12-11", 0, "ok"))
+            # Thanksgiving closed; Friday early close cannot bring publication forward.
+            for at in ("2026-11-27T17:59:59Z", "2026-11-27T18:00:00Z"):
+                self.assertEqual(observation("2026-11-25", at), ("2026-11-25", 0, "ok"))
+            self.assertEqual(observation("2026-11-25", f"2026-11-28T{deadline}Z"), ("2026-11-27", 1, "late"))
+            # Christmas was closed; the prior early-close session remains due until Tuesday.
+            self.assertEqual(observation("2026-12-24", "2026-12-28T22:00:00Z"), ("2026-12-24", 0, "ok"))
+            due = now(f"2026-12-29T{deadline}Z")
+            self.assertEqual(observation("2026-12-24", (due - timedelta(seconds=1)).isoformat()), ("2026-12-24", 0, "ok"))
+            self.assertEqual(observation("2026-12-24", due.isoformat()), ("2026-12-28", 1, "late"))
+        themes = sources["themes-us"]
+        document = {"asOf": "2026-12-24", "generatedAt": "2026-12-28T09:34:20Z"}
+        self.assertEqual(evaluate(themes, document, now("2026-12-29T07:06:00Z"))["status"], "ok")
+        self.assertEqual(evaluate(themes, document, now("2026-12-29T12:30:00Z"))["status"], "late")
         warning = evaluate(sources["breakout-warning-us"], {"generatedAt": "2026-12-12T04:34:11Z"},
                            now("2026-12-12T10:42:17Z"))
         self.assertEqual(warning["status"], "missing")
+
+    def test_world_indices_follow_report_publication_not_market_close(self):
+        sources = {s.id: s for s in SOURCES}
+        for key in ("index-us-sp500", "index-us-nasdaq", "index-us-dow"):
+            source = sources[key]
+            symbol = source.date_field.split(".")[1]
+            document = {"generatedAt": "2026-12-28T09:34:20Z", "worldIndices": [{"symbol": symbol, "asOf": "2026-12-24"}]}
+            for at, expected, status in (
+                ("2026-12-29T04:33:00Z", "2026-12-24", "ok"),
+                ("2026-12-29T10:59:59Z", "2026-12-24", "ok"),
+                ("2026-12-29T11:00:00Z", "2026-12-28", "late"),
+                ("2026-12-29T12:30:00Z", "2026-12-28", "late"),
+                ("2026-12-31T11:00:00Z", "2026-12-30", "stale"),
+            ):
+                with self.subTest(key=key, at=at):
+                    row = evaluate(source, document, now(at))
+                    self.assertEqual((row["expectedDate"], row["status"]), (expected, status))
+        dax = sources["index-de-dax"]
+        document = {"generatedAt": "2026-12-28T09:34:20Z", "worldIndices": [{"symbol": "^GDAXI", "asOf": "2026-12-23"}]}
+        before = evaluate(dax, document, now("2026-12-29T00:43:00Z"))
+        self.assertEqual((before["expectedDate"], before["status"]), ("2026-12-23", "ok"))
+        after = evaluate(dax, document, now("2026-12-29T12:30:00Z"))
+        self.assertEqual((after["expectedDate"], after["status"]), ("2026-12-28", "late"))
+
+        # Saturday's independent publication only updates US rows; a Friday
+        # European session is due on Sunday when the normal producer resumes.
+        self.assertEqual(expected_date(dax, now("2026-12-12T11:00:00Z")), "2026-12-10")
+        self.assertEqual(expected_date(dax, now("2026-12-13T11:00:00Z")), "2026-12-11")
+
+        # Asian exchanges close before the daily slot, so use today's deadline.
+        for key in ("index-jp", "index-kr", "index-hk", "index-au"):
+            with self.subTest(key=key):
+                self.assertEqual(expected_date(sources[key], now("2026-12-16T10:59:59Z")), "2026-12-15")
+                self.assertEqual(expected_date(sources[key], now("2026-12-16T11:00:00Z")), "2026-12-16")
+
+    def test_producer_deadlines_stay_in_utc_across_dst(self):
+        sources = {s.id: s for s in SOURCES}
+        for key, deadline in (("themes-us", "11:00:00"), ("index-us-sp500", "11:00:00"),
+                              ("breakout-warning-us", "06:00:00")):
+            for day, previous, session in (("2026-10-28", "2026-10-26", "2026-10-27"),
+                                          ("2026-11-04", "2026-11-02", "2026-11-03")):
+                with self.subTest(key=key, day=day):
+                    due = now(f"{day}T{deadline}Z")
+                    self.assertEqual(expected_date(sources[key], due - timedelta(seconds=1)), previous)
+                    self.assertEqual(expected_date(sources[key], due), session)
 
     def test_saturday_overdue_slot_excludes_previews_but_preserves_unknown_and_failures(self):
         file = "schedule-us-saturday.yml"

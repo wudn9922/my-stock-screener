@@ -41,6 +41,16 @@
     "fy": [393522000, 65676000],
     "reported": {"revenue": 75673000, "netIncome": 15639000, "taxProvision": 439000},
     "alsoReported": {"url": "https://www.sec.gov/Archives/edgar/data/1207179/000117184325007008/exh_991.htm", "accn": "0001171843-25-007008", "label": "Apr-Jun 2025 comparative, consolidated, not segment total", "halfYear": {"operatingIncomeReported": 3449000, "operatingCashFlow": 191899000, "dividendsPaid": 52330000, "pretaxIncome": 34049000}, "values": {"operatingIncomeReported": 152000, "operatingCashFlow": 91322000, "dividendsPaid": 26184000, "pretaxIncome": 31140000}},
+    "normalizedFingerprints": {
+      "sourceAccn": "0001171843-25-007008", "peerAccn": "0001171843-26-003563",
+      "source": "https://www.sec.gov/Archives/edgar/data/1207179/000117184325007008/exh_991.htm",
+      "peerSource": "https://www.sec.gov/Archives/edgar/data/1207179/000117184326003563/exh_991.htm",
+      "units": "USD",
+      "printedColumns": {
+        "own":  {"revenue":75673000,"vesselExpenses":32267000,"depreciation":12206000,"totalExpenses":56714000,"otherOperating":-225000,"derivatives":-18582000,"reportedOperating":152000},
+        "peer": {"revenue":137554000,"vesselExpenses":38732000,"depreciation":16305000,"totalExpenses":70394000,"otherOperating":2165000,"derivatives":43184000,"reportedOperating":112509000}
+      }
+    },
     "peerReported": {"operatingIncomeReported": 112509000, "pretaxIncome": 103940000, "taxProvision": 923000, "operatingCashFlow": 73079000, "dividendsPaid": 30032000}
   },
   {

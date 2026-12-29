@@ -7,10 +7,10 @@ long-Treasury ETFs (TLT, EDV, GOVZ, ZROZ, TMF) with duration / convexity from a 
   Env: RATES_OUT_DIR (default docs/report), FRED_API_KEY (optional, fallback only)
 
 Sources, per series: FRED API (only when FRED_API_KEY is set) -> FRED fredgraph.csv (no key) -> the
-values already in the previous rates-history.json (reported in `missing`). Messages only ever name
-the series and the HTTP status: URLs and exception texts are never printed because the API URL
-carries api_key. No ETF prices are downloaded: the page only needs the ETFs' static fields and the
-model duration / convexity, which come from today's DGS20 / DGS30.
+values already in the previous rates-history.json (reported in `missing`). Logs are limited to the
+series, sanitized observation dates/values and errors; URLs and exception messages can contain the
+API key and are never printed. No ETF prices are downloaded: the page only needs the static fields and
+the model duration / convexity, which come from today's DGS20 / DGS30.
 
 Nothing is written (old files kept, exit 1) when one of DGS3MO / DGS10 / DGS20 / DGS30 is not fresh or
 the latest DGS10 is more than 10 days old. build_payloads() is a pure function so the whole payload
@@ -24,6 +24,7 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import time
 from datetime import date, datetime, timezone
@@ -74,6 +75,9 @@ USER_AGENT = (
     "Chrome/120.0.0.0 Safari/537.36"
 )
 SOURCE_LABELS = {"csv": "FRED fredgraph.csv", "api": "FRED API"}
+OBSERVATION_LOG_TAIL = 5
+# Echo only bounded numeric strings or known FRED missing tokens, never response/error text.
+RAW_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 NOTES = {
     "rates": "殖利率來自 FRED（美國聯準會 H.15 每日固定期限殖利率，約美東 15:30 取價）；有 FRED_API_KEY 時以 FRED API 優先、免金鑰 CSV 為備援（沒有金鑰就只用 CSV），"
@@ -108,54 +112,72 @@ def round_or_none(value, digits):
 # --------------------------------------------------------------------------- FRED
 
 
-def parse_fred_csv(text, series_id):
+def parse_fred_csv(text, series_id, *, diagnostic=None):
     """[(date, value)] from fredgraph.csv; header 'DATE' or 'observation_date'; '.' / empty are missing."""
-    text = (text or "").lstrip("﻿")
-    rows = list(csv.reader(io.StringIO(text)))
-    if not rows:
-        raise ValueError("empty csv")
-    header = [cell.strip() for cell in rows[0]]
+    text = (text or "").lstrip("\ufeff")
+    rows = csv.reader(io.StringIO(text))
+    header = [cell.strip() for cell in next(rows, [])]
     if len(header) < 2 or header[0].lower() not in ("date", "observation_date") or header[1] != series_id:
         raise ValueError("unexpected csv header")
-    points = {}
-    for row in rows[1:]:
-        if len(row) < 2:
-            continue
-        point = _observation(row[0], row[1])
-        if point:
-            points[point[0]] = point[1]
-    if not points:
-        raise ValueError("no observations")
-    return sorted(points.items())
+    return _fred_points(((row[0], row[1]) if len(row) >= 2 else (None, None) for row in rows), diagnostic)
 
 
-def parse_fred_api(payload):
+def parse_fred_api(payload, *, diagnostic=None):
     """[(date, value)] from a FRED API series/observations JSON body."""
     observations = payload.get("observations") if isinstance(payload, dict) else None
     if not isinstance(observations, list):
         raise ValueError("no observations field")
-    points = {}
-    for item in observations:
-        if isinstance(item, dict):
-            point = _observation(item.get("date"), item.get("value"))
-            if point:
-                points[point[0]] = point[1]
-    if not points:
+    if diagnostic is not None:
+        count = payload.get("count")
+        # Do not attribute a partial response to a late release. These fields
+        # are documented on the live API, but optional for other parser callers.
+        diagnostic["complete"] = (type(count) is int and count == len(observations)
+                                  and payload.get("offset") == 0)
+    rows = ((item.get("date"), item.get("value")) if isinstance(item, dict) else (None, None)
+            for item in observations)
+    return _fred_points(rows, diagnostic)
+
+
+def _fred_points(rows, diagnostic):
+    points, raw_points = {}, {}
+    malformed = False
+    for day, raw in rows:
+        day = day.strip() if isinstance(day, str) else ""
+        raw = raw.strip() if isinstance(raw, str) else None
+        try:
+            if len(day) != 10 or date.fromisoformat(day).isoformat() != day:
+                raise ValueError
+        except ValueError:
+            malformed = True
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            value = math.nan
+        if math.isfinite(value):
+            points[day] = value
+        if diagnostic is not None:
+            if raw in (".", ""):
+                label = raw or "(blank)"
+            elif math.isfinite(value) and len(raw) <= 32 and RAW_NUMBER.fullmatch(raw):
+                label = raw
+            else:
+                label = "(invalid)"
+                malformed = True
+            if day in raw_points and raw_points[day] != label:
+                malformed = True
+            raw_points[day] = label
+    data = sorted(points.items())
+    if diagnostic is not None:
+        diagnostic.update(
+            latestObservation=max(raw_points, default=None),
+            latestUsable=data[-1][0] if data else None,
+            rawTail=sorted(raw_points.items())[-OBSERVATION_LOG_TAIL:],
+            complete=diagnostic.get("complete", True) and not malformed,
+        )
+    if not data:
         raise ValueError("no observations")
-    return sorted(points.items())
-
-
-def _observation(day, raw):
-    day = (day or "").strip()
-    raw = (raw or "").strip()
-    try:
-        parsed = date.fromisoformat(day)
-        value = float(raw)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(value) or len(day) != 10:
-        return None
-    return parsed.isoformat(), value
+    return data
 
 
 def default_http_get():
@@ -175,7 +197,7 @@ def default_http_get():
     return http_get
 
 
-def make_fetchers(http_get, api_key, sleep=time.sleep, clock=time.monotonic, budget=None):
+def make_fetchers(http_get, api_key, sleep=time.sleep, clock=time.monotonic, budget=None, *, diagnostics=None):
     """[(origin, fetch(series_id) -> points)] in the order they are tried. fetch raises FetchError.
 
     The API (when a key is set) goes first: it answers reliably from CI runners, while fredgraph.csv can hang
@@ -200,12 +222,21 @@ def make_fetchers(http_get, api_key, sleep=time.sleep, clock=time.monotonic, bud
                 print(f"{series_id}: {label} attempt {number} failed ({problem})", flush=True)
                 continue
             if status == 200:
+                diagnostic = {}
                 try:
-                    points = parse(body)
+                    points = parse(body, diagnostic)
                 except Exception as exc:  # noqa: BLE001 - malformed body; never echo it
                     problem = f"unparseable response ({type(exc).__name__})"
                     print(f"{series_id}: {label} {problem}", flush=True)
                     break
+                finally:
+                    tail = " ".join(f"{d}={v}" for d, v in diagnostic.get("rawTail", [])) or "none"
+                    if api_key:
+                        tail = tail.replace(api_key, "(redacted)")
+                    print(f"{series_id}: {label} last observation {diagnostic.get('latestObservation') or 'none'}, "
+                          f"last usable {diagnostic.get('latestUsable') or 'none'}, raw tail [{tail}]", flush=True)
+                if diagnostics is not None:
+                    diagnostics[series_id] = diagnostic
                 failures[label] = 0
                 return points
             problem = f"HTTP {status}"
@@ -221,14 +252,16 @@ def make_fetchers(http_get, api_key, sleep=time.sleep, clock=time.monotonic, bud
         params = {"id": series_id, "cosd": HISTORY_START}
         return attempt(
             series_id, "fredgraph.csv", lambda: http_get(FRED_CSV_URL, params, HTTP_TIMEOUT),
-            lambda body: parse_fred_csv(body, series_id),
+            lambda body, diagnostic: parse_fred_csv(body, series_id, diagnostic=diagnostic),
         )
 
     def fetch_api(series_id):
+        # Keep FRED's current vintage and open-ended observation_end (9999-12-31).
+        # HISTORY_START is a lower bound only; it must not anchor the vintage.
         params = {"series_id": series_id, "api_key": api_key, "file_type": "json", "observation_start": HISTORY_START}
         return attempt(
             series_id, "FRED API", lambda: http_get(FRED_API_URL, params, HTTP_TIMEOUT),
-            lambda body: parse_fred_api(json.loads(body)),
+            lambda body, diagnostic: parse_fred_api(json.loads(body), diagnostic=diagnostic),
         )
 
     fetchers = [("api", fetch_api)] if api_key else []
@@ -452,7 +485,9 @@ def run(out_dir, http_get=None, api_key=None, today=None, now=None, sleep=time.s
     history_path = os.path.join(out_dir, HISTORY_FILE)
     previous_history = read_json(history_path)
 
-    fetchers = make_fetchers(http_get or default_http_get(), api_key, sleep, budget=FETCH_BUDGET_SECONDS)
+    diagnostics = {}
+    fetchers = make_fetchers(http_get or default_http_get(), api_key, sleep,
+                             budget=FETCH_BUDGET_SECONDS, diagnostics=diagnostics)
     series, origin = load_series(FRED_IDS, fetchers, series_from_history(previous_history))
     try:
         rates, history = build_payloads(series, origin, etfs, today, now)
@@ -460,6 +495,16 @@ def run(out_dir, http_get=None, api_key=None, today=None, now=None, sleep=time.s
     except (InsufficientData, OutputRejected) as exc:
         print(f"rates.json not updated: {exc}")
         return 1
+    # Only a usable, well-formed current response can explain a publication lag.
+    # A shorter, older snapshot cannot establish that a newer point is unpublished.
+    trace = diagnostics.get("DGS10", {})
+    prior_day = (previous_history or {}).get("asOf")
+    if (trace.get("complete") and trace.get("latestUsable") == rates["asOf"]
+            and (not isinstance(prior_day, str) or prior_day <= rates["asOf"])):
+        rates["fredDgs10Observation"] = {
+            "latestObservation": trace["latestObservation"],
+            "latestUsable": trace["latestUsable"],
+        }
     # history first: the page loads rates.json first and must never point at an older history file
     size_history = write_atomic(history_path, history)
     size_rates = write_atomic(rates_path, rates)

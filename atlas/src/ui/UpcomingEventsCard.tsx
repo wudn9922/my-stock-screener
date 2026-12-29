@@ -42,10 +42,9 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
     : listSnapshot(list)?.members.map(member => member.symbol) ?? []),
     ...snapshot.document.accounts.flatMap(account => account.holdings.map(row => row.symbol))];
   const groups = data ? groupUpcomingEvents(data.events, symbols, Date.now()) : [];
-  return <details className="console-card upcoming-events" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className="console-card upcoming-events" onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
     <summary>未來 14 天事件</summary>
     <div className="upcoming-events-body">
-      <p className="muted">自選清單及可用持股 · 市場事件另列 · 有公告時刻的 FOMC 依台北日期分組；僅有日期的事件依交易所當地日期。</p>
       {snapshot.error && <p className="muted">持股資料暫時無法取得；仍顯示可用清單。</p>}
       {status === 'failed' && <>
         <p role="status">{data ? '事件更新失敗，以下保留上次成功資料。' : `${EVENTS_UNAVAILABLE}。尚無上次成功資料。`}</p>
@@ -54,8 +53,6 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
       {status === 'loading' && <p role="status">{data ? '正在更新事件，暫時顯示上次成功資料。' : '載入中…'}</p>}
       {data && <>
         {retainedStamp === data.generatedAt && <p role="status">事件來源未通過檢查，沿用上次成功的事件檔，近期公告可能尚未收錄。</p>}
-        <p className="muted">更新 <time dateTime={data.generatedAt}>{generatedDateTaipei(data.generatedAt)}</time> · 台股財報／法說會尚無預告來源；現金股利依既有約 30 天逐檔更新，可能尚未涵蓋新公告。</p>
-        <p className="muted">財報日期涵蓋 {data.coverage.earnings.toLocaleString()} 檔 · 現金股利已讀取 {data.coverage.cashDividends.toLocaleString()} 檔。</p>
         {((data.coverage.retainedAlertHistories ?? 0) > 0 && (!data.alertSourceUpdates || !!data.alertSourceUpdates['TWO:disposal'])) && <p className="muted">櫃買處置歷史暫時無法更新，{data.retainedAlertHistoryThrough
           ? <>已沿用截至 <time dateTime={data.retainedAlertHistoryThrough}>{data.retainedAlertHistoryThrough.replaceAll('-', '/')}</time> 的已驗證資料。</>
           : '已沿用先前驗證的資料；這份報告未提供驗證截止日。'}</p>}
@@ -73,14 +70,20 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
             return <li key={i}>
               <div className="upcoming-event-head"><b>{row.symbol ?? (row.market === 'TW' ? '台股' : '美股')} · {labels[row.kind]}</b><span>{eventDayLabel(row)}</span></div>
               {time && <p><time dateTime={row.startsAt}>{time}</time></p>}
-              <p>{row.detail} · {link ? <a href={link} target="_blank" rel="noopener noreferrer">聯準會官方日程</a> : row.source}</p>
+              <p>{row.detail} · {link ? <a href={link} target="_blank" rel="noopener noreferrer">聯準會官方日程</a> : row.source === 'exchange_calendars' ? '交易所行事曆' : row.source}</p>
               {row.kind === 'earnings' && <p className="upcoming-move">{move?.samples && move.gapPct !== null && move.dayPct !== null
                 ? `過去 ${move.samples} 次：開盤平均 ±${move.gapPct.toFixed(1)}% · 當日 ±${move.dayPct.toFixed(1)}%`
                 : '歷史財報波動：尚無可確認樣本'}</p>}
             </li>;
           })}</ul>
         </section>)}
-        <p className="muted">波動以分割調整後前一交易日收盤為基準；只計有確定盤前／盤後時間且行情齊全的最多 8 次公布，不代表預測。</p>
+        <p className="muted">更新 <time dateTime={data.generatedAt}>{generatedDateTaipei(data.generatedAt)}</time></p>
+        <details className="upcoming-event-help"><summary>資料說明</summary>
+          <p className="muted">自選清單及可用持股 · 市場事件另列 · 有公告時刻的 FOMC 依台北日期分組；僅有日期的事件依交易所當地日期。</p>
+          <p className="muted">台股財報／法說會尚無預告來源；現金股利依既有約 30 天逐檔更新，可能尚未涵蓋新公告。</p>
+          <p className="muted">財報日期涵蓋 {data.coverage.earnings.toLocaleString()} 檔 · 現金股利已讀取 {data.coverage.cashDividends.toLocaleString()} 檔。</p>
+          <p className="muted">波動以分割調整後前一交易日收盤為基準；只計有確定盤前／盤後時間且行情齊全的最多 8 次公布，不代表預測。</p>
+        </details>
       </>}
     </div>
   </details>;

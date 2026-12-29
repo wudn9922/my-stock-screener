@@ -23,14 +23,14 @@ export function WatchlistSessionSpark({
   quote,
   history,
   dailyBar,
-  descriptionId,
+  showHistoryCaption,
   change,
 }: {
   symbol: string;
   /** The row’s change against the previous close, shared with the verified intraday line. */
   change?: number | null;
   active: boolean;
-  descriptionId: string;
+  showHistoryCaption: boolean;
   quote?: Quote;
   dailyBar?: Pick<Bar, 'time' | 'close'>;
   history: { points: string; trend: number | null } | null;
@@ -101,7 +101,7 @@ export function WatchlistSessionSpark({
         )}
         {path?.last && <circle cx={path.last[0]} cy={path.last[1]} r="1.6" />}
       </svg>
-      <small id={descriptionId}>{caption}</small>
+      {(caption !== '近半年日線' || showHistoryCaption) && <small>{caption}</small>}
       {path && shownTime !== undefined && <time className="wb-spark-time" dateTime={new Date(shownTime * 1000).toISOString()}>{capturedAt.slice(5)}</time>}
     </span>
   );

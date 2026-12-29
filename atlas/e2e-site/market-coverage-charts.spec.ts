@@ -326,7 +326,9 @@ test('single-MA market cards and report summaries show the actual side of MA24',
     await page.goto(`./?page=markets&market=${key}`);
     await expect(page.locator('.index-score').first()).toHaveText('均線 MA24：' + direction);
     await expect(page.locator('.line-card')).toContainText('均線 MA24');
-    await expect(page.locator('.line-card')).toContainText('此摘要為 2026/12/10');
+    const caption = page.locator('.line-card').getByText('2026/12/10 報告', { exact: true });
+    await expect(caption).toBeVisible();
+    if (key === 'eu') await expect(caption).toHaveAttribute('title', '未登入時，指數卡片顯示已發布的日 K 封存或日報收盤；有行情權限時可顯示較新的報價。資料日見各卡片。本報告涵蓋的指數資料日：2026/12/10、2026/10/08。');
     await expect(page.locator('.line-card')).toContainText(direction);
     await expect(page.locator('.line-card')).not.toContainText('多空不明');
   }
@@ -502,4 +504,25 @@ test('a visitor sees the public index archive on the Japan card and the N225 cha
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   }
   expect(requested).not.toContain('^N225');
+});
+
+test('LINE summary uses the exact trend name on each index card without rewriting the report', async ({ page }) => {
+  const report = buildReport(1);
+  const tw = (report.markets as { key: string; indices: { name: string; trendLabel: string }[]; lineText: string }[]).find(x => x.key === 'tw')!;
+  const [a, b] = tw.indices;
+  a!.trendLabel = '💡 多頭趨勢中的空頭走勢';
+  b!.trendLabel = '🔻 空頭趨勢中的空頭走勢';
+  const raw = '💡 ' + a!.name + '\n🔻 ' + b!.name;
+  tw.lineText = raw;
+  await mockSite(page, { report });
+  await page.goto('./?page=markets&market=tw');
+  for (const index of [a!, b!]) {
+    const badge = page.getByRole('article', { name: index.name, exact: true }).locator('.trend-badge');
+    const label = index.trendLabel.slice(index.trendLabel.indexOf(' ') + 1);
+    await expect(badge).toHaveAttribute('title', label);
+    const icon = page.locator('.line-status').filter({ hasText: index.name }).getByRole('img', { name: label });
+    await expect(icon).toHaveAttribute('title', label);
+  }
+  await page.locator('.line-card').getByRole('button', { name: '原文' }).click();
+  await expect(page.locator('.line-raw')).toHaveText(raw);
 });

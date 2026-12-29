@@ -195,7 +195,9 @@ jobs:
       - name: Verify gross profit after Taiwan statement imports (offline)
         id: gross_review
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && contains(inputs.markets || 'TW,US', 'TW') }}
-        run: python atlas/scripts/review_gross_profit.py --market TW --apply
+        run: |
+          python atlas/scripts/review_gross_profit.py --market TW --apply
+          python atlas/scripts/review_interest.py --market TW --apply
 
       # 即使上一步失敗，也用 repo 內已有的檔案重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)

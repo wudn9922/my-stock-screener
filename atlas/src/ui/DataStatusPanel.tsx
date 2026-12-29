@@ -161,7 +161,7 @@ export function DataStatusPanel() {
   const expiresAt = dataStatusSnapshotExpiresAt(data.generatedAt);
   const snapshotStale = expiresAt !== null && now > expiresAt;
   const { counts, inactive } = snapshotStatusSummary(data, marketCalendar);
-  const total = counts.ok + counts.late + counts.stale + counts.missing + counts.retained;
+  const total = counts.ok + counts.partial + counts.late + counts.stale + counts.missing + counts.retained;
   const allOk = counts.ok === total;
   const digestWarning = data.artifactOutcomes && !["updated", "unchanged"].includes(data.artifactOutcomes.stockDigest?.status ?? "");
   const archiveWarning = Object.values(data.archiveHealth?.metrics ?? {}).some(metric => metric.state === "warning");
@@ -177,7 +177,7 @@ export function DataStatusPanel() {
           {total === 0 ? "目前沒有適用的即時狀態檢查" : allOk
             ? (inactive ? "其餘時效檢查正常" : (digestWarning || archiveWarning || auditWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
               ? "新鮮度全部正常" : "全部正常"))
-            : (counts.retained ? counts.retained + " 項更新失敗但仍有效・" : "") + `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
+            : (counts.partial ? counts.partial + " 項部分缺漏・" : "") + (counts.retained ? counts.retained + " 項更新失敗但仍有效・" : "") + `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
         </p>
         <p>
           正常 {counts.ok}／共 {total} 項 · 檢查時間{" "}

@@ -1007,17 +1007,19 @@ class SegmentBuilderTests(unittest.TestCase):
 
     def test_segment_refresh_only_supplements_missing_ciks_and_stops_on_throttle(self):
         builder = self.builder()
-        seed = Mock(refusal_reason=Mock(return_value=None), resolve_user_agent=Mock(return_value="fixture"))
+        seed = Mock(refusal_reason=Mock(return_value=None))
         sec = Mock(TICKERS_URL="directory", parse_ticker_map=Mock(return_value={"A": "0000000002", "B": "0000000003"}))
         selected = {symbol: dict(PUBLIC, symbol=symbol) for symbol in ("A", "B", "C")}
         path = Mock()
         path.read_text.return_value = json.dumps({"fields": ["symbol", "cik"], "rows": [["A", 1]]})
-        with (patch.dict(sys.modules, {"seed_financials_sec": seed, "sec_client": sec}),
+        with (patch.dict(os.environ, {"SEC_USER_AGENT": "Atlas fixture contact@example.invalid"}),
+              patch.dict(sys.modules, {"seed_financials_sec": seed, "sec_client": sec}),
               patch.object(sys, "path", sys.path.copy()), patch.object(builder.pe, "select_public", return_value=selected),
               patch.object(builder, "US_SEC", path), patch.object(builder, "Client") as client,
               patch.object(builder, "refresh", return_value=0) as refresh):
             client.return_value.get.return_value = b'{}'
             self.assertEqual(builder.main(["--selector", "offline"]), 0)
+            self.assertEqual(client.call_args.args[1], "Atlas fixture contact@example.invalid")
             client.return_value.get.assert_called_once_with("directory")
             self.assertEqual(refresh.call_args.args[1], {"A": 1, "B": 3})
             client.return_value.get.side_effect = builder.StopFetch("SEC HTTP 429")
