@@ -24,6 +24,7 @@ from screener_config import MAX_DAYS, UPDATE_BARS
 from scripts import jsonio
 from scripts.market_sessions import analysis_prices, market_prices
 from scripts import indicator_liquidity as liquidity
+from scripts.analytical_cash_series import metric_frame
 
 UNIVERSE_VERSION = 1
 UNIVERSE_FILE = "universe.json"
@@ -401,7 +402,7 @@ def wilder_atr(high, low, close, bars=ATR_BARS):
     return finite_or_none(atr)
 
 
-def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="US"):
+def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="US", symbol=None, cash_ledger=None):
     """
     df：OHLCV 日 K（DatetimeIndex）；bench_close：基準收盤 Series 或 None。
     回傳 metrics dict（資料契約見 DESIGN 第 1 節），沒有任何有效 K 線時回傳 None。
@@ -415,7 +416,9 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
     bench_close = clean_close_series(bench_close)
 
     close = df["Close"].to_numpy(dtype=float)
-    high = df["High"].to_numpy(dtype=float)
+    analysis, cash_meta = metric_frame(df, symbol, market, cash_ledger)
+    decision_close = analysis["Close"].to_numpy(dtype=float)
+    high = analysis["High"].to_numpy(dtype=float)
     volume = df["Volume"].to_numpy(dtype=float)
     dates = df.index
     bars = len(close)
@@ -430,11 +433,16 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
             else None
         )
 
+    # Only the requested one-month return changes. RS below deliberately keeps
+    # BOTH legs price-only until an independently licensed, comparable total-
+    # return benchmark exists. Daily changes/quotes/OHLC and turnover use df.
+    if bars > 21:
+        returns[21] = pct_change(last, decision_close[-22])
     sma = {}
 
     for window in MA_WINDOWS:
         sma[window] = (
-            float(close[-window:].mean())
+            float(decision_close[-window:].mean())
             if bars >= window
             else None
         )
@@ -448,11 +456,11 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
     ema20 = None
 
     if bars >= EMA_SPAN:
-        ema_last = pd.Series(close).ewm(span=EMA_SPAN, adjust=False).mean().iloc[-1]
+        ema_last = pd.Series(decision_close).ewm(span=EMA_SPAN, adjust=False).mean().iloc[-1]
         ema20 = pct_change(last, ema_last)
 
     # MA20 對 5 根前的變化
-    slope = ma20_slope5(close)
+    slope = ma20_slope5(decision_close)
 
     # 多頭：收盤 > MA20 > MA50、MA20 上彎，有 MA200 時另需收盤 > MA200（空頭對稱）；MA200 不足 200 根時不看
     trend = None
@@ -469,7 +477,7 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
             trend = "mixed"
 
     hi_bars = min(bars, HI52_BARS)
-    hi52 = max(float(high[-hi_bars:].max()), float(close[-hi_bars:].max()))
+    hi52 = max(float(high[-hi_bars:].max()), float(decision_close[-hi_bars:].max()))
     from_hi52 = pct_change(last, hi52)
 
     if from_hi52 is not None:
@@ -539,6 +547,7 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
     prior_year = close[dates.year < dates[-1].year]
     return {
         "bars": int(bars),
+        **({"cashDecision": cash_meta} if cash_meta else {}),
         "r126": round_or_none(returns[126]),
         "ytd": round_or_none((last / prior_year[-1] - 1) * 100) if len(prior_year) and prior_year[-1] > 0 else None,
         "r5": round_or_none(returns[5]),
@@ -704,7 +713,7 @@ def build_stock_record(symbol, df, bench, market, name=""):
         return None
 
     bench_symbol, bench_close = _bench_parts(bench, market)
-    metrics = compute_stock_metrics(df, bench_close, bench_symbol, market=market)
+    metrics = compute_stock_metrics(df, bench_close, bench_symbol, market=market, symbol=symbol)
 
     if metrics is None:
         return None
@@ -868,7 +877,7 @@ def make_lookup(universe, data_dir, bench_map):
         try:
             df = read_price_csv(os.path.join(data_dir, f"{symbol}.csv"))
             df = analysis_prices(df, (universe.get(market) or {}).get("nonTradingDates", ()))
-            metrics = compute_stock_metrics(df, bench_close, bench_symbol, market=market)
+            metrics = compute_stock_metrics(df, bench_close, bench_symbol, market=market, symbol=symbol)
 
             if metrics is not None:
                 market_universe = universe.get(market) or {}
@@ -914,6 +923,13 @@ def record_to_row(record):
     ]
 
 
+def cash_statuses(universe):
+    """Sparse metadata; the stable rows/field order and price indices never change."""
+    info = {r["symbol"]: r["metrics"]["cashDecision"] for r in universe.get("records", ())
+            if (r.get("metrics") or {}).get("cashDecision")}
+    return {"cashDecisions": info} if info else {}
+
+
 def build_universe_payload(universes, generated_at=None, report_date=None):
     generated_at = generated_at or (
         datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -927,6 +943,7 @@ def build_universe_payload(universes, generated_at=None, report_date=None):
             "asOf": market_universe.get("asOf"),
             "universe": UNIVERSE_LABELS[market],
             "scope": "liquid",
+            **cash_statuses(market_universe or {}),
             "rows": [
                 record_to_row(record)
                 for record in market_universe.get("records") or []

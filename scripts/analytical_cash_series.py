@@ -1,0 +1,234 @@
+"""Local-only, issuer-indexed cash receipts for daily decision prices.
+
+No fetching, imputation, archive writes or FX conversions. Inputs are the
+licensed, time-stamped observations restored by the existing producer, not
+retrospective financials or Yahoo's corporate actions. No positive evidence
+means legacy price-only analysis (not proof of zero distributions).
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from functools import lru_cache
+import json
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pandas as pd
+
+from breakout_alert.cash_evidence_reader import ORIGIN, STOCK, parse_action
+from breakout_alert.cash_dividend_basis import ONE, ZONE
+
+DIR = Path(__file__).resolve().parents[1] / "docs/report/cash-decision"
+TZ = ZoneInfo(ZONE["TWSE"])
+PRICES = ("Open", "High", "Low", "Close")
+
+
+def close_time(day):
+    return datetime.combine(day, time(13, 30), TZ)
+
+
+def _read(path, limit=16 * 1024 * 1024):
+    if path.stat().st_size > limit:
+        raise ValueError("oversized cash-evidence file")
+    return json.loads(path.read_bytes())
+
+
+class Ledger:
+    def __init__(self):
+        self.rows = defaultdict(lambda: defaultdict(list))
+
+    def add(self, symbol, day, at, factor):
+        if not STOCK.fullmatch(symbol) or at.utcoffset() is None:
+            raise ValueError("invalid cash issuer or timestamp")
+        if factor is not None and (not isinstance(factor, Decimal) or not factor.is_finite() or not 0 < factor <= 1):
+            raise ValueError("invalid cash evidence factor")
+        self.rows[symbol][day].append((at, factor))
+
+    def receipt(self, key, row):
+        session = date.fromisoformat(key)
+        venue = row["venue"]
+        if venue not in ORIGIN or row["session"] != key or row["source"] != ORIGIN[venue]:
+            raise ValueError("invalid source/venue/session certificate")
+        at = datetime.fromisoformat(row["knownAt"])
+        if at.utcoffset() is None:
+            raise ValueError("receipt requires a timezone")
+        suffix = ".TW" if venue == "TWSE" else ".TWO"
+
+        def issuer(symbol):
+            if not STOCK.fullmatch(symbol) or not symbol.endswith(suffix):
+                raise ValueError("cash evidence issuer/venue mismatch")
+            return symbol
+
+        for ex, symbol in row.get("announced", ()):
+            effective = date.fromisoformat(ex)
+            if effective <= session:
+                raise ValueError("announcement is not an upcoming event")
+            self.add(issuer(symbol), effective, at, None)
+        grouped = defaultdict(list)
+        for e in row["events"]:
+            grouped[issuer(e["symbol"])].append(e)
+        for symbol, matches in grouped.items():
+            f = None
+            if len(matches) == 1:
+                try:
+                    a = parse_action(matches[0])
+                    f = a.verified_factor(venue, a.before_session) if a.source == ORIGIN[venue] and a.currency == "TWD" else None
+                    # A dated pre-close and matching separately verified certificate
+                    # are required. Rights-only entries are explicitly proved zero.
+                    encoded = matches[0].get("decisionFactor")
+                    if (f is None or encoded is None or Decimal(encoded) != f or
+                            f != ONE and (not a.before_session or a.before_session >= session)):
+                        f = None
+                except (ArithmeticError, ValueError, TypeError, KeyError):
+                    f = None
+            self.add(symbol, session, at, f)
+        for symbol in row.get("cleared", row.get("unchanged", ())):
+            # A no-action record is relevant only to announced issuers. Do not
+            # index every unchanged price or infer completeness from absence.
+            issuer(symbol)
+            if symbol not in grouped and session in self.rows.get(symbol, {}):
+                self.add(symbol, session, at, ONE)
+
+    @staticmethod
+    def latest(rows, cutoff):
+        known = [(t, f) for t, f in rows if t <= cutoff]
+        if not known:
+            return False, None
+        stamp = max(t for t, _ in known)
+        values = {f for t, f in known if t == stamp}
+        return True, values.pop() if len(values) == 1 else None
+
+    def for_close(self, symbol, first, last):
+        confirmed, pending = {}, []
+        for ex, rows in self.rows.get(symbol, {}).items():
+            if first < ex <= last:
+                known, factor = self.latest(rows, close_time(last))
+                if known and factor is None:
+                    pending.append(ex)
+                elif known and factor != ONE:
+                    confirmed[ex] = factor
+        return confirmed, sorted(pending)
+
+    def as_traded(self, symbol, first, last):
+        """Evidence available at EACH close, not the end of the backtest.
+
+        A material correction *after* the ex session is a new information
+        boundary. Don't recalculate already emitted signals or interpolate wins
+        across it. Re-warm on the corrected scale for subsequent signals.
+        """
+        confirmed, boundaries = {}, set()
+        for ex, rows in self.rows.get(symbol, {}).items():
+            # Every supplied bar is already post-event when ex <= first. A
+            # late correction to that earlier event cannot invalidate or
+            # rescale this price window.
+            if not first < ex <= last:
+                continue
+            known, f = self.latest(rows, close_time(ex))
+            if first < ex:
+                if known and f is None:
+                    boundaries.add(ex)
+                elif known and f != ONE:
+                    confirmed[ex] = f
+            for stamp in sorted({t for t, _ in rows if close_time(ex) < t <= close_time(last)}):
+                # A late evening publication first affects the *next* day's
+                # decision. Frame slicing resolves holidays and absent bars.
+                local = stamp.astimezone(TZ)
+                observed = local.date() + timedelta(days=int(local.time() > time(13, 30)))
+                state, new = self.latest(rows, stamp)
+                if (state, new) != (known, f) and first < observed <= last:
+                    boundaries.add(observed)
+                known, f = state, new
+        return confirmed, sorted(boundaries)
+
+
+@lru_cache(maxsize=2)
+def local_ledger(directory=DIR):
+    """Immutable session history outlives the 800-day compact alert horizon."""
+    directory = Path(directory)
+    out = Ledger()
+    seen = set()
+    for path in sorted((directory / "tw").glob("????-??-??.json")):
+        data = _read(path)
+        if data.get("version") != 1 or data["session"] != path.stem:
+            raise ValueError("cash history date mismatch")
+        for row in data["observations"]:
+            out.receipt(path.stem, row)
+        seen.add(path.stem)
+    recent = directory / "tw-recent.json"
+    if recent.is_file():
+        doc = _read(recent)
+        if doc.get("version") != 1 or doc.get("scope") != "positive-evidence-only":
+            raise ValueError("unknown cash evidence")
+        for day, rows in sorted(doc["sessions"].items()):
+            if day not in seen:
+                for row in rows:
+                    out.receipt(day, row)
+    return out
+
+
+@lru_cache(maxsize=1)
+def published_ledger():
+    """An unreadable evidence file must not stop a whole market's report: fall back to price-only, loudly."""
+    try:
+        return local_ledger()
+    except (ArithmeticError, AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+        print(f"::warning::Cash-dividend evidence unreadable ({type(error).__name__}: {error}); using unadjusted prices")
+        return Ledger()
+
+
+def subject(symbol, market):
+    return isinstance(symbol, str) and str(market).upper() == "TW" and bool(STOCK.fullmatch(symbol))
+
+
+def scaled(frame, factors, *, forward):
+    """Forward units: raw(t) / cumulative factor through t. No future event
+    can change an earlier value. End-date units: ordinary backward analytical
+    OHLC, expressed in the last actual session's currency. Never scale volume.
+    """
+    if not factors or frame.empty:
+        return frame
+    out = frame.copy()
+    days = frame.index.values
+    deltas = np.ones(len(days))
+    for ex, f in sorted(factors.items()):
+        i = int(np.searchsorted(days, np.datetime64(ex)))
+        if 0 < i < len(days):
+            deltas[i] *= float(f)
+    curve = np.cumprod(deltas)
+    mult = (1. / curve) if forward else (curve[-1] / curve)
+    for k in PRICES:
+        if k in out:
+            out[k] = frame[k].to_numpy(dtype=float) * mult
+    return out
+
+
+def span(frame):
+    return frame.index[0].date(), frame.index[-1].date()
+
+
+def signal_frame(frame, symbol, market, ledger=None):
+    if not subject(symbol, market) or frame.empty:
+        return frame, ()
+    ledger = published_ledger() if ledger is None else ledger
+    fs, cuts = ledger.as_traded(symbol, *span(frame))
+    return scaled(frame, fs, forward=True), tuple(pd.Timestamp(d) for d in cuts)
+
+
+def metric_frame(frame, symbol, market, ledger=None):
+    if not subject(symbol, market) or frame.empty:
+        return frame, None
+    ledger = published_ledger() if ledger is None else ledger
+    fs, pending = ledger.for_close(symbol, *span(frame))
+    info = None if not (fs or pending) else {
+        "method": "verified-cash-only", "scope": "positive-evidence-only",
+        "status": "除息未確認" if pending else "已核實現金除息",
+        "effectiveSessions": sorted(d.isoformat() for d in fs),
+        "unconfirmed": [d.isoformat() for d in pending],
+        # ^TWII is a price index. Do not mix an adjusted numerator with a
+        # price-only denominator, invent index dividends or adjust the index.
+        "relativeStrength": "price-vs-price",
+    }
+    return scaled(frame, fs, forward=False), info

@@ -1876,6 +1876,7 @@ class Run:
                   if isinstance(archive_markets, dict) and isinstance(archive_markets.get(market.lower()), dict) else None)
         return {
             **({"archiveAdjustmentBlocks": blocks} if blocks is not None else {}),
+            **report_metrics.cash_statuses({"records": records}),
             **({"archiveStaleUS": self.stale_us_observation} if market == "US" and getattr(self, "stale_us_observation", None) else {}),
             "benchmark": universe["benchmark"],
             "asOf": universe["asOf"],
