@@ -1,3 +1,5 @@
+import { bareTaiwanCode, recentNeedsName } from '../app/recentSearch';
+import { getStorageContextKey } from '../auth/storage';
 import { watchlistStore } from '../watchlists/store';
 import { matchTaiwanEnglishNames, taiwanAdrs } from '../market-data/taiwanAdrs';
 import { INITIAL_IPOS } from '../ipo/initial';
@@ -98,6 +100,16 @@ export function SymbolSearch({
       .then(symbols => { if (!abort.signal.aborted) setListedUs(symbols); }, () => undefined);
     return () => abort.abort();
   }, [open]);
+  useEffect(() => {
+    if (!open || !recent.some(row => bareTaiwanCode(row.symbol) || recentNeedsName(row))) return;
+    let active = true;
+    const context = getStorageContextKey();
+    // Use the same cached list as the chart, including OTC stocks and Taiwan funds.
+    void dataSources().then(module => module.getHoldingsSymbolDirectory()).then(rows => {
+      if (active && getStorageContextKey() === context) sitePreferences.reconcileRecent(rows);
+    }, () => undefined);
+    return () => { active = false; };
+  }, [open, recent]);
   const trimmed = query.trim();
   useEffect(() => {
     if (!trimmed || unsupportedMainlandSymbol(trimmed)) return;
