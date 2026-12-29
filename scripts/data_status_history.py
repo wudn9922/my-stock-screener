@@ -11,13 +11,13 @@ FILENAME = "data-status-history.jsonl"
 TAIPEI = timezone(timedelta(hours=8))
 RETENTION_DAYS = 30
 STATES = {
-    "source": {"ok", "late", "stale", "missing", "retained"},
+    "source": {"ok", "partial", "late", "stale", "missing", "retained"},
     "workflow": {"unknown", "not_due", "late", "completed", "self_check", "queued", "in_progress", "requested",
                  "waiting", "pending", "success", "failure", "cancelled", "skipped",
                  "timed_out", "action_required", "neutral", "startup_failure", "stale"},
 }
 REASONS = {
-    "source": {"within-window", "late-source", "stale-source", "input-unavailable",
+    "source": {"within-window", "partial-input", "late-source", "stale-source", "input-unavailable",
                "invalid-input", "future-data", "calendar-unavailable",
                "upstream-retained", "upstream-unavailable"},
     "workflow": {"runs-unavailable", "no-runs", "run-observed",

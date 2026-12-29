@@ -741,3 +741,17 @@ test("the incident's archived coverage row surfaces both markets and its actual 
   await expect(row).not.toContainText(/資料日 未提供|應更新至無法判定|落後 未知 個交易日/);
   await expect(page.locator(".data-status-summary")).toContainText("1 項延遲");
 });
+
+test("current but incomplete filings have their own total and yellow badge", async ({ page }) => {
+  await mockSite(page);
+  const source = { ...sources[0], id: "us-insider-buys", name: "美股內部人買進", market: "US",
+    dataDate: "2026-12-28", expectedDate: "2026-12-24", lagTradingDays: 0, status: "partial",
+    reason: "部分 Form 4 申報尚未取得（已知缺 3 筆）" };
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload, sources: [source], workflows: [] } }));
+  await page.goto("./?page=console&view=status");
+  await expect(page.locator(".data-status-summary-label")).toHaveText("1 項部分缺漏・0 項延遲・0 項過期・0 項缺少");
+  const row = page.locator(".data-status-source").filter({ hasText: source.name });
+  await expect(row.locator(".is-partial")).toHaveText("部分缺漏");
+  await row.locator("summary").click();
+  await expect(row.getByText(source.reason)).toBeVisible();
+});

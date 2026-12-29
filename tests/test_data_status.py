@@ -557,6 +557,27 @@ class DataStatusTests(unittest.TestCase):
             self.assertIn("已達正常更新範圍", row["reason"])
             self.assertNotIn("申報尚未", row["reason"])
 
+    def test_partial_filing_only_when_data_current_and_index_complete(self):
+        at = now("2026-12-29T11:04:00Z")
+        base = {"asOf": "2026-12-28", "generatedAt": at.isoformat(), "incomplete": True,
+                "filingsSkipped": {"malformed": 1}, "filterCoverage": {"unavailableFilings": 3, "missingIndexDates": []}}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "docs/report/insider-buys-us.json"
+            path.parent.mkdir(parents=True)
+            for doc, expected in [(base, "partial"), (base | {"asOf": "2026-12-23"}, "late"),
+                                  (base | {"coverage": {"partialWindow": True}}, "late")]:
+                path.write_text(json.dumps(doc))
+                history = []
+                snap = build(folder, at, history=history)
+                row = next(r for r in snap["sources"] if r["id"] == "us-insider-buys")
+                self.assertEqual(row["status"], expected)
+                self.assertIn("已知缺 3 筆", row["reason"])
+                self.assertEqual(snap["summary"]["partial"], int(expected == "partial"))
+                if expected == "partial":
+                    self.assertEqual(row["lagTradingDays"], 0)
+                    obs = next(r for r in history if r["id"] == row["id"])
+                    self.assertEqual((obs["status"], obs["reasonCode"]), ("partial", "partial-input"))
+
     def test_insider_pending_filing_is_incomplete_not_zero_or_current(self):
         at = now("2026-12-23T13:00:00Z")
         with tempfile.TemporaryDirectory() as folder:
@@ -568,7 +589,7 @@ class DataStatusTests(unittest.TestCase):
             report.write_text(json.dumps({**doc, "incomplete": True, "pendingFilings": [pending]}))
             progress.write_text(json.dumps({"state": "pending-filings", "targetDate": "2026-12-22", "pendingFilings": 1}))
             source = next(row for row in build(folder, at)["sources"] if row["id"] == "us-insider-buys")
-            self.assertEqual(source["status"], "late")
+            self.assertEqual(source["status"], "partial")
             self.assertIn("未列出不代表沒有買進", source["reason"])
             self.assertIn("1 份 Form 4 因暫時連線問題待補", source["reason"])
             self.assertTrue(source["reason"].startswith("部分 Form 4 申報尚未取得（待補 1 筆）"))
@@ -576,7 +597,7 @@ class DataStatusTests(unittest.TestCase):
             # A newer collection receipt alone also supersedes the date-only verdict.
             report.write_text(json.dumps(doc))
             source = next(row for row in build(folder, at)["sources"] if row["id"] == "us-insider-buys")
-            self.assertEqual(source["status"], "late")
+            self.assertEqual(source["status"], "partial")
             self.assertTrue(source["reason"].startswith("尚有 1 份 Form 4"))
             self.assertNotIn("已達正常更新範圍", source["reason"])
             progress.write_text(json.dumps({"state": "finished", "targetDate": "2026-12-22"}))
