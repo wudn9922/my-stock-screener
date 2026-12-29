@@ -7,6 +7,7 @@ import {
   MA_RANGE_KEYS,
   MA_RANGE_LABELS,
   fetchMaRecommendation,
+  maInstrumentKind,
   maMetaParts,
   hasComparableMaWindow,
   maReferenceDescription,
@@ -21,7 +22,9 @@ import {
 import { parameterMAs, type ParameterStock } from '../cloud/settingsApi';
 import { useStockMaSyncState } from '../app/useStockMaSync';
 import { parameterChartPeriods } from '../app/stockMaSync';
-import { MAX_PARAMETER_MAS, PARAMETER_LIMIT_MESSAGE } from '../cloud/stockTimeframeParameters';
+import { useIndexMaReadOnly } from '../app/useIndexMaSync';
+import { INDEX_READ_ONLY_MESSAGE, MAX_PARAMETER_MAS, parameterLimitMessage } from '../cloud/stockTimeframeParameters';
+import { MaBreakoutOdds } from './MaBreakoutOdds';
 import './research.css';
 import './maRecommendation.css';
 import { IndicatorPanel } from './IndicatorPanel';
@@ -42,7 +45,7 @@ export function appliedDailySmaPeriods(indicators: readonly IndicatorInstance[])
 export function selectableCandidates(range: MaRecommendationRange) {
   return range.candidates.some((candidate) => candidate.period === range.final)
     ? range.candidates
-    : [...range.candidates, { period: range.final, score: null, sarReturn: null, sarDrawdown: null, sarWinRate: null, sarTrades: null }];
+    : [...range.candidates, { period: range.final, score: null, sarReturn: null, sarDrawdown: null, sarWinRate: null, sarTrades: null, odds: null }];
 }
 
 /** Adds the missing recommended SMAs to the daily chart and switches to it (the selector works on daily bars). */
@@ -110,7 +113,8 @@ export function MaMetaLine({ data }: { data: MaRecommendationData }) {
 }
 
 /** Keep the price basis visible when users apply selector periods to the chart. */
-export function MaPriceBasisNote({ adjusted }: { adjusted: boolean }) {
+export function MaPriceBasisNote({ adjusted, kind = null }: { adjusted: boolean; kind?: ReturnType<typeof maInstrumentKind> }) {
+  if (kind) return <p className="ws-ma-reco-note ws-ma-reco-caution" role="note">選線規則與分數是用股票訂的，用在{kind}還沒有驗證，請搭配自己的判斷。</p>;
   return <p className="ws-ma-reco-status ws-ma-price-basis" role="note">
     {adjusted ? '選線使用已還原股利價格；' : '選線資料未標示已還原股利；'}圖表均線使用拆股調整、未還原股利的價格，除息附近可能不同。套用的是 SMA 週期。
   </p>;
@@ -131,19 +135,21 @@ export function MaBacktestMetrics({ range, comparable }: { range: MaRecommendati
 }
 
 /** One toggle button per candidate period (shared by the current and the experimental v2 tables). */
-function CandidateButton({ period, star, score, extra, applied, onToggle }: {
+function CandidateButton({ period, star, score, extra, applied, disabled = false, onToggle }: {
   period: number;
   star: boolean;
   score: number | null;
   /** Secondary score shown under the period, e.g. 「2年 63」. */
   extra?: string;
   applied: readonly number[];
+  disabled?: boolean;
   onToggle: (period: number) => void;
 }) {
   const present = applied.includes(period);
   return <button type="button" className="ghost-button ws-ma-candidate"
     aria-label={present ? `取消套用 SMA ${period}` : `套用 SMA ${period}`}
     aria-pressed={present}
+    disabled={disabled}
     onClick={() => onToggle(period)}>
     {star ? '★' : ''}{period}{scoreText(score)}{present ? ' ✓' : ''}
     {extra && <small className="ws-ma-candidate-extra">{extra}</small>}
@@ -151,8 +157,9 @@ function CandidateButton({ period, star, score, extra, applied, onToggle }: {
 }
 
 /** Experimental selector v2 (not validated): shown for comparison, never replaces the current picks. */
-function MaRecommendationV2({ v2, applied, onToggle, onApply }: {
+function MaRecommendationV2({ v2, applied, disabled, onToggle, onApply }: {
   v2: MaRecommendationV2;
+  disabled: boolean;
   applied: readonly number[];
   onToggle: (period: number) => void;
   onApply: (periods: readonly number[]) => void;
@@ -185,7 +192,7 @@ function MaRecommendationV2({ v2, applied, onToggle, onApply }: {
               <td>
                 <div className="ws-ma-candidates">
                   {shortShown.map((c) => <CandidateButton key={c.period} period={c.period} star={c.period === short.final1 || c.period === short.final2}
-                    score={c.score2y} extra={c.score1y === null ? undefined : `1年 ${Math.round(c.score1y)}`} applied={applied} onToggle={onToggle} />)}
+                    score={c.score2y} extra={c.score1y === null ? undefined : `1年 ${Math.round(c.score1y)}`} applied={applied} disabled={disabled} onToggle={onToggle} />)}
                 </div>
               </td>
             </tr>
@@ -195,7 +202,7 @@ function MaRecommendationV2({ v2, applied, onToggle, onApply }: {
                 <div className="ws-ma-candidates">
                   {(medium.candidates.some((c) => c.period === medium.final) ? medium.candidates : [...medium.candidates, { period: medium.final, score3y: null }])
                     .map((c) => <CandidateButton key={c.period} period={c.period} star={c.period === medium.final}
-                      score={c.score3y} extra="3年" applied={applied} onToggle={onToggle} />)}
+                      score={c.score3y} extra="3年" applied={applied} disabled={disabled} onToggle={onToggle} />)}
                 </div>
               </td>
             </tr>
@@ -203,7 +210,7 @@ function MaRecommendationV2({ v2, applied, onToggle, onApply }: {
               <th scope="row">長期</th>
               <td>
                 <div className="ws-ma-candidates">
-                  <CandidateButton period={long.final} star score={null} extra="同現行" applied={applied} onToggle={onToggle} />
+                  <CandidateButton period={long.final} star score={null} extra="同現行" applied={applied} disabled={disabled} onToggle={onToggle} />
                 </div>
               </td>
             </tr>
@@ -214,7 +221,7 @@ function MaRecommendationV2({ v2, applied, onToggle, onApply }: {
           {suit('短期 1 年最高分', suitability.short1y, rank?.short1y)}
           {suit('中期 3 年最高分', suitability.mid3y, rank?.mid3y)}
         </ul>
-        <button type="button" className="ghost-button" disabled={!missing.length} onClick={() => onApply(periods)}>
+        <button type="button" className="ghost-button" disabled={disabled || !missing.length} onClick={() => onApply(periods)}>
           {missing.length ? '套用 v2 全部' : 'v2 已全部套用'}
         </button>
       </div>
@@ -257,7 +264,11 @@ function DailyMaRecommendation({
 }: RecommendationProps) {
   const [loaded, setLoaded] = useState<{ symbol: string; result: MaRecommendationLoadResult }>();
   // Daily SMAs are the stock's shared MA parameters when synced: keep the 4-line limit here too.
-  const { parameters: synced, view: syncIssue } = useStockMaSyncState(symbol, '1D');
+  const { parameters: synced, view: syncIssue, info: syncInfo } = useStockMaSyncState(symbol, '1D');
+  // Index charts share one MA set that only the administrator edits; everyone else can look but not apply.
+  const readOnly = useIndexMaReadOnly(symbol, '1D');
+  const limitMessage = parameterLimitMessage(syncInfo?.kind ?? 'stock');
+  const kind = maInstrumentKind(symbol);
   const overLimit = (adding: readonly number[]) => !!synced
     && new Set([...parameterChartPeriods(indicators, '1D', synced), ...adding]).size > MAX_PARAMETER_MAS;
   useEffect(() => {
@@ -273,14 +284,14 @@ function DailyMaRecommendation({
   const missing = missingRecommended(indicators, periods);
   const applied = appliedDailySmaPeriods(indicators);
   const apply = (selected: readonly number[]) => {
-    if (overLimit(missingRecommended(indicators, selected))) { onNotice(PARAMETER_LIMIT_MESSAGE); return; }
+    if (overLimit(missingRecommended(indicators, selected))) { onNotice(limitMessage); return; }
     const added = applyRecommended(store, symbol, selected);
     onNotice(added.length
       ? `已在日線圖加入 SMA ${added.join(' / ')}。`
       : `日線圖已有 SMA ${selected.join(' / ')}，已切換到日線。`);
   };
   const toggle = (period: number) => {
-    if (!applied.includes(period) && overLimit([period])) { onNotice(PARAMETER_LIMIT_MESSAGE); return; }
+    if (!applied.includes(period) && overLimit([period])) { onNotice(limitMessage); return; }
     const changed = toggleRecommended(store, symbol, period);
     onNotice(changed.added ? `已在日線圖加入 SMA ${period}。`
       : changed.removed ? `已從日線圖移除 SMA ${period}${changed.locked ? ' 的未鎖定均線；同參數鎖定均線仍保留。' : '。'}`
@@ -292,7 +303,7 @@ function DailyMaRecommendation({
   return (
     <div className="ws-ma-reco" data-testid="ma-recommendation" aria-busy={!result}>
       <dl className="ws-volatility-values">
-        <div title="ma-selector 依日線選出「最能分出多空」的 SMA：短期 15–33、中期 34–45、長期 46–110（每檔每 3 個月更新一次）。括號內為結構分數。">
+        <div title="ma-selector 依日線選出「最能分出多空」的 SMA：短期 15–33、中期 34–45、長期 46–110（股票每 3 個月、指數與商品每月更新一次）。括號內為結構分數。">
           <dt>建議均線</dt>
           <dd>
             {data
@@ -309,7 +320,8 @@ function DailyMaRecommendation({
             : result.message}
       </p>
       {data && <MaMetaLine data={data} />}
-      {data && <MaPriceBasisNote adjusted={data.adjusted} />}
+      {data && <MaPriceBasisNote adjusted={data.adjusted} kind={kind} />}
+      {data && syncInfo?.kind === 'index' && <p className="ws-ma-reco-status" role="note">{readOnly ? `${INDEX_READ_ONLY_MESSAGE}，這裡只供查看。` : '套用會改掉共用的指數均線，日報與提醒也用同一組。'}</p>}
       {savedStock && parameterMAs(savedStock).length > 0 && <p className="ws-ma-reco-status" data-testid="stock-ma-parameters">
         個股均線（所有清單共用）：{parameterMAs(savedStock).join(' / ')}{synced ? (syncIssue ? '（尚未同步）' : '（已同步）') : ''}
       </p>}
@@ -320,7 +332,7 @@ function DailyMaRecommendation({
             <button
               type="button"
               className="primary-button"
-              disabled={!missing.length && timeframe === '1D'}
+              disabled={(readOnly && missing.length > 0) || (!missing.length && timeframe === '1D')}
               onClick={() => apply(periods)}
             >
               {missing.length ? '套用全部建議' : timeframe === '1D' ? '建議已套用' : '切到日線查看'}
@@ -353,7 +365,7 @@ function DailyMaRecommendation({
                         {selectableCandidates(range).map((candidate) => (
                           <CandidateButton key={candidate.period} period={candidate.period} star={candidate.period === range.final} score={candidate.score}
                             extra={'score2y' in candidate && candidate.score2y !== null ? `2年 ${Math.round(candidate.score2y)}` : undefined}
-                            applied={applied} onToggle={toggle} />
+                            applied={applied} disabled={readOnly} onToggle={toggle} />
                         ))}
                       </div>
                       <MaRangeNotes range={range} />
@@ -366,17 +378,18 @@ function DailyMaRecommendation({
               })}
             </tbody>
           </table>
-          {data.v2 && <MaRecommendationV2 v2={data.v2} applied={applied} onToggle={toggle} onApply={apply} />}
+          <MaBreakoutOdds ranges={ranges} />
+          {data.v2 && <MaRecommendationV2 v2={data.v2} applied={applied} disabled={readOnly} onToggle={toggle} onApply={apply} />}
           <HelpDisclosure label="建議均線與分數說明">
-            {ranges.map((range) => `${MA_RANGE_LABELS[range.key]} ${range.min}–${range.max}`).join('、')}（每檔每 3 個月更新一次），括號內為結構分數。分數＝結構分數（0–100）：突破、二日、回測、雜訊、糾結等指標相對 {maReferenceDescription(data)}的百分位加權，越高越能分出多空。候選＝與最高分相差 ≤15 分；建議＝多空反手報酬距最佳
-            ≤5 個百分點者中分數最高，所以★不一定是分數最高的那條。{data.shortRule && '短期加重雜訊與糾結、二日不計分；新線沒有比舊線高出 10 分以上就沿用舊線（每月底檢查）。'}反手報酬為歷史模擬，不代表未來績效。股票適合度{' '}
+            {ranges.map((range) => `${MA_RANGE_LABELS[range.key]} ${range.min}–${range.max}`).join('、')}（{kind ? '每月' : '每檔每 3 個月'}更新一次），括號內為結構分數。分數＝結構分數（0–100）：突破、二日、回測、雜訊、糾結等指標相對 {maReferenceDescription(data)}的百分位加權，越高越能分出多空。候選＝與最高分相差 ≤15 分；建議＝多空反手報酬距最佳
+            ≤5 個百分點者中分數最高，所以★不一定是分數最高的那條。{data.shortRule && '短期加重雜訊與糾結、二日不計分；新線沒有比舊線高出 10 分以上就沿用舊線（每月底檢查）。'}反手報酬為歷史模擬，不代表未來績效。{kind ?? '股票'}適合度{' '}
             {data.suitability.short === null ? '—' : `${Math.round(data.suitability.short)} / 100`}。
             「贏過 X%」＝這檔的區間最高分（平滑後）在 {maReferenceDescription(data)}各自的區間最高分中贏過幾 %；「2年」＝同一個短期公式在近 2 年的分數，短期與中期可以用同一把尺比較。兩者只是參考，不影響選線。
           </HelpDisclosure>
         </>
       )}
       <a href={link} target="_blank" rel="noopener noreferrer">
-        {data ? '在 ma-selector 查看完整候選、判定圖與回測 ↗' : '在 ma-selector 即時計算這檔股票 ↗'}
+        {data ? '在 ma-selector 查看完整候選、判定圖與回測 ↗' : `在 ma-selector 即時計算這${kind ? `個${kind}` : '檔股票'} ↗`}
       </a>
     </div>
   );

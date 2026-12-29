@@ -392,7 +392,7 @@ def warrant_publication_issue(fetch, now):
 
 PUBLISHED_ARTIFACTS = {
     'financials-index': ('財報歷史索引', 'docs/report/financials/index.json', {1}, 'items', timedelta(days=7)),
-    'ma-index': ('建議均線索引', 'docs/report/ma-selector/index.json', {2, 3}, None, timedelta(days=35)),
+    'ma-index': ('建議均線索引', 'docs/report/ma-selector/index.json', {2, 3, 4, 5}, None, timedelta(days=35)),
     'pe-stress': ('保守本益比壓力測試快照', 'docs/report/conservative-pe-stress.json', {1}, 'rows', timedelta(days=4)),
 }
 

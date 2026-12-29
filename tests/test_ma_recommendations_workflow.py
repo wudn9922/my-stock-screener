@@ -8,6 +8,7 @@ import tempfile
 import textwrap
 import unittest
 
+from scripts.build_instrument_ma import build
 from scripts.stage_ma_recommendations import stage
 
 import yaml
@@ -158,6 +159,30 @@ class MaRecommendationsWorkflowTests(unittest.TestCase):
             stage(artifact, target)
             self.assertEqual({path.name for path in target.iterdir()}, {"AAPL.json", "index.json"})
             self.assertTrue(neighbor.is_file())
+
+    def test_index_and_commodity_files_are_staged_but_kept_out_of_the_stock_index(self):
+        names = [step["name"] for step in DOC["jobs"]["build"]["steps"]]
+        order = [names.index(name) for name in ("Build index and commodity recommendations", "Build recommendations",
+                                                "Add index and commodity recommendations",
+                                                "Upload recommendation JSON for the isolated publisher")]
+        self.assertEqual(order, sorted(order))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            previous, out = root / "docs/report/ma-selector", root / ".cache/ma-instruments"
+            previous.mkdir(parents=True)
+            (previous / "GC=F.json").write_text('{"old":true}')
+            results = {"^TWII": ("^TWII", {"ticker": "^TWII"}, None, None), "GC=F": ("GC=F", None, "HTTPError", None),
+                       "ETH-USD": ("ETH-USD", None, None, 120)}
+            self.assertEqual(build(results.get, results, previous, out), (["^TWII"], ["GC=F"], ["ETH-USD"]))
+            (previous / "index.json").write_text('{"symbols":[{"ticker":"AAPL"}]}')
+            (previous / "AAPL.json").write_text("{}")
+            (previous / "GC=F.json").unlink()  # the stock build removes files outside its list
+            subprocess.run(["bash", "-e", "-o", "pipefail", "-c", STEPS["Add index and commodity recommendations"]["run"]],
+                           cwd=root, check=True, env={**os.environ, "MA_TRIAL": "false", "GITHUB_STEP_SUMMARY": str(root / "s.md")})
+            target = root / "owner"
+            stage(previous, target)
+            self.assertEqual({path.name for path in target.iterdir()}, {"index.json", "AAPL.json", "^TWII.json", "GC=F.json"})
+            self.assertEqual((target / "GC=F.json").read_text(), '{"old":true}')
 
     def test_invalid_index_does_not_replace_existing_outputs(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -8,6 +8,7 @@ name: MA Recommendations
 # 每月 2 日台灣時間約 15:17（UTC 07:17）跑一次（排在 ma-selector 每月 1 日重建基準分佈之後）；GitHub 偶爾漏跑排程，
 # 所以 3 日同一時間再排一次備援：當月已有成功的正式執行（不含試跑）就直接略過；抓不到的股票沿用上一次的檔案，成功率 < 50% 時不寫檔。
 # GENERATED_BRANCH_MODE=1 時從 generated 分支還原舊檔、只發布 owner `ma`（.github/generated-paths.json）；否則照舊提交到 main。
+# 指數／商品（ma-selector 的 INSTRUMENTS，23 個）每次都全部重算：scripts/build_instrument_ma.py，檔案放同一個資料夾，不列入 index.json。
 # 手動填入 limit 時只試跑：強制不刪舊檔，輸出至 .cache/ma-trial，不發布或提交。
 run-name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.limit != '' && 'MA Recommendations（試跑）' || 'MA Recommendations' }}
 on:
@@ -131,6 +132,10 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write(f"prune={'1' if complete else '0'}\n")
           EOF
+      # Before the stock build: that step deletes files outside its stock list, and a failed symbol keeps its old file.
+      - name: Build index and commodity recommendations
+        run: python -u scripts/build_instrument_ma.py --selector _ma-selector --previous docs/report/ma-selector --out .cache/ma-instruments
+
       - name: Build recommendations
         env:
           LIMIT: ${{ github.event.inputs.limit }}
@@ -182,6 +187,13 @@ jobs:
           if d.get('refresh'): print(f"\n分批：{d['refresh']}（這次重算 {d.get('processed')} 檔）")
           for f in d['failed'][:30]: print(f"- {f['ticker']}：{f['reason']}")
           EOF
+
+      - name: Add index and commodity recommendations
+        run: |
+          OUTPUT_DIR=docs/report/ma-selector
+          if [ "$MA_TRIAL" = true ]; then OUTPUT_DIR=.cache/ma-trial; fi
+          find .cache/ma-instruments -name '*.json' -exec cp -t "$OUTPUT_DIR" {} +
+          echo "指數／商品：$(find .cache/ma-instruments -name '*.json' | wc -l) 檔" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload recommendation JSON for the isolated publisher
         id: upload_ma

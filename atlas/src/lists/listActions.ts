@@ -7,6 +7,7 @@ import { saveStockParameters } from '../cloud/saveStockParameters';
 import { settingsApi, type ParameterGroup, type ParameterStock } from '../cloud/settingsApi';
 import { stockParameterRows } from '../cloud/stockParameters';
 import { stockParametersChanged } from '../cloud/useStockParameters';
+import { isIndexSymbol } from '../market-data/MarketProfile';
 import { fetchMaRecommendation, recommendedPeriods } from '../report/maRecommendation';
 import { UNIVERSE_GROUP_KEYS } from '../report/universe';
 import { createWatchlist, type SavedWatchlist } from '../watchlists/model';
@@ -54,6 +55,8 @@ export function useKnownCustomGroupCount() {
 const recommendations = new Map<string, Promise<number[] | null>>();
 /** The 「建議均線」 file for this symbol (the same ma-selector JSON the chart card reads), cached per page load. */
 export function recommendedMas(symbol: string): Promise<number[] | null> {
+  // Lists keep their own defaults for indices and assets: those picks are not validated yet.
+  if (isIndexSymbol(symbol)) return Promise.resolve(null);
   let pending = recommendations.get(symbol);
   if (!pending) {
     pending = fetchMaRecommendation(symbol).then((result) => (result.status === 'ok' ? recommendedPeriods(result.data) : null)).catch(() => null);

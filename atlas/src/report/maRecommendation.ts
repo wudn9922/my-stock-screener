@@ -1,6 +1,9 @@
 import { rememberOptionalArtifactMissing, wasOptionalArtifactMissing } from './optionalArtifact';
 import { z } from 'zod';
 import { reportUrl } from './loadReport';
+import { maOddsSchema } from './maBreakoutOdds';
+import { worldAssetFor } from '../market-data/worldAssets';
+import { isIndexSymbol } from '../market-data/MarketProfile';
 
 /**
  * Recommended moving averages (`report/ma-selector/<symbol>.json`), intended to refresh per stock every three months through the my-stock-screener
@@ -8,11 +11,29 @@ import { reportUrl } from './loadReport';
  * live in the ma-selector repository (production SMA selector); Atlas only reads and displays the result.
  */
 
+/** Indices and commodities ma-selector also covers (its INSTRUMENTS list); their files use ma-selector's ticker. */
+const INDEX_TICKERS: ReadonlySet<string> = new Set(['^TWII', '^TWOII', '^DJI', '^GSPC', '^IXIC', '^NDX', '^SOX', '^RUT', '^N225', '^KS11', '^HSI',
+  '000001.SS', '^GDAXI', '^FTSE', '^FCHI']);
+const ASSET_TICKERS: Readonly<Record<string, string>> = { gold: 'GC=F', silver: 'SI=F', copper: 'HG=F', wti: 'CL=F', brent: 'BZ=F', gas: 'NG=F', btcusdt: 'BTC-USD' };
+
+/** ma-selector's ticker for a chart symbol; null for an index, currency or asset it does not cover. */
+export function maSelectorTicker(symbol: string): string | null {
+  const asset = worldAssetFor(symbol);
+  if (asset) return ASSET_TICKERS[asset.id] ?? null;
+  const upper = symbol.toUpperCase();
+  return INDEX_TICKERS.has(upper) ? upper : isIndexSymbol(symbol) ? null : symbol;
+}
+/** What a non-stock symbol is called on the card; null for stocks. */
+export function maInstrumentKind(symbol: string): '指數' | '商品' | '加密貨幣' | null {
+  const asset = worldAssetFor(symbol);
+  return asset ? (asset.id === 'btcusdt' ? '加密貨幣' : '商品') : INDEX_TICKERS.has(symbol.toUpperCase()) || isIndexSymbol(symbol) ? '指數' : null;
+}
+
 /** The Streamlit app with the full candidate tables, charts and backtests. */
 export const MA_SELECTOR_URL: string = import.meta.env?.VITE_MA_SELECTOR_URL || 'https://ma-selector-hfz29vjvvcgnnvatmo5ac3.streamlit.app/';
 export const maSelectorLink = (symbol: string, base = MA_SELECTOR_URL): string => {
   const url = new URL(base);
-  url.searchParams.set('ticker', symbol);
+  url.searchParams.set('ticker', maSelectorTicker(symbol) ?? symbol);
   return url.href;
 };
 
@@ -22,6 +43,10 @@ export const MA_RANGE_LABELS: Record<MaRangeKey, string> = { short: '短期', me
 
 const finiteOrNull = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 const period = z.number().int().min(1).max(1000);
+const oddsOrNull = (value: unknown) => {
+  const parsed = maOddsSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+};
 const candidateSchema = z.object({
   period,
   score: z.unknown().optional().transform(finiteOrNull),
@@ -31,6 +56,8 @@ const candidateSchema = z.object({
   sarTrades: z.unknown().optional().transform(finiteOrNull),
   /** 近2年分數(參考): the short-term formula over two years (short/medium candidates only). */
   score2y: z.unknown().optional().transform(finiteOrNull),
+  /** VERSION 5: 突破後機率 of this MA (absent/invalid: null). */
+  odds: z.unknown().optional().transform(oddsOrNull),
 });
 const rankSchema = z.object({ pct: z.number().min(0).max(100), n: z.number().int().positive() });
 /** Optional display-only extras: a broken one is dropped instead of invalidating the recommendation. */
@@ -60,6 +87,8 @@ const rangeSchema = z
     previousFinal: z.unknown().optional().transform(periodOrNull),
     /** VERSION 3: the pick without hysteresis; absent/invalid defaults to `final` below. */
     computedFinal: z.unknown().optional().transform(periodOrNull),
+    /** VERSION 5: the same odds pooled over ma-selector's comparison symbols (absent/invalid: null). */
+    oddsAll: z.unknown().optional().transform(oddsOrNull),
   })
   .transform((range) => ({ ...range, computedFinal: range.computedFinal ?? range.final }));
 const marketOrNull = (value: unknown): 'TW' | 'US' | null => (value === 'TW' || value === 'US' ? value : null);
@@ -142,7 +171,7 @@ export function maRecommendationUrl(
   override: string | undefined = import.meta.env?.VITE_REPORT_URL,
   origin: string = typeof location === 'undefined' ? 'http://localhost' : location.origin,
 ): string {
-  return new URL(`ma-selector/${encodeURIComponent(symbol)}.json`, reportUrl(base, override, origin)).href;
+  return new URL(`ma-selector/${encodeURIComponent(maSelectorTicker(symbol) ?? symbol)}.json`, reportUrl(base, override, origin)).href;
 }
 
 const POOL_LABELS = { TW: '台股', US: '美股' } as const;
@@ -169,12 +198,13 @@ export function maReferenceDescription(data: Pick<MaRecommendation, 'ranges' | '
 }
 
 const MISSING = '這檔股票還沒有建議均線（每檔每 3 個月更新一次；涵蓋台美股全市場，新股票分批補算）。';
+const missingMessage = (symbol: string) => { const kind = maInstrumentKind(symbol); return kind ? `這個${kind}還沒有建議均線（每月更新一次）。` : MISSING; };
 
 /** Parses an already-fetched body. Never throws. */
 export function parseMaRecommendation(data: unknown, symbol: string, url = ''): MaRecommendationLoadResult {
   const parsed = maRecommendationSchema.safeParse(data);
   if (!parsed.success) return { status: 'invalid', message: '建議均線資料格式無法辨識。', url };
-  if (parsed.data.ticker.toUpperCase() !== symbol.toUpperCase()) return { status: 'invalid', message: '建議均線資料與股票代號不符。', url };
+  if (parsed.data.ticker.toUpperCase() !== (maSelectorTicker(symbol) ?? symbol).toUpperCase()) return { status: 'invalid', message: '建議均線資料與代號不符。', url };
   return { status: 'ok', data: parsed.data, url };
 }
 
@@ -186,7 +216,7 @@ export async function fetchMaRecommendation(
   signal?: AbortSignal,
 ): Promise<MaRecommendationLoadResult> {
   const actual = fetcher === fetch;
-  if (actual && wasOptionalArtifactMissing(url)) return { status: 'missing', message: MISSING, url };
+  if (actual && wasOptionalArtifactMissing(url)) return { status: 'missing', message: missingMessage(symbol), url };
   let response: Response;
   try {
     response = await fetcher(url, { cache: 'no-cache', signal });
@@ -195,7 +225,7 @@ export async function fetchMaRecommendation(
   }
   if (response.status === 404) {
     if (actual && !signal?.aborted) rememberOptionalArtifactMissing(url);
-    return { status: 'missing', message: MISSING, url };
+    return { status: 'missing', message: missingMessage(symbol), url };
   }
   if (!response.ok) return { status: 'error', message: `建議均線暫時無法取得（HTTP ${response.status}）。`, url };
   let data: unknown;
@@ -203,7 +233,7 @@ export async function fetchMaRecommendation(
     // An SPA fallback can answer with index.html; a non-JSON body means the file does not exist here.
     data = JSON.parse(await response.text());
   } catch {
-    return { status: 'missing', message: MISSING, url };
+    return { status: 'missing', message: missingMessage(symbol), url };
   }
   return parseMaRecommendation(data, symbol, url);
 }

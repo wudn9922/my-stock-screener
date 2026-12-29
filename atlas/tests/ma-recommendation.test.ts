@@ -10,13 +10,19 @@ import {
   maMetaParts,
   hasComparableMaWindow,
   maReferenceDescription,
+  maInstrumentKind,
   maSelectorLink,
+  maSelectorTicker,
   parseMaRecommendation,
   recommendedPeriods,
   v2Periods,
 } from '../src/report/maRecommendation';
 import withSecond from './fixtures/ma-selector/2330.TW.with-second.json';
 import noSecond from './fixtures/ma-selector/2330.TW.no-second.json';
+import version5 from './fixtures/ma-selector/TWII.version5.json';
+import { MA_ODDS_MAIN, MA_ODDS_MORE, maOddsCell } from '../src/report/maBreakoutOdds';
+import { WORLD_ASSETS } from '../src/market-data/worldAssets';
+import { MaBreakoutOdds } from '../src/ui/MaBreakoutOdds';
 import { MaBacktestMetrics, MaPriceBasisNote, MaMetaLine, MaRangeNotes, appliedDailySmaPeriods, applyRecommended, missingRecommended, selectableCandidates, toggleRecommended } from '../src/ui/MaRecommendation';
 
 // Shape written by ma-selector scripts/build_recommendations.py (core/recommend.py).
@@ -363,5 +369,63 @@ describe('corrected recommendation windows and price basis', () => {
     expect(adjusted).toContain('拆股調整、未還原股利');
     expect(adjusted).toContain('除息附近可能不同');
     expect(renderToStaticMarkup(createElement(MaPriceBasisNote, { adjusted: false }))).toContain('選線資料未標示');
+  });
+});
+
+describe('VERSION 5: 突破後機率, indices and commodities', () => {
+  const asset = (id: string) => WORLD_ASSETS.find((entry) => entry.id === id)!.symbol;
+  const parse = (value: unknown, symbol = '^TWII') => {
+    const result = parseMaRecommendation(value, symbol);
+    if (result.status !== 'ok') throw new Error(result.message);
+    return result.data;
+  };
+
+  it('maps chart symbols to ma-selector tickers for the file and the link', () => {
+    expect(['2330.TW', 'BRK-B', '^TWII', '^n225', asset('gold'), asset('wti'), asset('btcusdt')].map(maSelectorTicker))
+      .toEqual(['2330.TW', 'BRK-B', '^TWII', '^N225', 'GC=F', 'CL=F', 'BTC-USD']);
+    // Currencies, other indices and synthetic research charts have no file.
+    expect([asset('usdtwd'), '^AXJO', '^R1ABCDEFGH'].map(maSelectorTicker)).toEqual([null, null, null]);
+    expect(['2330.TW', '^TWII', asset('gold'), asset('btcusdt')].map(maInstrumentKind)).toEqual([null, '指數', '商品', '加密貨幣']);
+    expect(maRecommendationUrl(asset('gold'), '/my-stock-screener/atlas/', undefined, 'https://x.io')).toBe('https://x.io/my-stock-screener/report/ma-selector/GC%3DF.json');
+    expect(maRecommendationUrl('^TWII', '/my-stock-screener/atlas/', undefined, 'https://x.io')).toBe('https://x.io/my-stock-screener/report/ma-selector/%5ETWII.json');
+    expect(maSelectorLink(asset('gold'), 'https://ma.example.app/')).toBe('https://ma.example.app/?ticker=GC%3DF');
+  });
+
+  it('accepts an asset file under the chart symbol and names the instrument when a file is missing', async () => {
+    expect(parse({ ...version5, ticker: 'GC=F' }, asset('gold')).ticker).toBe('GC=F');
+    expect(parseMaRecommendation(version5, asset('gold')).status).toBe('invalid');
+    expect(await fetchMaRecommendation('^TWII', 'u', () => response(404, ''))).toMatchObject({ status: 'missing', message: '這個指數還沒有建議均線（每月更新一次）。' });
+  });
+
+  it('reads every listed odds key and formats one or two percentages', () => {
+    const range = parse(version5).ranges[0]!;
+    const keys = [...MA_ODDS_MAIN, ...MA_ODDS_MORE].flatMap((row) => row.second ? [row.key, row.second] : [row.key]).sort();
+    expect(keys).toEqual(Object.keys(range.oddsAll!).sort());
+    for (const candidate of range.candidates) expect(Object.keys(candidate.odds!).sort()).toEqual(keys);
+    expect(maOddsCell({ ok: [13, 29] }, { key: 'ok' })).toBe('45% (29)');
+    expect(maOddsCell({ e3: [16, 30], e5: [12, 29] }, { key: 'e3', second: 'e5' })).toBe('53/41% (30)');
+    expect(maOddsCell({ e3: [1, 2], e5: [0, 0] }, { key: 'e3', second: 'e5' })).toBe('50% (2)');
+    expect([maOddsCell({ ok: [0, 0] }, { key: 'ok' }), maOddsCell(null, { key: 'ok' })]).toEqual(['—', '—']);
+  });
+
+  it('shows the pick first, then 全體, then every other candidate; older files show nothing', () => {
+    const data = parse(version5);
+    const html = renderToStaticMarkup(createElement(MaBreakoutOdds, { ranges: data.ranges }));
+    const range = data.ranges[0]!;
+    const headers = [...html.split('</thead>')[0]!.matchAll(/<th scope="col">([^<]*)</g)].map((match) => match[1]);
+    expect(headers).toEqual(['突破後', `★MA${range.final}`, '全體', ...range.candidates.filter((c) => c.period !== range.final).map((c) => `MA${c.period}`)]);
+    expect(html.match(/<details/g)).toHaveLength(4);
+    expect(renderToStaticMarkup(createElement(MaBreakoutOdds, { ranges: parse(file(), '2330.TW').ranges }))).toBe('');
+    // A damaged value hides that line's odds only.
+    const broken = structuredClone(version5) as { ranges: { candidates: { odds: Record<string, unknown> }[] }[] };
+    broken.ranges[0]!.candidates[0]!.odds.ok = [5, 2];
+    expect(parse(broken).ranges[0]!.candidates[0]!.odds).toBeNull();
+    expect(parse(broken).ranges[0]!.candidates[1]!.odds).not.toBeNull();
+  });
+
+  it('warns that the rules are not validated outside stocks', () => {
+    const note = (kind: '指數' | null) => renderToStaticMarkup(createElement(MaPriceBasisNote, { adjusted: false, kind }));
+    expect(note('指數')).toContain('用在指數還沒有驗證');
+    expect(note(null)).toContain('圖表均線使用拆股調整');
   });
 });
