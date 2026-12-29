@@ -243,6 +243,11 @@ export async function listedUsSymbols(): Promise<ReadonlySet<string>> {
     : []);
 }
 
+/** Search pickers for financial statements must never supplement their stock-only catalog with funds. */
+export async function recentSearchDirectory(includeTaiwanFunds: boolean) {
+  return includeTaiwanFunds ? getHoldingsSymbolDirectory() : (await loadSymbolDirectory()).entries;
+}
+
 /** Public symbol metadata only; portfolio quantities/costs never enter the provider layer. */
 export async function getHoldingsSymbolDirectory() {
   const [directory, catalog] = await Promise.all([loadSymbolDirectory().catch(() => null), loadSymbolCatalog().catch(() => [])]);

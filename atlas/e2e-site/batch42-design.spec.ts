@@ -112,7 +112,7 @@ test('logged out watchlist reaches the signal gate without calling a private mon
   expect(calls).toBe(0);
 });
 
-test('original empty search shows eight IPO rows instead of the saved list; typing finds the eighth', async ({ page, isMobile }, info) => {
+test('idle search shows personal suggestions before a collapsed IPO section; typing searches all IPOs', async ({ page, isMobile }, info) => {
   await page.setViewportSize({ width: isMobile ? 500 : 1440, height: isMobile ? 900 : 960 });
   await mockSite(page);
   // Small, fixed excerpt of the published 12/29 IPO list (including the filings from the report).
@@ -144,11 +144,15 @@ test('original empty search shows eight IPO rows instead of the saved list; typi
   await expect(page).toHaveURL(/2330\.TW/);
   const search = await openSearch(page);
   await expect(page.getByRole('listbox', { name: '搜尋結果' }).getByRole('option').filter({ hasText: '台積電' })).toBeVisible();
-  // Comparison against the original empty-query layout at the same saved list, recent,
-  // 8 filings, clock and two viewports. No CSS or application data is changed for the picture.
-  await expect(page.getByRole('option').filter({ hasText: 'IPO 申報' })).toHaveCount(8);
+  const favorites = page.getByRole('listbox', { name: '自選股票' });
+  await expect(favorites.getByRole('option')).toHaveCount(5);
+  const disclosure = page.getByRole('button', { name: '近期 IPO', exact: true });
+  await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('option').filter({ hasText: 'IPO 申報' })).toHaveCount(0);
   await settleLayout(page);
   await page.screenshot({ path: info.outputPath(`watchlist-layout-b42-personal-search-${isMobile ? 500 : 1440}.png`), scale: 'css' });
+  await disclosure.click();
+  await expect(page.getByRole('listbox', { name: '近期 IPO' }).getByRole('option')).toHaveCount(3);
   await search.fill('DDR');
   await expect(page.getByRole('option').filter({ hasText: /DDR.*Artios Pharma/ })).toBeVisible();
 });
