@@ -110,7 +110,7 @@ function supportsBoardExtended(symbol: string) {
   return getMarketProfile(symbol).market === 'US' && !isIndexSymbol(symbol) && !worldAssetFor(symbol) && isLiveSymbol(symbol);
 }
 
-type QuoteRowProps = { extendedLoginNote: string | null; row: BoardRow; onOpen: (row: BoardRow) => void; onLoginRequired?: () => void;
+type QuoteRowProps = { first: boolean; extendedLoginNote: string | null; row: BoardRow; onOpen: (row: BoardRow) => void; onLoginRequired?: () => void;
   calendarPending: boolean; cutoff?: WatchlistMarketCutoff };
 function QuoteRow(props: QuoteRowProps) {
   if (unsupportedMainlandSymbol(props.row.symbol)) return <li><span className="wb-row">
@@ -118,7 +118,7 @@ function QuoteRow(props: QuoteRowProps) {
   </span></li>;
   return <SupportedQuoteRow {...props} />;
 }
-function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cutoff, extendedLoginNote }: QuoteRowProps) {
+function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPending, cutoff, extendedLoginNote }: QuoteRowProps) {
   const { ref, near, visible } = useNear<HTMLLIElement>();
   const [bars, setBars] = useState<readonly Bar[] | null>(null);
   const barsRef = useRef<readonly Bar[] | null>(null);
@@ -210,7 +210,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
   const quote = hidingOldDaily ? null : cachedQuote;
   const quoteDay = hidingOldDaily ? null : cachedDay;
   const waitingForQuote = awaitingLive || (hidingOldDaily && !failure);
-  const quoteDayId = useId(), sparkId = useId();
+  const quoteDayId = useId();
   const ticker = displayTicker(row.symbol);
   const rawName = row.name !== row.symbol ? row.name : resolvedName?.symbol === row.symbol ? resolvedName.name : null;
   const fullName = rawName ? stockDisplayName(row.symbol, rawName) : null;
@@ -222,7 +222,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
         title={'日漲跌比對：' + historyNote}
         data-quote-history-window="6mo"
         href={`?page=chart&symbol=${encodeURIComponent(row.symbol)}`}
-        aria-describedby={quoteDay ? `${quoteDayId} ${sparkId}` : sparkId}
+        aria-describedby={quoteDay ? quoteDayId : undefined}
         aria-label={`${fullName ? `${fullName} ${ticker}` : ticker} 行情，開啟個股${supportsExtended && extendedLoginNote ? `；${extendedLoginNote}` : ''}`}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -234,7 +234,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
           <b>{ticker}</b>
           {fullName && <small title={fullName}>{fullName}</small>}
         </span>
-        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} descriptionId={sparkId} change={quote?.changePct}/>
+        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} showHistoryCaption={first} change={quote?.changePct}/>
         <span className={waitingForQuote ? 'wb-quote wb-quote-pending' : 'wb-quote'} aria-busy={waitingForQuote || undefined}
           title={hidingOldDaily ? '等待較新的日線資料' : awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
           {hidingOldDaily ? <b className="wb-quote-skeleton" aria-label="等待較新的日線資料">—</b> : <b>{formatPrice(quote?.close)}</b>}
@@ -446,12 +446,12 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       {empty ? <div className="wb-empty"><div role="status">{empty}</div>{inlineRestore && <CloudRestoreNotice inline />}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
         parameters={parameters} groupPeriods={tab === 'list' ? list?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
         <div className={compact?undefined:'wb-grid '+mode}>
-          <small className="wb-list-notes">預設走勢：近半年日線{extendedLoginNote && ` · ${extendedLoginNote}`}</small>
+          {extendedLoginNote && <small className="wb-list-notes">{extendedLoginNote}</small>}
           {!compact && <>
             <div className="market-head" role="row">{columns.headers(mode==='default'?['symbol','trend','price','volume','ratio','ma','pe']:mode==='technical'?['symbol','trend','price','volume','ratio','ma']:['symbol','trend','price','volume','pe'],shares)}</div>
           </>}
         <ul className="wb-rows" aria-label="自選行情列表">
-          {shown.map((row) => <QuoteRow key={row.symbol} row={row} extendedLoginNote={extendedLoginNote} onOpen={open} calendarPending={calendarPending} cutoff={indexZone(row.symbol) || worldAssetFor(row.symbol) ? undefined : cutoffs[getMarketProfile(row.symbol).market]} onLoginRequired={() => setLoginRequired(true)} />)}
+          {shown.map((row, index) => <QuoteRow key={row.symbol} row={row} first={index === 0} extendedLoginNote={extendedLoginNote} onOpen={open} calendarPending={calendarPending} cutoff={indexZone(row.symbol) || worldAssetFor(row.symbol) ? undefined : cutoffs[getMarketProfile(row.symbol).market]} onLoginRequired={() => setLoginRequired(true)} />)}
         </ul></div>
       )}
       {!charts && rows.length > shown.length && (
