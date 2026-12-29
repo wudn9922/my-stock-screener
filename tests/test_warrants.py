@@ -339,9 +339,11 @@ class WarrantTests(unittest.TestCase):
     def test_official_release_retries_each_kind_of_truncation(self):
         complete = json.dumps([TWSE], ensure_ascii=False).encode()
         chinese_byte = complete.index("聯".encode())
+        interrupted = exchange_response(b"")
+        interrupted.read = Mock(side_effect=IncompleteRead(b"["))
         for label, response in (
             ("short length despite valid JSON", exchange_response(b"[]", len(complete))),
-            ("chunked short read", IncompleteRead(b"[")),
+            ("chunked short read", interrupted),
             ("split UTF-8", exchange_response(complete[:chinese_byte + 1])),
             ("unfinished array", exchange_response(complete[:-1])),
             ("unfinished string", exchange_response(b'[{"name":"open')),
