@@ -8,7 +8,7 @@ import os
 import tempfile
 import unittest
 from unittest import mock
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
@@ -690,6 +690,97 @@ class RunTests(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertEqual(read_text(receipt_output), "delivery_ready=true\n")
             self.assertEqual(self.load(root)["sources"]["twse"]["asOf"], "2026-12-08")
+
+    def twse_retry_fixture(self, root, *, trading_day=True):
+        """First pass retains 12/28 for TWSE but already publishes 12/29 for TPEx."""
+        make_site(root)
+        slot = "2026-12-29T11:41:00+00:00"
+        today = date(2026, 12, 29)
+        self.run_main(root, fixture_fetch("2026-12-28"), now=datetime(2026, 12, 28, 12, tzinfo=timezone.utc))
+        current = fixture_fetch(today.isoformat())
+
+        def initial_fetch(url):
+            if "MI_QFIIS" in url:
+                return read_bytes("twse_qfii_nodata.json")
+            return current(url)
+
+        code, out, _ = self.run_main(root, initial_fetch, now=datetime(2026, 12, 29, 11, 47, tzinfo=timezone.utc),
+                                     delivery_slot=slot)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.load(root)["sources"]["twse"]["asOf"], "2026-12-28")
+        self.assertEqual(self.load(root)["sources"]["tpex"]["asOf"], today.isoformat())
+        path = os.path.join(root, "out", "market-calendar.json")
+        sessions = {today.isoformat(): {"close": 1798522200}} if trading_day else {}
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "validFrom": "2026-12-28", "validTo": "2026-12-31",
+                       "markets": {"TW": {"calendar": "XTAI", "timezone": "Asia/Taipei", "sessions": sessions}}}, handle)
+        first_output = os.path.join(root, "outputs")
+        self.assertEqual(read_text(first_output), "twse_retry_day=2026-12-29\n")
+        return today, {"CHIPS_DELIVERY_SLOT": slot, "GITHUB_OUTPUT": os.path.join(root, "retry-outputs")}
+
+    def test_twse_evening_retry_only_changes_verified_today_twse(self):
+        with tempfile.TemporaryDirectory() as root:
+            day, env = self.twse_retry_fixture(root)
+            before = self.load(root)
+            current = fixture_fetch(day.isoformat())
+            clock = datetime(2026, 12, 29, 11, 50, tzinfo=timezone.utc)
+            requests = []
+
+            def sleep(seconds):
+                nonlocal clock
+                clock += timedelta(seconds=seconds)
+
+            def fetch(url):
+                self.assertIn("MI_QFIIS?date=20261229", url)
+                requests.append(clock.astimezone(chips.TAIPEI).strftime("%H:%M"))
+                return read_bytes("twse_qfii_nodata.json") if len(requests) == 1 else current(url)
+
+            self.assertEqual(chips.retry_twse_only(Args(root), day, fetch=fetch, clock=lambda: clock,
+                                                   sleep=sleep, env=env), 0)
+            self.assertEqual(requests, ["21:40", "22:00"])
+            after = self.load(root)
+            self.assertEqual(after["sources"]["twse"]["asOf"], "2026-12-29")
+            self.assertEqual(after["axes"]["foreign"]["twse"], ["2026-12-28", "2026-12-29"])
+            self.assertEqual(after["stocks"]["2330.TW"]["foreign"]["asOf"], "2026-12-29")
+            for key in ("tpex", "tdcc", "tpexShares"):
+                self.assertEqual(after["sources"][key], before["sources"][key])
+            self.assertEqual(after["distributionMethod"], before["distributionMethod"])
+            self.assertEqual(after["stocks"]["6488.TWO"], before["stocks"]["6488.TWO"])
+            self.assertEqual(after["stocks"]["2330.TW"]["holders"], before["stocks"]["2330.TW"]["holders"])
+            self.assertEqual(read_text(env["GITHUB_OUTPUT"]), "twse_retry_updated=true\ndelivery_ready=true\n")
+
+    def test_twse_evening_retry_is_bounded_and_stops_on_errors(self):
+        for result, expected in (("nodata", ["21:40", "22:00", "22:20"]),
+                                 ("rate-limit", ["21:40"]), ("wrong-date", ["21:40"]),
+                                 ("unscheduled", []), ("holiday", []), ("past-cutoff", [])):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as root:
+                day, env = self.twse_retry_fixture(root, trading_day=result != "holiday")
+                args = Args(root)
+                before = read_raw(args.out)
+                clock = datetime(2026, 12, 29, 14 if result == "past-cutoff" else 11,
+                                 30 if result == "past-cutoff" else 50, tzinfo=timezone.utc)
+                requests = []
+                if result == "unscheduled":
+                    env.pop("CHIPS_DELIVERY_SLOT")
+
+                def sleep(seconds):
+                    nonlocal clock
+                    clock += timedelta(seconds=seconds)
+
+                def fetch(url):
+                    self.assertIn("MI_QFIIS?date=20261229", url)
+                    requests.append(clock.astimezone(chips.TAIPEI).strftime("%H:%M"))
+                    if result == "rate-limit":
+                        raise chips.FetchError("HTTP 429")
+                    if result == "wrong-date":
+                        return read_bytes("twse_qfii_ok.json")
+                    return read_bytes("twse_qfii_nodata.json")
+
+                self.assertEqual(chips.retry_twse_only(args, day, fetch=fetch, clock=lambda: clock,
+                                                       sleep=sleep, env=env), 0)
+                self.assertEqual(requests, expected)
+                self.assertEqual(read_raw(args.out), before)
+                self.assertFalse(os.path.exists(env["GITHUB_OUTPUT"]))
 
     def test_later_reports_do_not_prove_a_missing_slot_and_dry_run_cannot_prove_publication(self):
         with tempfile.TemporaryDirectory() as root:
