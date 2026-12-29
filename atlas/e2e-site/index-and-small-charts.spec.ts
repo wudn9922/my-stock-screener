@@ -21,6 +21,11 @@ for (const symbol of ['^TWII', '^TWOII', '^GSPC']) {
     const axis = page.locator('.chart-host tr').first().locator('td').last();
     await expect.poll(async () => (await axis.boundingBox())!.width).toBeLessThanOrEqual(58); // was 76, 68 for ^GSPC
     expect((await legend.boundingBox())!.height).toBeLessThan(34); // two 14px rows
+    if (symbol === '^TWII') {
+      const label = legend.locator('[data-indicator-volume-label]');
+      await expect(label).toHaveText('成交量（參考）');
+      await expect(label).toHaveAttribute('data-short', '成交量（參考）');
+    }
     // The phone wording is only a wording: text and title keep every decimal.
     await expect(header.locator('.inspection-prices')).toHaveText(/O [\d,]+\.\d\d .*C [\d,]+\.\d\d/);
     await expect(header).toHaveAttribute('title', /O [\d,]+\.\d\d/);

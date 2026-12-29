@@ -2802,6 +2802,16 @@
   .chart-plot-frame > .chart-overlay [data-short]::after {
     content: attr(data-short); font-size: 11px; line-height: var(--legend-line); letter-spacing: -.2px; word-spacing: -1px;
   }
+  /* The longer weighted-index label must not cost a third plot row. Keep the full
+     label/values and reduce only the separators in this index's compact legend. */
+  .chart-plot-frame > .chart-overlay[data-index-day]:has([data-indicator-volume-label='true']) {
+    padding-inline: 1px;
+    & .ohlc-header:not([hidden]) { margin-right: 1px; }
+    & .inspection-token { margin-right: 1px; }
+    & :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip) { margin-right: 1px; gap: 1px; }
+    & .indicator-average { margin-left: 0; gap: 1px; }
+    & [data-short]::after { letter-spacing: -.4px; }
+  }
   /* Only when all four prices are whole numbers (see renderInspectionHeader). */
   .chart-plot-frame > .chart-overlay .inspection-cents { display: none; }
 }
