@@ -60,6 +60,8 @@ for (const market of ['tw', 'us'] as const) for (const [device, width, height] o
   const overview = page.getByRole('navigation', { name: '訊號總覽' });
   if (width >= 1100) {
     await expect(overview.getByRole('button')).toHaveCount(market === 'tw' ? 5 : 4);
+    const weeklyDay = (read('docs/report/breakouts-backfill.json') as { markets: Record<string, { asOf: string }> }).markets[market]!.asOf;
+    await expect(overview.getByRole('button', { name: /突破後五日守住/ })).toContainText(weeklyDay.slice(5).replace('-', '/') + ' 週資料');
     const [grid] = await boxes('.markets-layout');
     // The LINE summary shares the last index row, so no blank area is left under the index cards.
     const [line] = await boxes('.line-card'), last = (await boxes('.index-card')).at(-1)!;

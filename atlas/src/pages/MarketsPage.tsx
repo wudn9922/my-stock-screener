@@ -139,6 +139,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
   const meta = MARKET_META[market];
   const compact = useCompactLayout();
   const [overview, setOverview] = useState<HTMLElement | null>(null);
+  const [inactiveWarning, setInactiveWarning] = useState(false);
   const hasSignals = market === 'tw' || market === 'us';
   const { sources, asOf } = sourceSummary(data?.indices ?? []);
   const summaryDates = [...new Set(data?.indices.map(index => index.asOf).filter(Boolean).map(date => formatDateTime(date, false)))];
@@ -161,7 +162,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
     <SignalOverviewSlot value={overview}>
     {/* data-index-remainder: how many index cards the last desktop row holds, so the LINE summary fills the rest. */}
     <div className="markets-layout" data-index-remainder={data.indices.length % 3}>
-      {hasSignals && !compact && <SignalOverview key={market} market={market} ref={setOverview} />}
+      {hasSignals && !compact && <SignalOverview key={market} market={market} inactiveWarning={inactiveWarning} ref={setOverview} />}
       <section className="markets-main" aria-label={`${data.name || meta.name}指數`}>
         <div className="section-bar">
           <h2>
@@ -198,7 +199,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
       <aside className="markets-side">
         {hasSignals && (
           <>
-            <MarketWarningCard key={market} market={market} />
+            <MarketWarningCard key={market} market={market} onInactive={setInactiveWarning} />
             <BreakoutWarningCard key={`bw-${market}`} market={market} />
             <BreakoutCard market={market} />
             <BreadthCard market={market} />

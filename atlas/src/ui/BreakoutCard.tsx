@@ -199,7 +199,7 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
     ? null : newestStats?.[key]?.comparison?.rules.hold5?.winRate ?? null);
   const params = result?.status === 'ok' ? result.data.params : DEFAULT_BREAKOUT_PARAMS;
   return <section className="card breakout-card" id={signalCardId('breakouts')} aria-label={`${MARKET_NAMES[market]}全市場突破條件達成率`} aria-busy={result === null}>
-    {newestStats && <SignalTile signal="breakouts" value={held('swingHigh')} note={`波段前高 · 箱型 ${held('box20')} · 20EMA ${held('ema20')}`} />}
+    {newestStats && <SignalTile signal="breakouts" value={held('swingHigh')} note={`${newestDataDay ? formatDateTime(newestDataDay, false).slice(-5) + ' 週資料 · ' : ''}波段前高 · 箱型 ${held('box20')} · 20EMA ${held('ema20')}`} />}
     <header className="card-head"><h2><Rocket size={16} aria-hidden="true" />全市場突破條件達成率<small>{MARKET_NAMES[market]}</small></h2>
       {data?.scope === 'full' && data.asOf ? <span className="bo-asof">週報資料日 {formatDateTime(data.asOf, false)}</span> : null}
     </header>
