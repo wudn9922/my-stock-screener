@@ -332,6 +332,10 @@ test('[b14-b] empty backup does not export and the backup disclosure has no nati
   await expect(backup.getByRole('button', { name: '匯入備份', exact: true })).toBeEnabled();
   const disclosure = page.locator('.console-cloud-disclosure');
   await expect(disclosure.locator('summary')).toHaveCSS('list-style-type', 'none');
+  await expect.poll(() => disclosure.locator('summary').evaluate(el => {
+    const arrows = ['::before', '::after'].map(pseudo => getComputedStyle(el, pseudo).content);
+    return arrows.filter(content => content !== 'none' && content !== 'normal').length;
+  })).toBe(1);
   await disclosure.locator('summary').click();
   await expect(disclosure).toHaveAttribute('open', '');
 });
