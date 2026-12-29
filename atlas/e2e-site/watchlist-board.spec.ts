@@ -91,13 +91,17 @@ for (const mode of ['guest', 'rejected-token', 'signed-in'] as const) {
     const caption = board(page).locator('.wb-caption span').last(), prompt = board(page).locator('.market-login-prompt');
     if (mode === 'signed-in') {
       await expect(caption).toHaveText('盤中每分鐘更新');
-      await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-12-22');
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', new Date(now).toISOString());
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveText('盤中 01:20');
       await expect(prompt).toHaveCount(0);
     } else {
       await expect(caption).toHaveText('登入後盤中每分鐘更新');
       await expect(prompt).toHaveCount(1);
       await expect(prompt).toBeVisible();
       await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-12-21');
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveText('日線 12/21');
+      await expect(rows(page).first().getByRole('img')).toHaveAccessibleName(/登入後可看盤中走勢/);
+      await expect(board(page).getByText('登入後可看盤中走勢', { exact: true })).toBeVisible();
     }
     expect(quoteBatches).toBe(mode === 'guest' ? 0 : 1);
   });
@@ -755,4 +759,22 @@ test('upcoming events show localised calendar rows before the collapsed methodol
   await help.getByText('資料說明').click();
   await expect(help.getByText(/財報日期涵蓋/)).toBeVisible();
   await expect(row).toBeVisible();
+});
+
+test('device chart favourites form a selectable price board without creating a saved watchlist', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install({ time: new Date('2026-12-22T17:20:00Z') });
+  await mockSite(page);
+  await cloudOwner(page);
+  await trending(page, ['NVDA']);
+  await page.goto('./?page=watchlist');
+  await source(page, '我的清單').click();
+  await expect(board(page).locator('.wb-caption').first()).toContainText('清單：圖表收藏');
+  await expect(rows(page)).toHaveCount(8);
+  await expect(rows(page).filter({ hasText: '2330' })).toHaveCount(1);
+  await expect(board(page).getByText(/還沒有自選清單/)).toHaveCount(0);
+  const key = accountPreference('atlas-saved-watchlists-v1', OWNER_USER_ID, 'cloud');
+  expect(await page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? '{"lists":[]}').lists, key)).toEqual([]);
+  await settleLayout(page);
+  await page.screenshot({ path: info.outputPath('b43-watchlist-favorites-390.png'), scale: 'css' });
 });
