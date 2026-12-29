@@ -528,6 +528,9 @@ class MarketDataProvider:
         # callers do not contact any new service as a side effect of construction.
         self.cash_reader = cash_reader
 
+    def set_cash_evidence(self, reader):
+        self.cash_reader = reader
+
     def get_daily_frames(
         self,
         ticker_configs,

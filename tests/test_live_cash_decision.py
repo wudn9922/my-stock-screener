@@ -45,6 +45,23 @@ class FakeStore:
 
 
 class LiveCashDecisionTests(unittest.TestCase):
+    def test_runner_opt_in_preserves_zero_arg_replacements_without_public_io(self):
+        from breakout_alert.drawing_alerts import DrawingAlertEngine
+        from breakout_alert.runner import connect_cash_reader
+
+        class LegacyQuotes:
+            pass
+
+        reader = Mock()
+        drawing = DrawingAlertEngine(store=FakeStore(None), notifier=Mock())
+        self.assertIsNone(connect_cash_reader(drawing, connect_cash_reader(LegacyQuotes(), reader)))
+        self.assertIsNone(drawing.cash_reader)
+        real = MarketDataProvider()
+        self.assertIs(connect_cash_reader(drawing, connect_cash_reader(real, reader)), reader)
+        self.assertIs(real.cash_reader, reader)
+        self.assertIs(drawing.cash_reader, reader)
+        reader.read.assert_not_called()
+
     def test_web_factor_is_from_the_same_reference_proof(self):
         doc, _ = bundle()
         item = doc["sessions"][DAY.isoformat()][0]["events"][0]
