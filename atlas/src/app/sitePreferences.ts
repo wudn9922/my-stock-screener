@@ -1,3 +1,5 @@
+import { bareTaiwanCode, normalizedRecent, type RecentSearch } from './recentSearch';
+export type { RecentSearch } from './recentSearch';
 import { palette } from './palette';
 import { storageName } from './HostingMode';
 import { accessState } from '../auth/access';
@@ -9,10 +11,6 @@ import { getStorageContextKey, userStorage } from '../auth/storage';
  * back to defaults silently.
  */
 export type ColorConvention = 'tw' | 'us';
-export interface RecentSearch {
-  symbol: string;
-  name: string;
-}
 export type ScreenerDensity = 'detail' | 'compact';
 export interface SitePreferences {
   screenerDensity?: ScreenerDensity;
@@ -22,7 +20,6 @@ export interface SitePreferences {
 }
 
 const KEY = storageName('atlas-site-preferences');
-const MAX_RECENT = 10;
 const defaults: SitePreferences = { colors: 'tw', recent: [] };
 
 function read(): SitePreferences {
@@ -34,9 +31,8 @@ function read(): SitePreferences {
       colors: data.colors === 'us' ? 'us' : 'tw',
       ...(data.screenerDensity === 'compact' ? { screenerDensity: 'compact' } : {}),
       recent: Array.isArray(data.recent)
-        ? data.recent
-            .filter((item): item is RecentSearch => !!item && typeof item.symbol === 'string' && typeof item.name === 'string')
-            .slice(0, MAX_RECENT)
+        ? normalizedRecent(data.recent.filter(item => !!item && typeof item.symbol === 'string')
+            .map(item => ({ symbol: item.symbol, name: typeof item.name === 'string' ? item.name : '' })))
         : [],
     };
   } catch {
@@ -96,11 +92,19 @@ export const sitePreferences = {
   setColors(colors: ColorConvention) {
     write({ ...preferences(), colors });
   },
-  addRecent(entry: RecentSearch) {
-    write({
-      ...preferences(),
-      recent: [entry, ...preferences().recent.filter((item) => item.symbol !== entry.symbol)].slice(0, MAX_RECENT),
-    });
+  addRecent(entry: RecentSearch, directory: readonly RecentSearch[] = []) {
+    const previous = preferences();
+    const recent = normalizedRecent([entry, ...previous.recent], directory);
+    // A numeric launch URL is not a listing. The chart will publish its resolved .TW/.TWO route.
+    if (!recent.length || bareTaiwanCode(recent[0]!.symbol)) return;
+    if (recent.some((item, i) => item.symbol !== previous.recent[i]?.symbol || item.name !== previous.recent[i]?.name)
+      || recent.length !== previous.recent.length) write({ ...previous, recent });
+  },
+  reconcileRecent(directory: readonly RecentSearch[]) {
+    const previous = preferences();
+    const recent = normalizedRecent(previous.recent, directory);
+    if (recent.length !== previous.recent.length || recent.some((item, i) => item.symbol !== previous.recent[i]!.symbol || item.name !== previous.recent[i]!.name))
+      write({ ...previous, recent });
   },
   clearRecent() {
     write({ ...preferences(), recent: [] });

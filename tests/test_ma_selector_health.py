@@ -41,6 +41,11 @@ class MaHealth(unittest.TestCase):
             self.assertEqual(coverage["newestBar"], "2026-12-02")
             self.assertEqual(coverage["oldestBar"], "2026-08-30")
             self.assertIn("要求 7,185 檔、實際處理 3,884 檔、更新 3,562 檔", row["reason"])
+            for version, valid in ((4, 2), (5, 2), (6, 1)):  # an unknown future format still counts as invalid
+                newer = json.loads((target / "NEW.json").read_text()) | {"version": version}
+                (target / "NEW.json").write_text(json.dumps(newer))
+                audit = ma.inspect(index, target, NOW.date())
+                self.assertEqual(audit["v2"] + audit["v3"], valid)
             (target / "NEW.json").unlink()
             (target / "OLD.json").unlink()
             row = next(x for x in status.build(root, NOW)["sources"] if x["id"] == "ma-selector")

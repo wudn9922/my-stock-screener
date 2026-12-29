@@ -407,7 +407,7 @@ class PublishedArtifactHealthTest(unittest.TestCase):
     def test_partial_coverage_and_stale_published_indices_are_distinct(self):
         samples = {
             'financials-index': {'version': 1, 'generatedAt': '2026-11-01T00:00:00Z', 'items': ['fixture']},
-            'ma-index': {'version': 3, 'generatedAt': '2026-10-01T00:00:00Z'},
+            'ma-index': {'version': 5, 'generatedAt': '2026-10-01T00:00:00Z'},
             'pe-stress': {'version': 1, 'generatedAt': '2026-11-04T00:00:00Z', 'rows': {}},
         }
         errors, checked, partial = health.artifact_age_issues(samples, clock())

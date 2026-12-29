@@ -66,6 +66,7 @@ import { calendarDate, getMarketProfile, isPublishedIndex, TAIWAN_INDEX_EXCHANGE
 import { chartReadoutSession } from '../ui/foreignSessionSelection';
 import { PressInspectionGate } from './PressInspection';
 import { PinnedCrosshairTouch, type PinSpot } from './PinnedCrosshair';
+import { RightEdgeTicks } from './RightEdgeTicks';
 import { chartTimeZone, marketTimeOptions, taipeiChartLabel } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice, CrosshairTickMask } from './AxisAppearance';
 import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, formatVolumeAxis, marketVolumeUnit } from '../ui/format';
@@ -100,6 +101,17 @@ export class ChartEngine {
   private latestCandleLine: IPriceLine | null = null;
   private latestPrice: number | null = null;
   private crosshairAxisY: number | null = null;
+  private tickFrame = 0;
+  private tickMeter?: CanvasRenderingContext2D | null;
+  private readonly edgeTicks = new RightEdgeTicks<Time>(
+    time => this.chart.timeScale().timeToCoordinate(time), () => this.chart.timeScale().width(), label => {
+      this.tickMeter ??= this.host.ownerDocument.createElement('canvas').getContext('2d');
+      if (!this.tickMeter) return label.length * axisFontSize();
+      // LWC draws the highest-weight marks bold (e.g. a year). Measure in CSS px, not physical px.
+      this.tickMeter.font = `bold ${this.chart.options().layout.fontSize}px ${AXIS_FONT_FAMILY}`;
+      return this.tickMeter.measureText(label).width;
+    },
+  );
   private readonly crosshairTicks = new CrosshairTickMask(price => this.candles.priceToCoordinate(price), axisFontSize);
   private readonly latestAxisView: ISeriesPrimitiveAxisView = {
     coordinate: () => -10_000,
@@ -499,9 +511,9 @@ export class ChartEngine {
     ]);
     this.setLatestCandleLine(result.bars.at(-1));
     this.syncVolumeData(result.bars);
-    this.chart.applyOptions({
-      ...marketTimeOptions(market, timeframe),
-    });
+    this.edgeTicks.clear();
+    this.chart.applyOptions(marketTimeOptions(market, timeframe, calendar === 'regular'
+      ? (time, label) => this.edgeTicks.format(time, label) : undefined));
     const visible = drawings.filter((d) => drawingVisible(d, symbol, timeframe));
     const machine = new DrawingStateMachine(
       symbol,
@@ -1234,7 +1246,17 @@ export class ChartEngine {
       else delete this.host.dataset.awayFromLatest;
     }
   }
+  private refreshEdgeTicks() {
+    if (this.tickFrame || !this.edgeTicks.needsRefresh()) return;
+    this.tickFrame = requestAnimationFrame(() => {
+      this.tickFrame = 0;
+      if (!this.edgeTicks.needsRefresh()) return;
+      this.edgeTicks.clear();
+      this.chart.timeScale().applyOptions({}); // invalidate only the cached formatted marks
+    });
+  }
   private logicalRangeChanged = (range: { from: number; to: number } | null) => {
+    this.refreshEdgeTicks();
     this.updateLatestVisibility(range);
     // The idle legend is fixed and still describes the latest candle, so a plain
     // pan or pinch needs no text or layout work. Only a cursor's candle moves.
@@ -1282,6 +1304,7 @@ export class ChartEngine {
     }
   }
   private scaleSizeChanged = () => {
+    this.refreshEdgeTicks();
     this.syncInspectionBounds();
     this.scheduleVisualFrame();
   };
@@ -1532,6 +1555,8 @@ export class ChartEngine {
     this.candles.detachPrimitive(this.maReturnMarks);
     this.candles.detachPrimitive(this.compactMaAxis);
     this.candles.detachPrimitive(this.latestAxisBadge);
+    if (this.tickFrame) cancelAnimationFrame(this.tickFrame);
+    this.edgeTicks.clear();
     this.chart.remove();
   }
 }

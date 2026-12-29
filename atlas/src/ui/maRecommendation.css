@@ -59,3 +59,15 @@
 .ws-ma-reco-held {
   color: var(--text-3);
 }
+/* 突破後機率: the row names stay put while the other candidates scroll sideways on a phone. */
+.ws-ma-odds { margin: 10px 0; }
+.ws-ma-odds h4 { margin: 0 0 4px; font-size: 13px; }
+.ws-ma-odds summary { font-variant-numeric: tabular-nums; }
+.ws-ma-odds-scroll { overflow-x: auto; }
+.ws-ma-odds-scroll .ws-ma-reco-table { width: max-content; min-width: 100%; }
+.ws-ma-odds-scroll th, .ws-ma-odds-scroll td { padding-right: 12px; white-space: nowrap; }
+.ws-ma-odds-scroll th:first-child { position: sticky; left: 0; background: var(--surface-2); }
+.ws-ma-odds-scroll tbody + tbody { border-top: 2px solid var(--border); }
+.ws-ma-odds dl { margin: 6px 0 0; }
+.ws-ma-odds dt { font-weight: 600; }
+.ws-ma-odds dd { margin: 0 0 6px; }

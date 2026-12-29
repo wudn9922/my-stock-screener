@@ -77,6 +77,7 @@ import { ChartDateJump } from '../ui/ChartDateJump';
 import { StockTabs, type StockView } from '../ui/StockTabs';
 import { StockVolatility } from '../ui/StockVolatility';
 import { MaRecommendation } from '../ui/MaRecommendation';
+import { maSelectorTicker } from '../report/maRecommendation';
 import { useStockParameters } from '../cloud/useStockParameters';
 import { stockParameterRows } from '../cloud/stockParameters';
 import { useStockMaSync } from './useStockMaSync';
@@ -397,6 +398,8 @@ export function App({
   const showMaReturns = showMaReturnControl && (excursionEnabled || wickEnabled);
   // Indices and simulated data have no 價量／研究 views; the chart stays the only view there.
   const stockViews = !!onViewChange && !isIndex && providerId !== 'demo';
+  // Indices and commodities ma-selector covers get the same 建議均線 card as stocks.
+  const instrumentMa = isIndex && providerId !== 'demo' && maSelectorTicker(symbol) !== null;
   const stockView: StockView = stockViews ? view : 'chart';
   const [volumeMenuOpen, setVolumeMenuOpen] = useState(false);
   // Views mount on first visit and then stay mounted (hidden), so their data loads once per symbol.
@@ -1708,6 +1711,11 @@ export function App({
                     <StockVolatility inline symbol={symbol} provider={providers[providerId]} reloadToken={reloadToken} />
                   </>
                 )}
+                {symbolReady && !symbolNotFound && instrumentMa && (
+                  <StockStatsMenu inline label="建議均線" testId="ma-recommendation-toggle">
+                    {(maOpen) => <MaRecommendation active={symbolReady && open && maOpen} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} onNotice={setNotice} />}
+                  </StockStatsMenu>
+                )}
                 <StockStatsMenu inline label="行情資料說明" testId="source-info-toggle" trigger="資料說明">
                   {(sourceOpen) => <div className="source-details">
                     {sourceInfo}
@@ -1885,6 +1893,15 @@ export function App({
                 <Suspense fallback={<p>載入官方公告…</p>}><StockResearch key={`official-${symbol}`} symbol={symbol} mode="official" /></Suspense></>}
               </StockStatsMenu></>}
             </div>}
+          </div>
+        )}
+        {symbolReady && !symbolNotFound && instrumentMa && (
+          <div className="ws-stock-controls stock-page-controls">
+            <div className="ws-analysis-tools">
+              <StockStatsMenu label="建議均線" testId="ma-recommendation-toggle">
+                {open => <MaRecommendation active={symbolReady && open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} onNotice={setNotice} />}
+              </StockStatsMenu>
+            </div>
           </div>
         )}
         <div className="ws-header-actions">
