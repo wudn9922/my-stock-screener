@@ -129,17 +129,17 @@ function CloudSignals({ openChart, navigate, membership }: SignalsProps) {
     {!result ? <p role="status">讀取已成功發送到 Discord 的訊號…</p> : result.status === 'error'
       ? <div role="alert"><p>{result.message}</p><button type="button" className="ghost-button" onClick={reload}>重試</button></div>
       : <>
-        <div className="monitor-caption">{monitorSessionLabel(result.sessions) ? '訊號日 ' + monitorSessionLabel(result.sessions) : '未收錄訊號日'} · 更新 <time dateTime={result.data.generatedAt}>{formatDateTime(result.data.generatedAt).slice(5)} 台北</time>
+        <div className="monitor-caption">{monitorSessionLabel(result.sessions) ? '訊號日 ' + monitorSessionLabel(result.sessions) : '這天沒有訊號資料'} · 更新 <time dateTime={result.data.generatedAt}>{formatDateTime(result.data.generatedAt).slice(5)} 台北</time>
           <details><summary>訊號範圍</summary><p>與 Discord 共用成功發送紀錄。台股、美股各自只顯示最近一個有訊號的交易日（依當地日期），下一個交易日有新訊號就換成新的一天；休市時保留最後一天。每組、每檔、每條均線只保留最後一次訊號；這不是完整訊息歷史。圖表為延遲日 K，觸發價是發送當時的價格。</p></details>
         </div>
         {!result.sessions.TW && result.groups.length > 0 && <p role="status">目前讀取範圍內沒有台股成功發送的突破／跌破訊號。</p>}
         {result.data.truncated && <p role="status">訊號較多，目前顯示最新 5,000 筆。</p>}
         {group ? <GroupDetail key={group.key} group={group} onBack={() => { setSelected(null); heading.current?.focus({ preventScroll: true }); heading.current?.scrollIntoView({ block: 'start' }); }} openChart={openChart} />
           : !result.groups.length ? <div role="status">
-            {verified === 'empty' ? <>目前分組沒有股票，所以沒有監控對象。 <a href="?page=console&view=lists" onClick={event => {
+            {verified === 'empty' ? <>這個分組還沒有股票。到「<a href="?page=console&view=lists" onClick={event => {
               if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
               event.preventDefault(); navigate({ page: 'console', view: 'lists' });
-            }}>前往我的 › 清單</a><small> 此提示不包含大盤指數及其他提醒。</small></> : verified === 'loading' ? '正在確認分組成員。'
+            }}>我的 › 清單</a>」加入股票後，這裡會顯示突破訊號。<br /><small>大盤指數的提醒不會出現在這裡。</small></> : verified === 'loading' ? '正在確認分組成員。'
               : verified === 'unknown' ? '目前無法確認分組是否有股票；並未讀到近期成功發送的訊號。'
               : '目前讀取範圍內，台股與美股最近沒有成功發送的突破／跌破訊號。'}
           </div>

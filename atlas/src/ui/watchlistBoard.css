@@ -228,7 +228,8 @@
 .wb-extended .down { color: var(--down-text); }
 
 @media (max-width: 1099px) {
-  .watchlist-page .wb-toolbar { min-height: 44px; height: 44px; }
+  /* Let the 45px buttons and their underline fit above the next panel, even on an empty list. */
+  .watchlist-page .wb-toolbar { min-height: 46px; flex: none; margin-block-end: 8px; }
   .watchlist-page .wb-list-toolbar { box-sizing: border-box; height: 52px; min-height: 52px; padding: 4px 0; }
   .watchlist-page .wb-action-sheet { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
 }

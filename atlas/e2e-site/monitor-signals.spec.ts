@@ -118,7 +118,7 @@ test('a missing reader is explained and retry recovers without breaking saved li
   await page.goto('./?page=watchlist'); await source(page).click();
   await expect(panel(page).getByRole('alert')).toContainText('監控訊號讀取服務尚未啟用');
   await panel(page).getByRole('button', { name: '重試', exact: true }).click();
-  await expect(panel(page).getByRole('status')).toContainText('目前分組沒有股票，所以沒有監控對象');
+  await expect(panel(page).getByRole('status')).toContainText('這個分組還沒有股票');
   await openListActions(page);
   await expect(page.getByRole('button', { name: '建立手動清單', exact: true })).toBeVisible();
 });
@@ -201,11 +201,14 @@ test('verified zero groups and synced lists yield the My Lists link; a failed lo
   await page.goto('./?page=watchlist');
   await source(page).click();
   await expect(panel(page).getByText(/無法確認分組是否有股票/)).toBeVisible();
-  await expect(panel(page).getByText(/目前分組沒有股票/)).toHaveCount(0);
+  await expect(panel(page).getByText(/這個分組還沒有股票/)).toHaveCount(0);
   fail = false;
   await panel(page).getByRole('button', { name: '重新整理' }).click();
-  await expect(panel(page).getByText(/目前分組沒有股票，所以沒有監控對象/)).toBeVisible();
-  const manage = panel(page).getByRole('link', { name: '前往我的 › 清單', exact: true });
+  await expect(panel(page).getByText(/這個分組還沒有股票/)).toBeVisible();
+  const manage = panel(page).getByRole('link', { name: '我的 › 清單', exact: true });
+  await expect(panel(page).locator('.monitor-caption')).toContainText('這天沒有訊號資料');
+  await expect(panel(page).getByRole('status')).toContainText('到「我的 › 清單」加入股票後，這裡會顯示突破訊號。');
+  await expect(panel(page).getByRole('status')).toContainText('大盤指數的提醒不會出現在這裡。');
   await expect(manage).toHaveAttribute('href', '?page=console&view=lists');
   await manage.click();
   await expect(page).toHaveURL(/[?&]page=console&view=lists(?:&|$)/);
@@ -215,5 +218,26 @@ test('verified zero groups and synced lists yield the My Lists link; a failed lo
   await page.goto('./?page=watchlist');
   await source(page).click();
   await expect(panel(page).getByText(/最近沒有成功發送/)).toBeVisible();
-  await expect(panel(page).getByText(/目前分組沒有股票/)).toHaveCount(0);
+  await expect(panel(page).getByText(/這個分組還沒有股票/)).toHaveCount(0);
+});
+
+test('on a phone both list and signal content start below the selected underline', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page); await mockSignals(page, []);
+  await page.goto('./?page=watchlist');
+  const tabs = page.getByRole('group', { name: '行情來源' });
+  const board = page.locator('.watchlist-board');
+  const toolbar = board.locator('.wb-toolbar');
+  for (const label of ['我的清單', '突破訊號']) {
+    const tab = tabs.getByRole('button', { name: label, exact: true });
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-pressed', 'true');
+    const content = board.locator(label === '我的清單' ? '.wb-empty' : '.monitor-signals').first();
+    await expect(content).toBeVisible();
+    await settleLayout(page);
+    const [bar, active, next] = await Promise.all([toolbar.boundingBox(), tab.boundingBox(), content.boundingBox()]);
+    expect(bar).not.toBeNull(); expect(active).not.toBeNull(); expect(next).not.toBeNull();
+    expect(active!.y + active!.height).toBeLessThanOrEqual(bar!.y + bar!.height);
+    expect(next!.y - (bar!.y + bar!.height)).toBeGreaterThanOrEqual(8);
+  }
 });
