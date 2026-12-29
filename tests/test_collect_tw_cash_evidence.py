@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 
 from breakout_alert.cash_dividend_basis import SessionBook, basis_for
 from scripts.collect_tw_cash_evidence import collect, install_receipts, listed_universe, previous_market_session, public_receipt, save
+from scripts.scheduled_workflow_guard import clock_for, cron_for_slot, dispatch_slot
 from scripts.tw_cash_decision import TPEX_ANNOUNCEMENTS, TPEX_REFERENCE, TWSE_ANNOUNCEMENTS, TWSE_REFERENCE
 
 DAY = date(2026, 12, 30)
@@ -92,8 +93,13 @@ class PublicCashReceiptTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         wf = (root / ".github/workflows/data-status.yml").read_text(encoding="utf-8")
         step = wf.split("- name: Collect licensed cash-event evidence", 1)[1].split("- name:", 1)[0]
-        self.assertIn("github.event_name == 'schedule'", step)
-        self.assertIn("github.event.schedule == '35 0 * * *'", step)
+        # The external delivery is a workflow_dispatch: its slot comes from the guard, not from github.event.schedule.
+        self.assertIn("(github.event.schedule || needs.delivery-slot.outputs.cron) == '35 0 * * *'", step)
+        self.assertNotIn("github.event_name", step)
+        clock = clock_for("data-status.yml", external=True)
+        for hour, cron in ((0, "35 0 * * *"), (10, "35 10 * * *"), (15, "35 15 * * *")):
+            slot = dispatch_slot(clock, datetime(2026, 12, 30, hour, 40, tzinfo=timezone.utc))
+            self.assertEqual(cron_for_slot("data-status.yml", slot), cron)
         self.assertNotIn("continue-on-error", step)
         self.assertIn("previous receipts retained", step)
         self.assertIn("integrity=error", step)

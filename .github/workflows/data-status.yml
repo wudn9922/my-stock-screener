@@ -108,8 +108,9 @@ jobs:
       - name: Collect licensed cash-event evidence (TW 08:35, no delivery)
         id: cash_evidence
         if: >-
-          !cancelled() && github.event_name == 'schedule' && github.event.schedule == '35 0 * * *' &&
-          steps.inputs.outcome == 'success'
+          !cancelled() && steps.inputs.outcome == 'success' &&
+          (github.event.schedule || needs.delivery-slot.outputs.cron) == '35 0 * * *'
+        # The external 08:40 delivery normally owns this slot; GitHub's own cron is only its late backup.
         # A refused source is recorded as unavailable by the collector. A
         # rejected input keeps the old file, like the independent stock digest.
         run: |
