@@ -117,3 +117,18 @@ class PublicCashReceiptTests(unittest.TestCase):
             self.assertEqual(sessions[DAY.isoformat()][0]["announced"],[])
             self.assertEqual(sessions[following.isoformat()][0]["cleared"],["1707.TW"])
             self.assertFalse(install_receipts(root,following,[(cleared,[])]))
+
+    def test_delayed_scheduled_read_can_prove_the_event_only_after_its_real_receipt_time(self):
+        at=AT.replace(hour=1, minute=5)  # Taipei 09:05: not a pre-open receipt
+        values={TWSE_ANNOUNCEMENTS:[TW_PLAN],TWSE_REFERENCE:[TW_REF],TPEX_ANNOUNCEMENTS:[],TPEX_REFERENCE:[]}
+        with tempfile.TemporaryDirectory() as d:
+            records=collect(DAY,PREV,{"1707"},Path(d),reader=values.__getitem__,clock=lambda:at,delayed_slot=True)
+        book,_=records[0]
+        self.assertEqual(book.known_at,at)
+        self.assertEqual(book.events[0].kind,"cash")
+        early=basis_for("1707.TW","TWSE",at-timedelta(minutes=10),(PREV,DAY),(book,))
+        later=basis_for("1707.TW","TWSE",at,(PREV,DAY),(book,))
+        self.assertTrue(early.pending)
+        self.assertFalse(early.events)
+        self.assertFalse(later.pending)
+        self.assertAlmostEqual(float(later.factor(PREV)),(78.7-1.9)/78.7)

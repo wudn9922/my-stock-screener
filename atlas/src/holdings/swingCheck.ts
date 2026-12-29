@@ -131,7 +131,7 @@ export function swingLevels(symbol: string, result: BarResult | null, completed:
 
 export type SwingCheck = { ok: false; reason: string } | {
   ok: true; state: SwingState; price: string; /** Set when the price is the last completed close, not the page quote. */ priceDay: string | null;
-  stop: string; reason: string; distancePct: string; profit: string | null; profitPct: string | null; notes: string[];
+  stop: string; reason: string; distancePct: string; profit: string | null; profitPct: string | null; originalStopForProfit?: string; notes: string[];
 };
 
 /** Per holding: where the price is against the stop, and the gross result of selling everything at it. */
@@ -143,7 +143,10 @@ export function swingCheck(holding: Holding, quote: HoldingQuote | undefined, le
   const comparative = levels.decisionCash
     ? price.times(priceFactor(levels.decisionCash, quoted !== null ? quoteDay! : levels.day)) : price;
   const gap = comparative.minus(levels.stop), distancePct = gap.div(comparative).times(100);
-  const result = valueHolding(holding, { price: levels.stop, previous: null, asOf: levels.day, source: '' });
+  // Changing a decision threshold is not a change to an account's P&L,
+  // including the pre-existing hypothetical stop scenario shown in this card.
+  const originalStopForProfit = levels.originalStop !== undefined && levels.originalStop !== levels.stop ? levels.originalStop : undefined;
+  const result = valueHolding(holding, { price: originalStopForProfit ?? levels.stop, previous: null, asOf: levels.day, source: '' });
   const state: SwingState = levels.brokenOn ? 'broken'
     : distancePct.lte(SWING_NEAR.pct) || gap.lte(new Money(levels.atr).times(SWING_NEAR.atr)) ? 'near'
       : new Money(levels.stop).gte(holding.averageCost) ? 'locked' : 'normal';
@@ -161,7 +164,7 @@ export function swingCheck(holding: Holding, quote: HoldingQuote | undefined, le
   return {
     ok: true, state, price: price.toString(), priceDay: quoted === null ? levels.day : null, stop: levels.stop, reason: levels.reason,
     distancePct: distancePct.toString(), profit: result.profit, profitPct: result.percent,
-    notes,
+    ...(originalStopForProfit !== undefined ? { originalStopForProfit } : {}), notes,
   };
 }
 

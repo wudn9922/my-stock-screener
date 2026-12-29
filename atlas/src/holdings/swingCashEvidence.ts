@@ -28,7 +28,7 @@ export function loadSwingCash(now: number): Promise<CashBook | null> {
   until = now + 300_000;
   pending = (async () => {
     const url = new URL('cash-decision/tw-recent.json', reportUrl());
-    const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-cache' });
+    const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-cache', signal: AbortSignal.timeout(2500) });
     if (res.ok) {
       const text = await res.text();
       if (text.length <= 8 * 1024 * 1024) {

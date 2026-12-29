@@ -140,7 +140,10 @@ describe('point-in-time TW cash basis (no holdings book or chart writes)', () =>
     expect(levels).toMatchObject({ ok: true, originalStop: '98.5', stop: '93.5', close: 100, brokenOn: null });
     const position = { ...holding('90'), market: 'TW' as const, symbol: issuer, costCurrency: 'TWD' as const };
     const resultAtStop = swingCheck(position, undefined, levels);
-    expect(resultAtStop).toMatchObject({ ok: true, price: '100', priceDay: '2026-10-08', stop: '93.5' });
+    expect(resultAtStop).toMatchObject({ ok: true, price: '100', priceDay: '2026-10-08', stop: '93.5',
+      originalStopForProfit: '98.5', profit: '85' }); // 10 shares × (original 98.5 − cost 90), not (93.5 − 90).
+    const previous = swingCheck(position, undefined, swingLevels(issuer, data, completed, now, 'tw-stock'));
+    expect(previous.ok && resultAtStop.ok && [resultAtStop.profit, resultAtStop.profitPct]).toEqual(previous.ok && [previous.profit, previous.profitPct]);
     expect(resultAtStop.ok && resultAtStop.notes.join(' ')).toContain('原停損價 98.5');
     expect(Number(resultAtStop.ok && resultAtStop.distancePct)).toBeCloseTo((95 - 93.5) / 95 * 100);
     expect(position.averageCost).toBe('90');
