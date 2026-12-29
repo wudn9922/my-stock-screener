@@ -399,6 +399,28 @@ test('upcoming events on 我的 distinguish first failure, valid zero and stale 
   expect(requests).toBe(3);
 });
 
+async function seedEmptyDeviceFavorites(page: Page) {
+  await page.route('**/__empty-watchlist-fixture', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><title>Empty watchlist fixture</title>',
+  }));
+  await page.goto('./__empty-watchlist-fixture');
+  await page.evaluate(database => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open(database, 4);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('symbols', { keyPath: 'symbol' });
+      request.result.createObjectStore('app');
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction('app', 'readwrite');
+      transaction.objectStore('app').put({ watchlist: [], activeSymbol: '2330.TW', provider: 'market' }, 'settings');
+      transaction.oncomplete = () => { db.close(); resolve(); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+  }), accountDatabase(OWNER_USER_ID, 'cloud'));
+}
+
 test('empty 我的清單 ignores another board’s quote and exposes manual cloud restore; only the restored list fills the star', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-10-09T01:53:00Z'));
   await installLineAccount(page, OWNER_USER_ID);
@@ -427,25 +449,7 @@ test('empty 我的清單 ignores another board’s quote and exposes manual clou
 
   // A newly created Atlas database seeds default favourites (including 2330).
   // Model an existing signed-in device whose favourites and saved lists are empty.
-  await page.route('**/__empty-watchlist-fixture', route => route.fulfill({
-    contentType: 'text/html', body: '<!doctype html><title>Empty watchlist fixture</title>',
-  }));
-  await page.goto('./__empty-watchlist-fixture');
-  await page.evaluate(database => new Promise<void>((resolve, reject) => {
-    const request = indexedDB.open(database, 4);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('symbols', { keyPath: 'symbol' });
-      request.result.createObjectStore('app');
-    };
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      const transaction = db.transaction('app', 'readwrite');
-      transaction.objectStore('app').put({ watchlist: [], activeSymbol: '2330.TW', provider: 'market' }, 'settings');
-      transaction.oncomplete = () => { db.close(); resolve(); };
-      transaction.onabort = () => { db.close(); reject(transaction.error); };
-    };
-  }), accountDatabase(OWNER_USER_ID, 'cloud'));
+  await seedEmptyDeviceFavorites(page);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   const star = page.getByTestId('list-star').filter({ visible: true });
   await expect(star).toBeEnabled();
@@ -777,4 +781,17 @@ test('device chart favourites form a selectable price board without creating a s
   expect(await page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? '{"lists":[]}').lists, key)).toEqual([]);
   await settleLayout(page);
   await page.screenshot({ path: info.outputPath('b43-watchlist-favorites-390.png'), scale: 'css' });
+});
+
+test('six empty device groups guide the user to add stocks without claiming the device is empty', async ({ page }) => {
+  await mockSite(page);
+  await cloudOwner(page);
+  await trending(page, ['NVDA']);
+  await seedEmptyDeviceFavorites(page);
+  await page.goto('./?page=watchlist');
+  await source(page, '我的清單').click();
+  await expect(board(page).getByText('你有 6 個群組，但還沒有加入股票。', {exact: true})).toBeVisible();
+  await expect(board(page).getByText(/這台裝置還沒有自選清單/)).toHaveCount(0);
+  await board(page).getByRole('button', {name:'前往清單加入股票'}).click();
+  await expect(page).toHaveURL(/page=console.*view=lists/);
 });

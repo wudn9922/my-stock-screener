@@ -481,8 +481,8 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       ? hasLists
         ? <p>這份清單還沒有入選股票；下方「清單追蹤結果」載入後會自動更新。</p>
         : device.loading ? <p>載入這台裝置的清單…</p>
-        : device.failed || parameterError ? <p>無法確認這台裝置的全部清單，請到「我的 › 清單」查看。</p>
-        : device.groups && !parametersReady ? <p>載入群組股票…</p>
+        : device.failed || (device.groups > 0 && parameterError) ? <p>無法確認這台裝置的全部清單，請到「我的 › 清單」查看。</p>
+        : device.groups > 0 && !parametersReady ? <p>載入群組股票…</p>
         : <EmptyWatchlist groups={device.groups} populatedGroups={device.populatedGroups} onCreate={onCreate} navigate={navigate}/>
       : trending?.status === 'error'
           ? <><p>{trending.message}</p><button type="button" className="ghost-button" onClick={retry}>重試</button></>
