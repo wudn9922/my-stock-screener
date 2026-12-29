@@ -1617,7 +1617,7 @@ export function App({
     && (dailyRange?.asOf !== closeDue ||
         (['open','high','low','close'] as const).some(key => dailyRange.bar[key] !== drawnDay[key]));
   const dailyClosingVolume = showStockForecast && tf === '1D' && marketClosed
-    ? chartClosingVolume(symbol, currentSeries, clockNow / 1000, !!provisionalTwDay) : undefined;
+    ? chartClosingVolume(symbol, currentSeries ? result : null, clockNow / 1000, !!provisionalTwDay) : undefined;
   const staleDaily = !inactiveTaiwan?.notice && !asset && providerId !== 'demo' && !isIndex
     ? staleDailyBarStatus(symbol, dailyDate, clockNow, currentSeries?.closedSessions) : null;
   const compactLiveStatus = staleDaily ?? (inactiveTaiwan
