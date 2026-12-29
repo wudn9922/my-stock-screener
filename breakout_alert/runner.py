@@ -13,6 +13,7 @@ from breakout_alert.market_clock import (
     completed_market_sessions,
     get_market_decisions,
 )
+from breakout_alert.cash_evidence_reader import PUBLIC_CASH
 from breakout_alert.market_data_provider import (
     MarketDataProvider,
 )
@@ -194,7 +195,8 @@ def run_drawing_alerts(
 
         engine = drawing_alerts.DrawingAlertEngine(
             store=store,
-            notifier=notifier
+            notifier=notifier,
+            cash_reader=PUBLIC_CASH
         )
 
         summary = engine.process(
@@ -398,7 +400,7 @@ def main():
     store = SupabaseStore()
     price_provider = PriceProvider()
     market_data_provider = (
-        MarketDataProvider()
+        MarketDataProvider(cash_reader=PUBLIC_CASH)
     )
     # 手機通知（Web Push）與 Discord 並行；未設定時即為原本的 DiscordNotifier
     notifier = with_web_push(DiscordNotifier(), getattr(store, "user_id", None))

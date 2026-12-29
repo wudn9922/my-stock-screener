@@ -116,6 +116,7 @@ class DrawingAlert:
     previous_state: dict
     nearest_above: float | None
     nearest_below: float | None
+    cash_note: str = ""
 
 
 @dataclass
@@ -859,6 +860,20 @@ def format_alert_block(
     )
 
 
+def annotate_packed(content, notes):
+    # Never change the number of delivery groups. Prefer removing optional
+    # neighbour/description text over any actual crossing, price or raw line.
+    if notes:
+        annotation = "；".join(notes)
+        # Keep the original block and clickthrough when they fit.
+        if len(content) + len(annotation) + 1 > MESSAGE_MAX_LENGTH:
+            content = "\n".join(s for s in content.splitlines() if not s.startswith("上方最近畫線 "))
+        if len(content) + len(annotation) + 1 > MESSAGE_MAX_LENGTH:
+            content = "\n".join(s.split("・", 1)[0] if s.startswith("週期 ") else s for s in content.splitlines())
+        content = (annotation + "\n" + content)[:MESSAGE_MAX_LENGTH]
+    return content
+
+
 def push_alert(notifier, alert, claim=None):
     """Keep a possible mobile delivery distinct from a known failure."""
     push = getattr(notifier, "push_drawing_alert", None)
@@ -879,6 +894,7 @@ def push_alert(notifier, alert, claim=None):
             drawing_key=alert.line.key,
             session_date=alert.plan.decision.session_date,
             session_market=alert.plan.entry.market,
+            **({"cash_note": alert.cash_note} if alert.cash_note else {}),
             **({"claim": claim} if claim is not None else {}),
         )
     except Exception as exc:
@@ -966,8 +982,10 @@ class DrawingAlertEngine:
     def __init__(
         self,
         store,
-        notifier
+        notifier,
+        cash_reader=None
     ):
+        self.cash_reader = cash_reader
         self.store = store
         self.notifier = notifier
         self.fallback_state = None
@@ -1443,6 +1461,21 @@ class DrawingAlertEngine:
                 self.revert_failed(failed_alerts, now_iso, now)
             return summary
 
+        # All line coordinates, quotes, crossings, time-frame and delivery claims
+        # have already been decided using raw tradable prices. Annotate only.
+        cash_notes = {}
+        if self.cash_reader is not None:
+            for alert in alerts:
+                symbol = alert.plan.entry.ticker
+                if symbol not in cash_notes and alert.plan.entry.market == "TW":
+                    evidence = self.cash_reader.read(symbol, now)
+                    if evidence and evidence.today_cash is not None:
+                        cash_notes[symbol] = f"今日除息 {format(evidence.today_cash.normalize(), 'f')} 元"
+                    elif evidence and evidence.today_pending:
+                        cash_notes[symbol] = "除息未確認"
+                    else:
+                        cash_notes[symbol] = ""
+                alert.cash_note = cash_notes.get(symbol, "")
         blocks = [
             format_alert_block(
                 ticker=alert.plan.entry.ticker,
@@ -1461,6 +1494,11 @@ class DrawingAlertEngine:
         ]
 
         for content, indexes in pack_alert_messages(blocks):
+            # Pack ORIGINAL blocks first: dividend text never creates an extra
+            # notification. Only trim optional drawing detail if the group is full.
+            notes = list(dict.fromkeys(f"{alerts[i].plan.entry.ticker} {alerts[i].cash_note}"
+                                       for i in indexes if alerts[i].cash_note))
+            content = annotate_packed(content, notes)
             discord = discord_delivery(self.notifier.send_drawing_breakout, content)
             for index in indexes:
                 alert = alerts[index]

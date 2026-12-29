@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, datetime, time, timezone
 from http.client import HTTPException
 import json
@@ -104,10 +104,19 @@ def prior_trades(root, syms, prev):
 def pending_positives(venue, day, at, plan, refs):
     suffix = ".TW" if venue == "TWSE" else ".TWO"
     # A reference whose price moved, by itself, is NOT an indication of a dividend.
-    try:
-        positive = notices(plan, venue, day)
-    except (ValueError, KeyError, TypeError):
-        positive = {}
+    positive = {}
+    # A malformed unrelated row or a duplicate disclosure must not erase the
+    # existence of identifiable positive issuer/date records from the valid rows.
+    for row in plan:
+        try:
+            match = notices([row], venue, day)
+            for code, value in match.items():
+                if code in positive and positive[code] != value:
+                    positive[code] = ("?", None)
+                else:
+                    positive[code] = value
+        except (ValueError, KeyError, TypeError):
+            continue
     if venue == "TPEX":
         for row in refs:
             try:
@@ -120,6 +129,24 @@ def pending_positives(venue, day, at, plan, refs):
                 continue
     return SessionBook(venue, day, at, False, tuple(action(code + suffix, amount, "pending", origin=ORIGINS[venue])
                        for code, (_, amount) in sorted(positive.items())))
+
+
+def upcoming_notices(venue, day, rows):
+    cols = ("Code", "Date") if venue == "TWSE" else ("股票代號", "除權息日期")
+    suffix = ".TW" if venue == "TWSE" else ".TWO"
+    out = set()
+    for row in rows:
+        try:
+            sym, effective = flat(row[cols[0]]) + suffix, session_date(row[cols[1]])
+            flag = flat(row.get("Exdividend" if venue == "TWSE" else "除權息")).replace("除", "")
+            cash = number(row.get("CashDividend" if venue == "TWSE" else "現金股利"))
+            if flag == "權" and cash == 0:
+                continue  # proved stock-only, no cash leg
+            if SYMBOL.fullmatch(sym) and day < effective and (effective - day).days <= 180:
+                out.add((effective, sym))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return tuple(sorted(out))
 
 
 def collect(day, prev, ordinary, archive, *, reader=fetch, clock=lambda: datetime.now(timezone.utc)):
@@ -148,7 +175,7 @@ def collect(day, prev, ordinary, archive, *, reader=fetch, clock=lambda: datetim
             if not failures:
                 failures.append("validation:" + type(exc).__name__)
             book = pending_positives(venue, day, at, plan, refs)
-        records.append((book, failures))
+        records.append((replace(book, announced=upcoming_notices(venue, day, plan)), failures))
     return records
 
 
@@ -157,7 +184,8 @@ def public_receipt(book, failures):
     return {"venue": book.venue, "session": book.effective.isoformat(),
             "knownAt": book.known_at.astimezone(timezone.utc).isoformat(),
             "complete": book.complete, "source": ORIGINS[book.venue], "license": LICENSE,
-            "events": events, "unchanged": sorted(book.unchanged), "unavailable": failures}
+            "events": events, "unchanged": sorted(book.unchanged), "unavailable": failures,
+            "announced": [[d.isoformat(), symbol] for d, symbol in book.announced]}
 
 
 def save(path, day, books):
@@ -193,6 +221,50 @@ def save(path, day, books):
     return changed
 
 
+def compact_live(path, current, session):
+    """Keep a bounded market-wide recent-events file; one anonymous read serves every watchlist.
+
+    Retain immutable time-stamped revisions. Omit big issuer lists and any weak
+    claims that a venue/day was complete: missing coverage is not 'no actions'.
+    """
+    from datetime import timedelta
+
+    prior = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {
+        "version": 1, "scope": "positive-evidence-only", "sessions": {}}
+    if (prior.get("version") != 1 or prior.get("scope") != "positive-evidence-only"
+            or not isinstance(prior.get("sessions"), dict)):
+        raise ValueError("live evidence integrity error")
+    floor = (session - timedelta(days=800)).isoformat()
+    if any(date.fromisoformat(k) > session for k in prior["sessions"]):
+        raise ValueError("cannot publish over newer evidence")
+    rows = json.loads(current.read_text(encoding="utf-8"))
+    if rows["session"] != session.isoformat() or rows["version"] != 1:
+        raise ValueError("wrong effective date")
+    sessions = {k: v for k, v in prior["sessions"].items() if k >= floor}
+    # Distinguish an issuer actually seen pending the check from unrelated
+    # symbols not listed by these feeds. Keep receipts even for an unavailable day.
+    # Retain no-action evidence only for preannounced tickers. Thus an omitted
+    # ticker in a partial source never proves a cancellation, but two validated
+    # same-day feeds can clear a previously proposed action.
+    hinted = {sym for k, prev in sessions.items() if k < session.isoformat()
+              for r in prev for date_s, sym in r.get("announced", ()) if date_s == session.isoformat()}
+    records = [{**{k: row[k] for k in ("venue","session","knownAt","source","events","unavailable")},
+                "announced": row.get("announced", []), "cleared": sorted(hinted & set(row["unchanged"]))}
+               for row in rows["observations"]]
+    key = session.isoformat()
+    if key in sessions and records[:len(sessions[key])] != sessions[key]:
+        raise ValueError("existing same-day observations cannot be rewritten")
+    sessions[key] = records
+    doc = {**prior, "through": key, "license": LICENSE, "sessions": sessions}
+    if doc == prior:
+        return False
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as buf:
+        json.dump(doc, buf, ensure_ascii=False, separators=(",", ":"))
+        tmp = Path(buf.name)
+    tmp.replace(path)
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -210,7 +282,9 @@ def main():
         return
     ordinary = listed_universe(json.loads((args.root / "atlas/public/symbols/taiwan.json").read_text(encoding="utf-8")))
     records = collect(now.date(), prev, ordinary, args.archive)
-    changed = save(report / "cash-decision/tw" / (now.date().isoformat() + ".json"), now.date(), records)
+    daypath = report / "cash-decision/tw" / (now.date().isoformat() + ".json")
+    changed = save(daypath, now.date(), records)
+    compact_live(report / "cash-decision/tw-recent.json", daypath, now.date())
     for book, errors in records:
         print(f"TW cash evidence: {book.venue} events={len(book.events)} corroborated-no-action={len(book.unchanged)}"
               f" degraded={','.join(errors) or 'no'}; saved={changed}")

@@ -103,6 +103,8 @@ class SessionBook:
     complete: bool
     events: tuple[CashAction, ...]
     unchanged: frozenset[str] = frozenset()
+    # Earlier official notices may identify an upcoming date, never its settled basis.
+    announced: tuple[tuple[date, str], ...] = ()
 
 
 @dataclass(frozen=True)
