@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useId, useRef, useState } from 'react';
+import type { DailyClosingVolume } from '../market-data/stockClosingQuote';
 import type { VolumeForecast } from '../market-data/VolumeEstimator';
 import { specialDayLabel } from '../market-data/MarketSpecialDayCalendar';
 import { multiple, sampleSize, volumeComparison, volumeNotes } from '../../../supabase/functions/_shared/volumeForecastText';
-import { formatDateTime, formatMarketVolumeDetail, formatPercent, marketVolumeUnit } from './format';
+import { compactShareCount, formatDateTime, formatMarketVolumeDetail, formatPercent, marketVolumeUnit } from './format';
 import './stockVolumeForecast.css';
 
 type ForecastProps = { symbol: string; forecast: VolumeForecast | null };
@@ -75,7 +76,7 @@ export function StockVolumeForecastPanel({ symbol, forecast }: ForecastProps) {
   </section>;
 }
 
-export function StockVolumeForecastChip({ symbol, forecast: f }: ForecastProps) {
+export function StockVolumeForecastChip({ symbol, forecast: f, dailyClose }: ForecastProps & { dailyClose?: DailyClosingVolume }) {
   const [mode, setMode] = useState<'closed' | 'peek' | 'pinned'>('closed');
   const host = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -90,24 +91,32 @@ export function StockVolumeForecastChip({ symbol, forecast: f }: ForecastProps) 
     document.addEventListener('keydown', key);
     return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', key); };
   }, [open]);
-  if (!f) return null;
-  const early = f.status === 'early_noise';
+  // Only replace an empty readout; verified RTH estimates, special sessions, ratios and actuals keep their own scope.
+  const fallback = dailyClose && (!f || (f.status === 'unavailable' && f.currentCumVolume === null && !volumeComparison(f))) ? dailyClose : undefined;
+  if (!f && !fallback) return null;
+  const early = f?.status === 'early_noise';
+  const dailyText = fallback?.shares == null ? '今日量尚未取得' : '收盤量 ' + (marketVolumeUnit(symbol) === '股'
+    ? compactShareCount(fallback.shares) + ' 股' : quantity(fallback.shares, symbol));
   return <div ref={host} className="stock-volume-shell" data-latest-volume-comparison
     onPointerEnter={e => { if (e.pointerType === 'mouse') setMode(m => m === 'closed' ? 'peek' : m); }}
     onPointerLeave={e => { if (e.pointerType === 'mouse') setMode(m => m === 'peek' ? 'closed' : m); }}
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setMode('closed'); }}>
     <button type="button" className={'volume-readout-chip stock-volume-chip' + (early ? ' early' : '')}
-      data-testid="stock-volume-forecast" data-status={f.status} aria-expanded={open} aria-controls={open ? id : undefined}
+      data-testid="stock-volume-forecast" data-status={f?.status ?? 'unavailable'} aria-expanded={open} aria-controls={open ? id : undefined}
       aria-describedby={open ? id : undefined}
       onFocus={e => { if (e.currentTarget.matches(':focus-visible')) setMode(m => m === 'closed' ? 'peek' : m); }}
       onClick={() => setMode(m => m === 'pinned' ? 'closed' : 'pinned')}>
       <span className="stock-volume-chip-label">
         <span className="stock-volume-chip-copy">
-          {headline(f, symbol)}{volumeNotes(f, symbol).map(note => <Fragment key={note}> <small>{note}</small></Fragment>)}
+          {fallback ? dailyText : f && <>{headline(f, symbol)}{volumeNotes(f, symbol).map(note => <Fragment key={note}> <small>{note}</small></Fragment>)}</>}
         </span>
         <span aria-hidden="true">ⓘ</span>
       </span>
     </button>
-    {open && <div className="stock-volume-tip" role="tooltip" id={id}><Facts symbol={symbol} forecast={f} /></div>}
+    {open && <div className="stock-volume-tip" role="tooltip" id={id}>{fallback
+      ? <p className="forecast-note">{formatDateTime(fallback.date, false)} · {fallback.shares == null
+        ? '尚未取得可核對的當日日 K 收盤成交量。'
+        : `日 K 收盤成交量：${quantity(fallback.shares, symbol, true)}。僅顯示日 K 來源數字，不作盤中估量或跨來源比較。`}</p>
+      : f && <Facts symbol={symbol} forecast={f} />}</div>}
   </div>;
 }

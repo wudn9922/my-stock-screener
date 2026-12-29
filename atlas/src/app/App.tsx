@@ -4,7 +4,7 @@ import { isKnownFund } from '../market-data/fundIdentity';
 import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
-import { atTaiwanClose, newestStockQuote, taiwanCloseDue, usDailyClose } from '../market-data/stockClosingQuote';
+import { atTaiwanClose, chartClosingVolume, newestStockQuote, taiwanCloseDue, usDailyClose } from '../market-data/stockClosingQuote';
 import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } from '../ui/StockHeaderIdentity';
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
@@ -1616,6 +1616,8 @@ export function App({
     && !(result?.archive && result.archive.status !== 'split' && result.archive.lastDate >= today)
     && (dailyRange?.asOf !== closeDue ||
         (['open','high','low','close'] as const).some(key => dailyRange.bar[key] !== drawnDay[key]));
+  const dailyClosingVolume = showStockForecast && tf === '1D' && marketClosed
+    ? chartClosingVolume(symbol, currentSeries, clockNow / 1000, !!provisionalTwDay) : undefined;
   const staleDaily = !inactiveTaiwan?.notice && !asset && providerId !== 'demo' && !isIndex
     ? staleDailyBarStatus(symbol, dailyDate, clockNow, currentSeries?.closedSessions) : null;
   const compactLiveStatus = staleDaily ?? (inactiveTaiwan
@@ -1795,7 +1797,7 @@ export function App({
             />
           </div>
           {volumeInCompactTabs && stockView === 'chart' && volumeReadoutVisible && (
-            <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={stockForecast} />
+            <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={stockForecast} dailyClose={dailyClosingVolume} />
           )}
         </div>
       )}
@@ -2059,7 +2061,7 @@ export function App({
                     </div>
                   )}
                   {!volumeInCompactTabs && !unverifiedChartVolume && volumeReadoutVisible && (
-                    <SameTimeVolumeChip symbol={symbol} ratio={sameTime} forecast={volumeResearch.forecast} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
+                    <SameTimeVolumeChip symbol={symbol} dailyClose={dailyClosingVolume} ratio={sameTime} forecast={volumeResearch.forecast} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}
           </div>

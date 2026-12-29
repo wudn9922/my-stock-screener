@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 import { accessEnvelope, DEVICE_USER_ID, mockDeviceAccount, mockMarketLogin, SECOND_USER_ID } from './account-fixture';
 import { searchSymbol } from '../e2e/site-helpers';
+import { archives } from './archive-fixture';
 import { dailyBars, mockSite, yahooChart } from './mocks';
 import { normalHistory, mockTwForecast, usForecastBars } from './volume-forecast-fixture';
 import { calendarDateOffset, marketCalendarWindow } from '../tests/fixtures/marketCalendarWindow';
@@ -824,4 +825,19 @@ test('TW same-tab account switch cannot reuse the previous account’s denial or
     releaseSettingsB();
     releaseB();
   }
+});
+
+test('a signed-out stock page identifies a current archived close as daily volume, not a forecast', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-10-08T06:10:00Z') });
+  await mockSite(page);
+  await mockCalendar(page);
+  await archives(page, ['2330.TW'], () => ['2026-10-06','2026-10-07','2026-10-08'].map(day => ({
+    time:open(day), open:99, high:101, low:98, close:100, volume:16_697_000,
+  })));
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const chip = page.getByTestId('stock-volume-forecast').filter({ visible:true });
+  await expect(chip).toContainText('收盤量 16,697 張');
+  await chip.click();
+  await expect(page.getByRole('tooltip')).toContainText('日 K 收盤成交量');
+  await expect(page.getByRole('tooltip')).not.toContainText('估量較基準日');
 });
