@@ -4,7 +4,7 @@ import { isCompactConsole, openConsoleSection } from './console-nav';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
-import { accessEnvelope, accountDatabase, DEVICE_USER_ID, mockDeviceAccount } from './account-fixture';
+import { accessEnvelope, accountDatabase, accountPreference, DEVICE_USER_ID, SECOND_USER_ID, installLineAccount, mockDeviceAccount } from './account-fixture';
 
 test('filter application is reachable and changes the rows, URL, and reloaded view', async ({ page }) => {
   await mockSite(page, { report: buildReport(20) });
@@ -289,6 +289,116 @@ test('US quarterly statements retain five-year controls and allow annual round t
   await expect(peers).not.toHaveAttribute('open');
   await peers.locator('summary').click();
   await expect(page.getByRole('table', { name: '同業財報比較' })).toBeVisible();
+});
+
+const managerCloudRow = (name: string) => {
+  const id = '835d128d-61e0-4b5f-ac89-a6af7179f623';
+  return { id, updated_at: '2026-12-29T08:00:00Z',
+    definition: { id, name, kind: 'manual', market: 'US', group: 'universe-us', filters: '', symbols: ['NVDA'], updatedAt: 1 } };
+};
+
+test('list manager automatically shows this account’s cloud lists without replacing the device copy', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockSite(page);
+  await mockDeviceAccount(page, false, 'cloud');
+  let reads = 0;
+  await page.route('**/functions/v1/user-settings', route => {
+    const { action, id } = route.request().postDataJSON();
+    if (action === 'watchlists.list') {
+      if (!id) reads++;
+      return route.fulfill({ json: { ok: true, data: [managerCloudRow('長期觀察')] } });
+    }
+    return action === 'groups.list' || action === 'stocks.list'
+      ? route.fulfill({ json: { ok: true, data: [] } }) : route.fallback();
+  });
+  await page.goto('./?page=console&view=lists');
+  const cloud = page.getByRole('region', { name: '雲端清單', exact: true });
+  await expect(cloud.getByText('長期觀察', { exact: true })).toBeVisible();
+  await expect(cloud.getByRole('button', { name: '重新載入雲端清單' })).toHaveCount(0);
+  const key = accountPreference('atlas-saved-watchlists-v1', DEVICE_USER_ID, 'cloud');
+  expect(await page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? '{"lists":[]}').lists, key)).toEqual([]);
+  expect(reads).toBe(1);
+  await settleLayout(page);
+  await page.screenshot({ path: info.outputPath('me-layout-b43-cloud-lists-390.png'), scale: 'css' });
+  await cloud.getByRole('button', { name: '加入這台裝置' }).click();
+  await expect(page.locator('.list-card-name').filter({ hasText: '長期觀察' })).toHaveCount(1);
+  await expect(cloud.getByRole('button', { name: '加入這台裝置' })).toHaveCount(0);
+  expect(reads).toBe(1);
+});
+
+test('a cloud list read failure retries only on request', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page, false, 'cloud');
+  let reads = 0;
+  await page.route('**/functions/v1/user-settings', route => {
+    const { action } = route.request().postDataJSON();
+    if (action === 'watchlists.list') return ++reads === 1
+      ? route.fulfill({ status: 503, json: { ok: false, error: '暫時無法連線' } })
+      : route.fulfill({ json: { ok: true, data: [managerCloudRow('台股觀察')] } });
+    return action === 'groups.list' || action === 'stocks.list'
+      ? route.fulfill({ json: { ok: true, data: [] } }) : route.fallback();
+  });
+  await page.goto('./?page=console&view=lists');
+  const cloud = page.getByRole('region', { name: '雲端清單', exact: true });
+  await expect(cloud.getByRole('alert')).toContainText('暫時無法讀取');
+  expect(reads).toBe(1);
+  await cloud.getByRole('button', { name: '重新載入雲端清單' }).click();
+  await expect(cloud.getByText('台股觀察', { exact: true })).toBeVisible();
+  expect(reads).toBe(2);
+});
+
+test('device-only account does not request or show a cloud catalog', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page, false, 'device');
+  let deniedReads = 0;
+  await page.route('**/functions/v1/user-settings', route => {
+    if (route.request().postDataJSON().action === 'watchlists.list') deniedReads++;
+    return route.fallback();
+  });
+  await page.goto('./?page=console&view=lists');
+  await expect(page.getByRole('region', { name: '清單管理', exact: true }).getByText('台股權值', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '雲端清單', exact: true })).toHaveCount(0);
+  expect(deniedReads).toBe(0);
+});
+
+test('a slow cloud response cannot put the previous account’s lists into the new manager', async ({ page }) => {
+  await mockSite(page);
+  await installLineAccount(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let firstRead = false;
+  let finishOld!: () => void;
+  const oldFinished = new Promise<void>(resolve => { finishOld = resolve; });
+  await page.route('**/functions/v1/user-settings', async route => {
+    const { action, idToken } = route.request().postDataJSON();
+    const first = idToken === 'test-token';
+    if (action === 'access.get')
+      return route.fulfill({ json: accessEnvelope(first ? DEVICE_USER_ID : SECOND_USER_ID, 'cloud') });
+    if (action === 'watchlists.list') {
+      if (first) { firstRead = true; await gate; }
+      try {
+        await route.fulfill({ json: { ok: true, data: [managerCloudRow(first ? '上一位的私有清單' : '這個帳號的清單')] } });
+      } finally { if (first) finishOld(); }
+      return;
+    }
+    return route.fulfill({ json: { ok: true, data: [] } });
+  });
+  try {
+    await page.goto('./?page=console&view=lists');
+    await expect.poll(() => firstRead).toBe(true);
+    await page.evaluate(id => {
+      const state = window as unknown as { __lineAccount: string; __lineToken: string };
+      state.__lineAccount = id;
+      state.__lineToken = 'second-test-token';
+      window.dispatchEvent(new Event('focus'));
+    }, SECOND_USER_ID);
+    const cloud = page.getByRole('region', { name: '雲端清單', exact: true });
+    await expect(cloud.getByText('這個帳號的清單', { exact: true })).toBeVisible();
+    release();
+    await oldFinished;
+    await expect(cloud.getByText('這個帳號的清單', { exact: true })).toBeVisible();
+    await expect(cloud).not.toContainText('上一位的私有清單');
+  } finally { release(); }
 });
 
 test('[b14-b] a non-admin link replaces its URL with 我的 without exposing tools', async ({ page }) => {
