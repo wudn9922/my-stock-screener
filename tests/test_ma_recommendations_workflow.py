@@ -88,7 +88,7 @@ class MaRecommendationsWorkflowTests(unittest.TestCase):
         self.assertIn("(inputs.limit || '') == ''", jobs["publish"]["if"])
         checkout = STEPS["Checkout ma-selector"]["with"]
         self.assertEqual(checkout["repository"], "wudn9922/ma-selector")
-        self.assertEqual(checkout["ref"], "66699c3e4bbfdfa4bca0880e454dda41b84cbbd8")
+        self.assertEqual(checkout["ref"], "7216e669f73fef72b68cc35dd52a2c0b8bcc05b5")
         for step in [STEPS["Checkout main"], STEPS["Checkout ma-selector"], PUBLISH["Checkout trusted Atlas publisher"]]:
             self.assertEqual(step["with"]["persist-credentials"], "false")
         self.assertNotIn("ma_selector_ref", DOC["on"]["workflow_dispatch"]["inputs"])
