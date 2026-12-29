@@ -14,6 +14,7 @@ from http.client import HTTPException
 import json
 from pathlib import Path
 import re
+import shutil
 import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -273,6 +274,38 @@ def compact_live(path, current, session):
     return True
 
 
+def install_receipts(directory, session, records):
+    """Validate the complete pair off to the side before either generated file changes."""
+    directory.mkdir(parents=True, exist_ok=True)
+    targets = (directory / "tw" / (session.isoformat() + ".json"), directory / "tw-recent.json")
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        working = [Path(tmp) / t.name for t in targets]
+        backups = [p.with_suffix(".prior") for p in working]
+        for src, dest, backup in zip(targets, working, backups, strict=True):
+            if src.exists():
+                shutil.copyfile(src, dest)
+                shutil.copyfile(src, backup)
+        changed = save(working[0], session, records)
+        updated = compact_live(working[1], working[0], session)
+        if not (changed or updated):
+            return False
+        targets[0].parent.mkdir(exist_ok=True)
+        installed = []
+        try:
+            for i, modified in enumerate((changed, updated)):
+                if modified:
+                    working[i].replace(targets[i])
+                    installed.append(i)
+        except OSError:
+            for i in reversed(installed):
+                if backups[i].exists():
+                    backups[i].replace(targets[i])
+                else:
+                    targets[i].unlink()
+            raise
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -290,9 +323,7 @@ def main():
         return
     ordinary = listed_universe(json.loads((args.root / "atlas/public/symbols/taiwan.json").read_text(encoding="utf-8")))
     records = collect(now.date(), prev, ordinary, args.archive)
-    daypath = report / "cash-decision/tw" / (now.date().isoformat() + ".json")
-    changed = save(daypath, now.date(), records)
-    compact_live(report / "cash-decision/tw-recent.json", daypath, now.date())
+    changed = install_receipts(report / "cash-decision", now.date(), records)
     for book, errors in records:
         print(f"TW cash evidence: {book.venue} events={len(book.events)} corroborated-no-action={len(book.unchanged)}"
               f" degraded={','.join(errors) or 'no'}; saved={changed}")

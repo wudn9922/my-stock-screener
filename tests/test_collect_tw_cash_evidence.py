@@ -8,7 +8,7 @@ import unittest
 from urllib.error import HTTPError
 
 from breakout_alert.cash_dividend_basis import basis_for
-from scripts.collect_tw_cash_evidence import collect, listed_universe, previous_market_session, public_receipt, save
+from scripts.collect_tw_cash_evidence import collect, install_receipts, listed_universe, previous_market_session, public_receipt, save
 from scripts.tw_cash_decision import TPEX_ANNOUNCEMENTS, TPEX_REFERENCE, TWSE_ANNOUNCEMENTS, TWSE_REFERENCE
 
 DAY = date(2026, 12, 30)
@@ -68,6 +68,17 @@ class PublicCashReceiptTests(unittest.TestCase):
             snaps = json.loads(path.read_bytes())["observations"]
             self.assertEqual(snaps[0]["knownAt"], AT.isoformat())
             self.assertEqual((snaps[0]["events"][0]["kind"],snaps[-1]["events"][0]["kind"]), ("cash","pending"))
+
+    def test_invalid_live_bundle_leaves_both_published_outputs_byte_identical(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            data = {TWSE_ANNOUNCEMENTS:[TW_PLAN], TWSE_REFERENCE:[TW_REF], TPEX_ANNOUNCEMENTS:[], TPEX_REFERENCE:[]}
+            records = collect(DAY, PREV, {"1707"}, root, reader=data.__getitem__, clock=lambda: AT)
+            (root / "tw-recent.json").write_text("corrupt", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                install_receipts(root, DAY, records)
+            self.assertFalse((root / "tw" / (DAY.isoformat() + ".json")).exists())
+            self.assertEqual((root / "tw-recent.json").read_text(), "corrupt")
 
     def test_corrupt_existing_file_not_replaced(self):
         with tempfile.TemporaryDirectory() as d:
