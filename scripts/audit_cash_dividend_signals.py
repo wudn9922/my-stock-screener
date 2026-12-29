@@ -128,6 +128,8 @@ def scan(bars, cash, start, end, sessions=None):
                     "i": i, "day": day, "cash": amount, "preclose": prev,
                     "close": price, "rawEMA": raw, "cashEMA": adjusted,
                     "break": broken, "falseBreak": recovered,
+                    "adjustedBelowBand": price < adjusted * (1 - BAND),
+                    "rawBreakNoLongerBelowBand": broken and price >= adjusted * (1 - BAND),
                 })
         prev = price
     for row in rows:
@@ -186,7 +188,8 @@ def run(archive, financials, start, end, examples=10):
         omitted.update(missed)
         for row in rows:
             totals["aboveBefore"] += 1
-            for field in ("break", "falseBreak", "rawBelow3", "divergent3", "belowBand3"):
+            for field in ("break", "falseBreak", "rawBelow3", "divergent3", "belowBand3",
+                          "adjustedBelowBand", "rawBreakNoLongerBelowBand"):
                 totals[field] += bool(row[field])
             if row["falseBreak"] and not row["followupKnown"]:
                 totals["falseBreakCensored"] += 1

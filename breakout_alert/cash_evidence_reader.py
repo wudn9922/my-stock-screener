@@ -197,6 +197,12 @@ def validate_candidate(doc, prior=None):
     return doc
 
 
+def _issuer_row(relevant, base, symbol):
+    if symbol not in relevant:
+        relevant[symbol] = {**base,"events":[],"announced":[],"cleared":[]}
+    return relevant[symbol]
+
+
 class IssuerIndex:
     """Index the market tape once, not once per holding per minute.
 
@@ -212,16 +218,12 @@ class IssuerIndex:
                 base = {k:row[k] for k in ("venue","source","session","knownAt","unavailable")}
                 self.venues.setdefault((day, row["venue"]), []).append({**base, "events":[]})
                 relevant = {}
-                def item(symbol):
-                    if symbol not in relevant:
-                        relevant[symbol] = {**base,"events":[],"announced":[],"cleared":[]}
-                    return relevant[symbol]
                 for event in row["events"]:
-                    item(event["symbol"])["events"].append(event)
+                    _issuer_row(relevant, base, event["symbol"])["events"].append(event)
                 for ex, symbol in row.get("announced", ()):
-                    item(symbol)["announced"].append((ex, symbol))
+                    _issuer_row(relevant, base, symbol)["announced"].append((ex, symbol))
                 for symbol in row.get("cleared", ()):
-                    item(symbol)["cleared"].append(symbol)
+                    _issuer_row(relevant, base, symbol)["cleared"].append(symbol)
                 for symbol, only in relevant.items():
                     self.issuers.setdefault(symbol, {}).setdefault(day, []).append(only)
 

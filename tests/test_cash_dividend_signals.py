@@ -27,6 +27,8 @@ class CashDividendReplayTest(unittest.TestCase):
         self.assertTrue(row["break"])
         self.assertTrue(row["falseBreak"])
         self.assertTrue(row["divergent3"])
+        self.assertFalse(row["adjustedBelowBand"])
+        self.assertTrue(row["rawBreakNoLongerBelowBand"])
         self.assertEqual(bars, old)
         expected = (100 + 3 * 2 / 21) * (103 - 8) / 103
         self.assertAlmostEqual(row["cashEMA"], expected + (96 - expected) * 2 / 21)
@@ -37,6 +39,8 @@ class CashDividendReplayTest(unittest.TestCase):
         row = scan(bars, {day: 8}, day, bars[-1][0])[0][0]
         self.assertTrue(row["break"])
         self.assertFalse(row["falseBreak"])
+        self.assertTrue(row["adjustedBelowBand"])
+        self.assertFalse(row["rawBreakNoLongerBelowBand"])
         self.assertEqual(row, scan(bars, {day: 8, later: 4}, day, bars[-1][0])[0][0])
         self.assertEqual(row, scan(bars, {day: 8, later: 4}, day, bars[23][0])[0][0])
 

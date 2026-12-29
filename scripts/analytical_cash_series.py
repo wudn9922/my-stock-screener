@@ -121,7 +121,10 @@ class Ledger:
         """
         confirmed, boundaries = {}, set()
         for ex, rows in self.rows.get(symbol, {}).items():
-            if ex > last:
+            # Every supplied bar is already post-event when ex <= first. A
+            # late correction to that earlier event cannot invalidate or
+            # rescale this price window.
+            if not first < ex <= last:
                 continue
             known, f = self.latest(rows, close_time(ex))
             if first < ex:

@@ -149,3 +149,15 @@ class CashReportTests(unittest.TestCase):
                 self.assertEqual(out["signals"],len(outcomes))
                 self.assertEqual(out["complete"],sum(v["status"]=="complete" for v in outcomes))
                 self.assertEqual(out["held"],sum(v["wins"].get("hold5",False) for v in outcomes))
+
+    def test_correction_for_dividend_before_first_input_cannot_cut_an_already_post_ex_window(self):
+        raw=frame(85)
+        dates=[d.date() for d in raw.index]
+        ledger=cash.Ledger()
+        ex=dates[5]
+        ledger.add("2330.TW",ex,when(ex),None)
+        ledger.add("2330.TW",ex,when(dates[45]),D("0.9"))
+        segment=raw.iloc[10:]
+        result,cuts=cash.signal_frame(segment,"2330.TW","TW",ledger)
+        self.assertIs(result,segment)
+        self.assertEqual(cuts,())
