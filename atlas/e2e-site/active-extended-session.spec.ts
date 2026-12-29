@@ -276,7 +276,9 @@ test('a guest watchlist shows a public post snapshot without starting protected 
   const price = row.getByTestId('board-extended-quote');
   await expect(price).toContainText('盤後快照 132.75');
   await expect(price).toHaveAttribute('title', /18:58紐約/);
-  await expect(row.getByText('盤後價需登入才會即時更新')).toBeVisible();
+  await expect(page.locator('.wb-list-notes')).toContainText('盤後價需登入才會即時更新');
+  await expect(row.getByText('盤後價需登入才會即時更新')).toHaveCount(0);
+  await expect(row).toHaveAccessibleName(/盤後價需登入才會即時更新/);
   await page.clock.fastForward(61_000);
   await expect(price).toContainText('盤後快照 132.75');
   expect(protectedRequests).toBe(0);

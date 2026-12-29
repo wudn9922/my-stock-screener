@@ -94,6 +94,7 @@ export function WatchlistSessionSpark({
         className={'wb-spark ' + watchlistSparkTone(change, path?.trend ?? history?.trend, !!path)}
         viewBox="0 0 72 24"
         role="img"
+        id={descriptionId}
         aria-label={note}
       >
         {(path?.line || (!path && history?.points)) && (
@@ -101,7 +102,7 @@ export function WatchlistSessionSpark({
         )}
         {path?.last && <circle cx={path.last[0]} cy={path.last[1]} r="1.6" />}
       </svg>
-      <small id={descriptionId}>{caption}</small>
+      {caption !== '近半年日線' && <small>{caption}</small>}
       {path && shownTime !== undefined && <time className="wb-spark-time" dateTime={new Date(shownTime * 1000).toISOString()}>{capturedAt.slice(5)}</time>}
     </span>
   );

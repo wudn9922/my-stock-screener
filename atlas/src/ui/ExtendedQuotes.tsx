@@ -144,8 +144,8 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
     return () => { clearTimeout(expiry); onPostPrice(null); };
   }, [onPostPrice, postPrice, until]);
   const modeName = (current?.mode ?? value?.mode) === 'pre' ? '盤前' : '盤後';
-  const signIn = signedOut && (current || (value?.mode === 'post' && headlineUntil !== null))
-    ? <small className={compact ? 'wb-extended-login' : 'ws-extended-login'}>{modeName}價需登入才會即時更新</small> : null;
+  const signIn = !compact && signedOut && (current || (value?.mode === 'post' && headlineUntil !== null))
+    ? <small className="ws-extended-login">{modeName}價需登入才會即時更新</small> : null;
   if (!value) return signIn;
   if (compact && current && (value.mode !== current.mode || value.asOf < current.start || value.asOf > now)) return signIn;
   if (!compact && headlineUntil === null) return <><button type="button" className="ws-extended-line" data-testid="extended-quotes-toggle"

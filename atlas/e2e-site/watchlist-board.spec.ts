@@ -46,7 +46,8 @@ test('without lists the board opens on LINE 熱門 with quotes, and explains the
   await expect(rows(page).first().locator('.wb-change')).toHaveText(/^▲ \d+\.\d{2}%$/);
   await expect(rows(page).nth(2).locator('.wb-change')).toHaveText(/^▼ \d+\.\d{2}%$/);
   await expect(rows(page).first().locator('polyline')).toHaveAttribute('points', /^0\.0,/);
-  await expect(rows(page).first().locator('.wb-spark-cell small')).toHaveText(/^(分時走勢|近半年日線)$/);
+  await expect(rows(page).first().getByRole('img')).toHaveAccessibleName(/分時走勢|近半年日線/);
+  await expect(board(page).getByText('預設走勢：近半年日線', { exact: false })).toBeVisible();
   expect(requested).toEqual(expect.arrayContaining(['NVDA', 'AAPL']));
   await expect(board(page).getByRole('group', { name: '主要指數' })).toHaveCount(0);
 
@@ -521,8 +522,11 @@ test('LINE six-month fallback colors follow six-month movement, even opposite to
     await expect(orcl.locator('.wb-change')).toHaveText('▲ 4.00%');
     await expect(meta.locator('.wb-spark.up polyline')).toHaveCount(1);
     await expect(orcl.locator('.wb-spark.down polyline')).toHaveCount(1);
-    await expect(meta.getByText('近半年日線')).toBeVisible();
-    await expect(orcl.getByText('近半年日線')).toBeVisible();
+    await expect(board(page).getByText('預設走勢：近半年日線', { exact: true })).toBeVisible();
+    for (const row of [meta, orcl]) {
+      await expect(row.getByText('近半年日線', { exact: true })).toHaveCount(0);
+      await expect(row.getByRole('img')).toHaveAccessibleName(/近半年日線/);
+    }
     if (width === 390 && testInfo.project.name.startsWith('desktop-')) {
       const screenshot = 'pwa-atlas-b18-wl1-' + width + '.png';
       await page.screenshot({ path: testInfo.outputPath(screenshot) });
@@ -646,7 +650,11 @@ test('LINE watchlist: every row draws the open session, then the same daily line
     for (const symbol of symbols) {
       const row = rows(page).filter({ hasText: symbol });
       await expect(row.locator('.wb-quote b')).toHaveText(rowsAtClose[symbol].close.toFixed(2));
-      await expect(row.locator('.wb-spark-cell small')).toHaveText(caption);
+      await expect(row.getByRole('img')).toHaveAccessibleName(new RegExp(caption));
+      if (caption === '近半年日線') {
+        await expect(board(page).locator('.wb-list-notes')).toContainText(caption);
+        await expect(row.locator('.wb-spark-cell small')).toHaveCount(0);
+      } else await expect(row.locator('.wb-spark-cell small')).toHaveText(caption);
       await expect(row.locator('.wb-spark-time')).toHaveCount(time);
       await expect(row.locator('svg.wb-spark polyline')).toBeAttached();
     }
