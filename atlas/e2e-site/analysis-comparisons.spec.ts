@@ -620,7 +620,7 @@ test('native disclosure keeps its accessible name and keyboard behavior (Batch 1
   } }));
   await page.goto('./?page=watchlist');
   const events = page.locator('details.upcoming-events');
-  const summary = events.locator('summary');
+  const summary = events.locator(':scope > summary');
   await expect(summary).toBeVisible();
   await expect(summary).toHaveAccessibleName('未來 14 天事件');
   const icon = await summary.evaluate(el => {
