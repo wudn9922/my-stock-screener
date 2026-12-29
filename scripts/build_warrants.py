@@ -249,7 +249,9 @@ def _read_exchange_json(url, *, allow_twse=False):
                 or exc.msg.startswith("Unterminated string")
                 or (exc.msg == "Expecting value"
                     and tail in {"t", "tr", "tru", "f", "fa", "fal", "fals", "n", "nu", "nul", "-"})
-                or (exc.msg == "Invalid \\uXXXX escape" and re.fullmatch(r"\\?u[0-9a-fA-F]{0,3}", tail))
+                or (exc.msg == "Invalid \\uXXXX escape" and re.fullmatch(r"\\?u[0-9a-fA-F]{0,4}", tail))
+                or (exc.msg == "Expecting ',' delimiter" and re.fullmatch(r"\.|[eE][+-]?", tail)
+                    and exc.pos > 0 and body[exc.pos - 1].isdigit())
             )
             if not truncated:
                 raise

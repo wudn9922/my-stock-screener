@@ -347,6 +347,8 @@ class WarrantTests(unittest.TestCase):
             ("unfinished string", exchange_response(b'[{"name":"open')),
             ("unfinished literal", exchange_response(b'[{"value":tru')),
             ("unfinished escape", exchange_response(b'[{"value":"\\u5')),
+            ("escape without closing quote", exchange_response(b'[{"value":"\\u532f')),
+            ("unfinished exponent", exchange_response(b'[{"value":1e+')),
         ):
             with self.subTest(label=label):
                 opener = Mock()
