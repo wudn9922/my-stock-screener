@@ -50,6 +50,24 @@ FORMER_QUOTE_STALE_PERCENT = 20
 
 
 @dataclass(frozen=True)
+class PublicationWindow:
+    """UTC producer slot and delivery deadline, not a delay from market close."""
+
+    slot: time
+    deadline: time
+    weekdays: frozenset[int]
+
+    def due_at(self, close):
+        day = close.astimezone(timezone.utc).date()
+        for offset in range(8):
+            candidate = day + timedelta(days=offset)
+            slot = datetime.combine(candidate, self.slot, tzinfo=timezone.utc)
+            if candidate.weekday() in self.weekdays and close <= slot:
+                return datetime.combine(candidate, self.deadline, tzinfo=timezone.utc)
+        raise ValueError("找不到下一個資料發布時段")
+
+
+@dataclass(frozen=True)
 class Source:
     id: str
     name: str
@@ -65,6 +83,7 @@ class Source:
     counts_field: str = ""
     source_status_field: str = ""
     weekly_observation: bool = False
+    publication_window: PublicationWindow | None = None
 
 
 # The daily report and full-market universe publish around 23:20-23:40 Taipei (15:20-15:40Z):
@@ -72,6 +91,21 @@ class Source:
 # ~20h after its close. Grace covers that schedule with slack, so normal timing is not "late".
 TW_PIPELINE_MINUTES = 12 * 60
 US_PIPELINE_MINUTES = 22 * 60
+# schedule.yml: 08:47Z slot (external delivery 09:00Z); latest.json and
+# themes.json published around 09:30-09:35Z (e.g. 52489119811, Dec 29).
+# The independent schedule-us-saturday.yml refreshes US rows and themes
+# only, so non-US indices wait for the next regular daily report.
+DAILY_REPORT_DEADLINE_UTC = time(11, 0)
+DAILY_REPORT_WINDOW = PublicationWindow(guard.DAILY.utc_time, DAILY_REPORT_DEADLINE_UTC, guard.DAILY.weekdays)
+US_DAILY_REPORT_WINDOW = replace(DAILY_REPORT_WINDOW, weekdays=frozenset(range(7)))
+# universe-full.yml follows successful daily publication; the Taiwan
+# warning is normally published around 10:00Z (52267461662, Dec 28).
+# Give the downstream run until 12:00Z, including a reasonable buffer.
+TW_WARNING_WINDOW = replace(DAILY_REPORT_WINDOW, deadline=time(12, 0))
+# Its Mon-Sat 03:17Z backup can already publish the previous US session:
+# Dec 29 warning generated at 04:17Z, universe completed at 04:31Z.
+# 06:00Z allows the 90-minute build plus delay; no need to wait until night.
+US_WARNING_WINDOW = PublicationWindow(time(3, 17), time(6, 0), frozenset(range(6)))
 # Chips runs at 19:41 Taipei with a 45-minute job budget. Allow until
 # 21:30 (eight hours after the ordinary close) for the daily sources.
 CHIPS_PIPELINE_MINUTES = 8 * 60
@@ -94,22 +128,22 @@ SOURCES = (
     Source("breakouts-us", "美股突破", "US", "breakouts.json", "markets.us.asOf|asOf", 6, 7, "weekly", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
     Source("breadth-tw", "台股市場寬度", "TW", "breadth.json", "markets.tw.asOf", publish_minutes=TW_PIPELINE_MINUTES),
     Source("breadth-us", "美股市場寬度", "US", "breadth.json", "markets.us.asOf", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
-    # These cards must report the actual gap from the last completed US session,
-    # not the prior session while the scheduled publisher is still in its grace period.
-    Source("themes-us", "美股題材", "US", "themes.json", "asOf", calendar="XNYS", publish_minutes=0),
+    Source("themes-us", "美股題材", "US", "themes.json", "asOf",
+           calendar="XNYS", publication_window=US_DAILY_REPORT_WINDOW),
     Source("nightly-market-slices", "晚間市場指標（寬度／突破／RS）", "TW", "nightly-market-slices.json", "asOf",
            publish_minutes=4 * 60 + 30),
     Source("breakout-warning-tw", "台股突破達成率警示", "TW", "breakout-warning.json", "markets.tw.asOf",
-           stale_after=1, publish_minutes=0),
+           publication_window=TW_WARNING_WINDOW),
     Source("breakout-warning-us", "美股突破達成率警示", "US", "breakout-warning.json", "markets.us.asOf",
-           calendar="XNYS", publish_minutes=0),
+           calendar="XNYS", publication_window=US_WARNING_WINDOW),
     Source("themes-tw", "台股題材", "TW", "themes-tw.json", "asOf", publish_minutes=TW_PIPELINE_MINUTES),
     # FRED posts a session's yields after the next close; the site reads them in the runs of the following UTC morning
     Source("rates", "利率（FRED）", "全球", "rates.json", "asOf", 1, 3, calendar="XNYS", publish_minutes=12 * 60),
     Source("jp-band", "日債殖利率帶（月度擬合）", "全球", "jp-rates.json", "monthlyFit.asOf",
            26, 32, "monthly", "XTKS", source_status_field="monthlyFit.status"),
     *(Source("index-" + key, label, "全球", "latest.json", f"worldIndices.{symbol}.asOf",
-             calendar=cal, publish_minutes=6 * 60) for key, label, symbol, cal in (
+             calendar=cal, publication_window=US_DAILY_REPORT_WINDOW if cal == "XNYS" else DAILY_REPORT_WINDOW)
+      for key, label, symbol, cal in (
                  ("us-sp500", "美國標普 500", "^GSPC", "XNYS"), ("us-nasdaq", "美國那斯達克", "^IXIC", "XNYS"),
                  ("us-dow", "美國道瓊工業", "^DJI", "XNYS"), ("uk-ftse", "英國富時 100", "^FTSE", "XLON"),
                  ("de-dax", "德國 DAX", "^GDAXI", "XETR"), ("fr-cac", "法國 CAC 40", "^FCHI", "XPAR"),
@@ -188,13 +222,20 @@ def expected_date(source, now):
     if source.path == research.WORLD_PATH and source.calendar == "24/5":
         is_session = research.cny_market_session if source.id == "world-usdcny" else research.weekday_session
         return research.world_expected_date(now, source.publish_minutes / 60, is_session)
+    return exchange_expectation(source, now)[0]
+
+
+def exchange_expectation(source, now):
+    """Expected exchange session and actual close-to-deadline grace in minutes."""
     cal = calendar_for(source.calendar, now.year)
     today = now.astimezone(cal.tz).date()
     sessions = cal.sessions_in_range(today - timedelta(days=40), today)
     for session in reversed(sessions):
-        available = cal.session_close(session).to_pydatetime() + timedelta(minutes=source.publish_minutes)
+        close = cal.session_close(session).to_pydatetime()
+        available = (source.publication_window.due_at(close) if source.publication_window
+                     else close + timedelta(minutes=source.publish_minutes))
         if available <= now:
-            return session.date().isoformat()
+            return session.date().isoformat(), (available - close) // timedelta(minutes=1)
     raise ValueError("交易日曆找不到已過發布寬限的交易日")
 
 
@@ -467,6 +508,8 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
         if source.weekly_observation:
             due = due_weekly_observations(source, now)
             result["expectedDate"] = due[-1]
+        elif source.publication_window:
+            result["expectedDate"], result["publishGraceMinutes"] = exchange_expectation(source, now)
         else:
             result["expectedDate"] = expected_date(source, now)
         if error:
