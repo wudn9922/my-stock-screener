@@ -153,7 +153,7 @@ def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume
     }
 
 
-def drawing_message(*, ticker, symbol, display_name, label, level, price, direction, timeframe):
+def drawing_message(*, ticker, symbol, display_name, label, level, price, direction, timeframe, cash_note=""):
     up = direction == "breakout_up"
     price = _number(price)
     level = _number(level)
@@ -167,6 +167,8 @@ def drawing_message(*, ticker, symbol, display_name, label, level, price, direct
             text += f"（{(price / level - 1) * 100:+.2f}%）"
         body.append(text)
     body.append(f"週期 {timeframe}")
+    if cash_note:
+        body.append(cash_note)
     return {
         "title": _title("🚨" if up else "⚠️", ticker, display_name, action),
         "body": "｜".join(body),

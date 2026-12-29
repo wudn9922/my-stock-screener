@@ -13,6 +13,7 @@ from breakout_alert.market_clock import (
     completed_market_sessions,
     get_market_decisions,
 )
+from breakout_alert.cash_evidence_reader import PUBLIC_CASH
 from breakout_alert.market_data_provider import (
     MarketDataProvider,
 )
@@ -181,12 +182,22 @@ def fetch_due_quotes(
     )
 
 
+def connect_cash_reader(component, reader):
+    """Production plugins opt in; legacy/injected providers keep their constructor and no I/O."""
+    setter = getattr(type(component), "set_cash_evidence", None)
+    if setter is None:
+        return None
+    setter(component, reader)
+    return reader
+
+
 def run_drawing_alerts(
     store,
     notifier,
     watchlist,
     quotes,
-    due_decisions
+    due_decisions,
+    cash_reader=None
 ):
     # 獨立於均線提醒：任何例外只記錄，不中斷本次執行
     try:
@@ -196,6 +207,7 @@ def run_drawing_alerts(
             store=store,
             notifier=notifier
         )
+        connect_cash_reader(engine, cash_reader)
 
         summary = engine.process(
             watchlist=watchlist,
@@ -397,9 +409,8 @@ def main():
 
     store = SupabaseStore()
     price_provider = PriceProvider()
-    market_data_provider = (
-        MarketDataProvider()
-    )
+    market_data_provider = MarketDataProvider()
+    cash_reader = connect_cash_reader(market_data_provider, PUBLIC_CASH)
     # 手機通知（Web Push）與 Discord 並行；未設定時即為原本的 DiscordNotifier
     notifier = with_web_push(DiscordNotifier(), getattr(store, "user_id", None))
 
@@ -532,7 +543,8 @@ def main():
                     notifier,
                     drawing_watchlist,
                     quotes,
-                    due_decisions
+                    due_decisions,
+                    cash_reader=cash_reader
                 )
 
         result = delivery_result(ma_outcome, drawing_outcome)
