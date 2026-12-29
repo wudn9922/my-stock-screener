@@ -45,7 +45,7 @@ else:
     from universe_eligibility_policy import STALE_TRADING_DAYS
 
 ROOT = Path(__file__).resolve().parents[1]
-STATES = ("ok", "late", "stale", "missing", "retained")
+STATES = ("ok", "partial", "late", "stale", "missing", "retained")
 FORMER_QUOTE_STALE_PERCENT = 20
 
 
@@ -439,6 +439,9 @@ def incomplete_form4_reason(report, day):
     # the pending list separately rather than summing overlapping counts.
     pending_count = len({p["accession"] for p in pending if isinstance(p, dict)
                          and isinstance(p.get("accession"), str) and p["accession"]}) if isinstance(pending, list) else 0
+    index_gap = ((isinstance(coverage, dict) and (coverage.get("reason") == "index-gap" or coverage.get("missingIndexDates")))
+                 or (isinstance(report.get("coverage"), dict) and report["coverage"].get("partialWindow") is True))
+    filing_only = bool(count or pending_count) and not index_gap
     if count:
         cause = f"部分 Form 4 申報尚未取得（已知缺 {count} 筆）"
         if pending_count:
@@ -450,7 +453,7 @@ def incomplete_form4_reason(report, day):
         cause = "部分交易日的 Form 4 索引尚未完成核對"
     else:
         cause = "部分 Form 4 申報尚未核實"
-    return f"{cause}，已核實資料更新至 {date.fromisoformat(day):%m/%d}；未列出不代表沒有買進。"
+    return f"{cause}，已核實資料更新至 {date.fromisoformat(day):%m/%d}；未列出不代表沒有買進。", filing_only
 
 
 def cny_reference_series(document, now):
@@ -1072,12 +1075,24 @@ def upcoming_warning(report, now):
             day = date.fromisoformat(source["through"]).isoformat() if retained else None
         except (OSError, ValueError, TypeError, KeyError):
             return None
-        status = "stale"
-        reason = (f"櫃買注意股歷史沿用至 {day}；其他事件已更新。" if retained
-                  else "櫃買注意股來源未核實，本次不列；其他事件已更新。")
+        status, due, lag = "stale", None, None
+        reason = "櫃買注意股來源未核實，本次不列；其他事件已更新。"
+        if retained:
+            # Use the actual last XTAI close, including on weekends and holidays.
+            calendar = Source("upcoming-events", "", "TW", "", "", publish_minutes=0)
+            try:
+                due = expected_date(calendar, now)
+                built_day = parsed_time(report_doc["generatedAt"]).astimezone(data_status_history.TAIPEI).date().isoformat()
+                if day <= built_day:
+                    lag = lag_days(calendar, day, due)
+                    if lag == 0:
+                        status = "partial"
+            except (KeyError, ValueError, OverflowError):
+                pass  # A missing calendar cannot prove this retained portion is current.
+            reason = f"今天的櫃買注意股公告未能核實，沿用至 {date.fromisoformat(day):%m/%d} 的已驗證資料；其他事件已更新。"
         return dict(id="upcoming-events", name="未來 14 天事件（部分更新）",
-                    market="全球", dataDate=None, generatedAt=report_doc["generatedAt"],
-                    expectedDate=None, lagTradingDays=None, status=status, reason=reason)
+                    market="全球", dataDate=day, generatedAt=report_doc["generatedAt"],
+                    expectedDate=due, lagTradingDays=lag, status=status, reason=reason)
     stamp = None
     if receipt["status"] == "kept":
         try:
@@ -1238,8 +1253,10 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     if insider:
         initial_status = insider["status"]
         incomplete = isinstance(insider_report, dict) and insider_report.get("incomplete") is True and initial_status != "missing"
+        filing_only = False
         if incomplete:
-            explain_issue(insider, incomplete_form4_reason(insider_report, insider["dataDate"]))
+            detail, filing_only = incomplete_form4_reason(insider_report, insider["dataDate"])
+            explain_issue(insider, detail)
         try:
             progress = json.loads((Path(root) / "docs/report" / INSIDER_PROGRESS).read_text())
         except (OSError, ValueError):
@@ -1252,10 +1269,12 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
             else:
                 insider["reason"] += note
         if initial_status == "ok" and (incomplete or note):
-            insider["status"] = "late"
+            pending_only = bool(note) and progress.get("state") == "pending-filings"
+            only_filings = (not incomplete or filing_only) and (not note or pending_only)
+            insider["status"] = "partial" if insider["lagTradingDays"] == 0 and only_filings else "late"
             if history is not None:
                 observed = next(r for r in reversed(history) if r["kind"] == "source" and r["id"] == insider["id"])
-                observed.update(status="late", reasonCode="late-source")
+                observed.update(status=insider["status"], reasonCode="partial-input" if insider["status"] == "partial" else "late-source")
     skipped = insider_report.get("permanentlySkipped404") if isinstance(insider_report, dict) else None
     if insider and isinstance(skipped, list) and skipped:
         insider["reason"] += f"有 {len(skipped)} 份 Form 4 申報超過 7 天仍回傳 404，已永久略過；未列出不代表沒有買進。"

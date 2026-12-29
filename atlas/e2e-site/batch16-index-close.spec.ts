@@ -115,8 +115,9 @@ for (const [signedIn, hasPrint, name] of [
         .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
       if (signedIn) await expect(card.locator('.index-card-change')).toContainText('2.00%');
     }
-    await expect(page.locator('.line-card')).toContainText('此摘要為 2026/12/18 報告');
-    await expect(page.locator('.line-card')).toContainText('未登入時，指數卡片顯示已發布的日 K 封存或日報收盤');
+    const date = page.locator('.line-card').getByText('2026/12/18 報告', { exact: true });
+    await expect(date).toBeVisible();
+    await expect(date).toHaveAttribute('title', /未登入時，指數卡片顯示已發布的日 K 封存或日報收盤/);
     expect(signedIn ? batchRequests() > 0 : batchRequests() === 0).toBe(true);
   });
 }

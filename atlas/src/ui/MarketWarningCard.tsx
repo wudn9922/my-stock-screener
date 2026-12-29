@@ -23,7 +23,7 @@ function stateBands(rows: { date: string }[], active: (i: number) => boolean, co
 }
 type AvailableMarket = Extract<MarketWarnings['markets']['tw'], { asOf: string }>;
 const sourceLabel = (source: 'yahoo' | 'kline-archive' | undefined) => source === 'kline-archive' ? 'GitHub 永久封存（Yahoo 分割調整、未股利還原）' : 'Yahoo 已收盤日線';
-function WarningBody({ data, market, report }: { data: MarketWarnings; market: 'tw' | 'us'; report: AvailableMarket }) {
+function WarningBody({ data, market, report, onInactive }: { data: MarketWarnings; market: 'tw' | 'us'; report: AvailableMarket; onInactive: (inactive: boolean) => void }) {
   const params = data.params, cfg = params.markets[market];
   const [selected, setSelected] = useState(cfg.indices[0]!);
   const [window, setWindow] = useState<5 | 10 | 20 | 60>(params.defaultWindow);
@@ -73,8 +73,12 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
   const drawdown = report.update?.status === 'retained' ? null :
     currentMarketDrawdown(report.indices[cfg.indices[0]!]?.series ?? [], report.asOf);
   const correction = drawdown != null && drawdown >= params.correctionDrop;
+  useEffect(() => {
+    onInactive(correction);
+    return () => onInactive(false);
+  }, [correction, onInactive]);
   return <>
-    <SignalTile signal="warning" value={correction ? '修正中' : `${latest.warning_level} 項亮燈`} alert={correction || latest.warning_level > 0}
+    <SignalTile signal="warning" value={correction ? '修正中' : `${latest.warning_level} 項亮燈`} muted={correction} alert={!correction && latest.warning_level > 0}
       note={correction ? '本警示暫不適用' : `${observed} 項觀察 · ${unknown} 項資料不足`} />
     <button type="button" className="mw-summary" aria-expanded={open} aria-controls={!compact || open ? detailId : undefined} onClick={() => setOpen(value => !value)}>
       <span className="mw-summary-text"><b>多頭末期警示</b><small>{observed} 項觀察 · {unknown} 項資料不足</small></span>
@@ -127,7 +131,7 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
     </div>}
   </>;
 }
-export function MarketWarningCard({ market }: { market: 'tw' | 'us' }) {
+export function MarketWarningCard({ market, onInactive }: { market: 'tw' | 'us'; onInactive: (inactive: boolean) => void }) {
   const [retry, setRetry] = useState(0);
   const [loaded, setLoaded] = useState<{ retry: number; result: WarningsResult }>();
   useEffect(() => {
@@ -139,7 +143,7 @@ export function MarketWarningCard({ market }: { market: 'tw' | 'us' }) {
   const report = result?.data?.markets[market];
   const ready = !!result?.data && !!report && 'asOf' in report;
   return <section className="card market-warning-card" id={signalCardId('warning')} aria-label="多頭末期警示" data-ready={ready ? '' : undefined}><h2>多頭末期警示 <small>{market === 'tw' ? '台股' : '美股'}</small></h2>
-    {result?.data && report ? 'asOf' in report ? <WarningBody key={market} data={result.data} market={market} report={report} /> : <div role="status">
+    {result?.data && report ? 'asOf' in report ? <WarningBody key={market} data={result.data} market={market} report={report} onInactive={onInactive} /> : <div role="status">
       <p className="mw-update-note">本市場未更新：{report.update.reason}。尚無可保留的已發布資料。</p>
       <button type="button" onClick={() => setRetry(value => value + 1)}>重試警示資料</button>
     </div> : <div role="status"><p>{result?.error ?? '載入警示資料…'}</p>

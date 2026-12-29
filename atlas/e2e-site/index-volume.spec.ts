@@ -241,6 +241,12 @@ test('an active market correction qualifies the late-bull score even at zero war
   const note = card.getByText(/目前為修正中，本警示用於多頭末期，暫不適用/);
   await expect(note).toBeVisible();
   await expect(note).toContainText('−25.7%');
+  if (page.viewportSize()!.width >= 1100) {
+    const last = page.getByRole('navigation', { name: '訊號總覽' }).locator(':scope > div').last();
+    await expect(last).toHaveAttribute('data-signal', 'warning');
+    await expect(last.getByRole('button', { name: /本警示暫不適用/ })).toHaveAttribute('data-muted', '');
+    await expect(last.getByRole('button')).not.toHaveAttribute('data-alert', '');
+  }
   await openWarnings(page);
   await expect(card.locator('.mw-score')).toContainText('0 項亮燈');
   await expect(card.locator('.mw-score')).not.toContainText('目前未亮燈');

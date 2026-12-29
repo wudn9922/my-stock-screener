@@ -220,6 +220,16 @@ class SignalOutcomesTests(unittest.TestCase):
         with self.assertRaises(OutputRejected):
             so.evaluate(stamp, "AAPL", dates, dates[20], bars, "^GSPC")
 
+    def test_window_coverage_counts_empty_shards_not_signals_or_unrecorded_sessions(self):
+        batches = [("2026-06-02", []), ("2026-10-29", []), ("2026-11-27", [("AAPL", 1), ("MSFT", 1)]),
+                   ("2026-12-01", [])]
+        for cutoff, expected in [("2026-12-02", (None, None, 0)), ("2026-11-27", ("2026-11-27", "2026-12-01", 2)),
+                                 ("2026-09-27", ("2026-10-29", "2026-12-01", 3)),
+                                 ("2026-06-02", ("2026-06-02", "2026-12-01", 4))]:
+            with self.subTest(cutoff=cutoff):
+                self.assertEqual(so.window_coverage(batches, cutoff),
+                                 dict(zip(("firstDate", "lastDate", "sessions"), expected, strict=True)))
+
     def test_build_preserves_previous_on_missing_ledger_or_bar(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -239,7 +249,10 @@ class SignalOutcomesTests(unittest.TestCase):
                 path.write_text("Date,Open,High,Low,Close,Volume\n" +
                                 "".join(f"{d},50.0000,55.0000,49.0000,50.0000,{volume}\n" for d in dates))
             result = so.build(root, archive)
-            self.assertEqual(result["markets"]["US"]["signals"]["ambush-v1"]["windows"]["3"]["samples"], 1)
+            windows = result["markets"]["US"]["signals"]["ambush-v1"]["windows"]
+            self.assertEqual(windows["3"]["samples"], 1)
+            self.assertEqual(windows["3"]["coverage"], {"firstDate": stamp, "lastDate": stamp, "sessions": 1})
+            self.assertEqual(windows["1"]["coverage"], {"firstDate": None, "lastDate": None, "sessions": 0})
             output = report / "signal-outcomes.json"
             # Individual unavailable signals are left out and counted, not fatal.
             for symbol in ("MSFT",) + tuple(f"S{i:02d}" for i in range(19)):

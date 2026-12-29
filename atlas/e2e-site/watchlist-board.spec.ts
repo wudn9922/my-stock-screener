@@ -309,7 +309,7 @@ test('upcoming events retain the last successful report on 503 after reopening a
   });
   await page.goto('./?page=watchlist');
   const card = page.locator('.upcoming-events');
-  const toggle = card.locator('summary');
+  const toggle = card.locator(':scope > summary');
   const timestamp = (value: string) => card.locator(`time[datetime="${value}"]`);
   const failure = card.getByRole('status').filter({ hasText: '事件更新失敗' });
   // The guest trending board inserts its login prompt above this card as the
@@ -374,7 +374,7 @@ test('upcoming events on 我的 distinguish first failure, valid zero and stale 
     } });
   });
   await page.goto('./?page=console');
-  const card = page.locator('.upcoming-events'), toggle = card.locator('summary');
+  const card = page.locator('.upcoming-events'), toggle = card.locator(':scope > summary');
   await toggle.click();
   await expect(card.getByRole('status')).toContainText('尚無上次成功資料');
   await expect(card.locator('time')).toHaveCount(0);
@@ -727,4 +727,25 @@ test('old daily and extended caches do not flash on the first watchlist screen',
     await expect(row.locator('.wb-quote b')).toHaveText('92.87');
     await expect(row.getByTestId('board-extended-quote')).toHaveCount(0);
   } finally { release(); }
+});
+
+test('upcoming events show localised calendar rows before the collapsed methodology', async ({ page }) => {
+  await mockSite(page);
+  const now = '2026-12-20T15:00:00Z';
+  await page.clock.setFixedTime(new Date(now));
+  await page.route('**/report/upcoming-events.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: now, coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 },
+    events: [{ symbol: null, market: 'US', date: '2026-12-25', kind: 'holiday', detail: '聖誕節', source: 'exchange_calendars' }], moves: {},
+  } }));
+  await page.goto('./?page=watchlist');
+  const card = page.locator('.upcoming-events');
+  await card.locator(':scope > summary').click();
+  const row = card.getByText('聖誕節 · 交易所行事曆', { exact: true }), help = card.locator('.upcoming-event-help');
+  await expect(row).toBeVisible();
+  await expect(card).not.toContainText('exchange_calendars');
+  await expect(help).toHaveJSProperty('open', false);
+  expect(await row.evaluate(el => Boolean(el.compareDocumentPosition(el.closest('.upcoming-events')!.querySelector('.upcoming-event-help')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+  await help.getByText('資料說明').click();
+  await expect(help.getByText(/財報日期涵蓋/)).toBeVisible();
+  await expect(row).toBeVisible();
 });
