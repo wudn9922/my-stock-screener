@@ -157,6 +157,10 @@ export function MonitorSignals(props: SignalsProps) {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const context = getStorageContextKey();
   if (!access.settled) return <p role="status">讀取監控訊號…</p>;
-  if (access.storageMode !== 'cloud') return <p className="wb-empty" role="status">突破／跌破是個人雲端監控資料，僅供已獲雲端授權的帳號查看。</p>;
+  if (access.storageMode !== 'cloud') return <div className="wb-empty">
+    <p role="status">突破／跌破是個人雲端監控資料，僅供已獲雲端授權的帳號查看。</p>
+    {!access.userId && !access.emailAccount &&
+      <button type="button" className="ghost-button" onClick={() => props.navigate({ page: 'console' })}>登入</button>}
+  </div>;
   return <CloudSignals key={context} {...props} />;
 }

@@ -1,20 +1,42 @@
 import { expect, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
-import { archives } from './archive-fixture';
+import { archives, openListActions } from './archive-fixture';
 import { mockSite, dailyBars } from './mocks';
 import { settleLayout } from './layout';
+
+type TickPaint = { label: string; center: number; left: number; right: number; width: number };
+declare global { interface Window { __b42Ticks?: TickPaint[] } }
+
+// Observe native time-axis draw calls only. DPR affects the bitmap size, but fillText coordinates
+// and measureText widths here are CSS pixels; a DOM box alone cannot detect clipped glyphs.
+async function observeTimeAxis(page: Page) {
+  await page.addInitScript(() => {
+    const axis = (ctx: CanvasRenderingContext2D) => ctx.canvas.matches('.chart-host tr:last-child td:nth-child(2) canvas:first-child');
+    const p = CanvasRenderingContext2D.prototype, fill = p.fillRect, text = p.fillText;
+    p.fillRect = function(x, y, w, h) {
+      if (axis(this) && x === 0 && y === 0 && w >= this.canvas.clientWidth && h >= this.canvas.clientHeight) window.__b42Ticks = [];
+      fill.call(this, x, y, w, h);
+    };
+    p.fillText = function(label, x, y, maxWidth) {
+      if (axis(this) && this.textAlign === 'center') {
+        const half = this.measureText(label).width / 2;
+        (window.__b42Ticks ??= []).push({ label, center: x, left: x - half, right: x + half, width: this.canvas.clientWidth });
+      }
+      if (maxWidth === undefined) text.call(this, label, x, y); else text.call(this, label, x, y, maxWidth);
+    };
+  });
+}
 
 async function openSearch(page: Page) {
   const bar = page.locator('.site-topbar');
   const mobile = bar.getByRole('button', { name: '搜尋股票', exact: true });
   const desktop = bar.getByRole('combobox', { name: '搜尋股票', exact: true });
-  await expect(mobile.or(desktop)).toBeVisible();
-  if (await mobile.isVisible()) {
-    await mobile.click();
-    return page.getByRole('dialog', { name: '搜尋股票' }).getByRole('combobox');
-  }
-  await desktop.click();
-  return desktop;
+  // On the compact stock page the ordinary top bar is hidden: the actual stock title opens search.
+  const switchStock = page.locator('.chart-page-host:not([hidden])').getByRole('button', { name: /^切換股票（目前/ });
+  await expect(mobile.or(desktop).or(switchStock).first()).toBeVisible();
+  if (await desktop.isVisible()) { await desktop.click(); return desktop; }
+  if (await mobile.isVisible()) await mobile.click(); else await switchStock.click();
+  return page.getByRole('dialog', { name: '搜尋股票' }).getByRole('combobox');
 }
 
 test('guest opens a bare Taiwan link; the stock and exchange-name survive in one recent result', async ({ page, isMobile }, info) => {
@@ -24,13 +46,22 @@ test('guest opens a bare Taiwan link; the stock and exchange-name survive in one
   await mockSite(page);
   await page.route('**/report/ipo-watch.json', r => r.fulfill({ status: 404 }));
   // Same deterministic OHLC, quote date and device on the comparison commits.
-  const december = (symbol: string) => dailyBars(symbol).map(bar => ({ ...bar, time: bar.time + 77 * 86400 }));
+  const december = (symbol: string) => {
+    const rows = dailyBars(symbol).map(bar => ({ ...bar, time: bar.time + 77 * 86400 }));
+    const last = rows.at(-1)!; // Thursday 12/24; TW holiday on 12/25.
+    return [...rows, ...[4, 5].map(days => ({ ...last, time: last.time + days * 86400 }))];
+  };
   await archives(page, ['2330.TW', '6221.TWO'], december);
+  await observeTimeAxis(page);
   await page.goto('./?page=chart&symbol=2330&tf=1D');
   await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
   await expect(page).toHaveURL(/symbol=2330\.TW/);
   await expect(page.locator('.chart-host[data-has-bars]')).toBeVisible();
   await settleLayout(page);
+  await expect.poll(() => page.evaluate(() => (window.__b42Ticks ?? []).filter(t => t.label).length)).toBeGreaterThan(0);
+  const rightTicks = await page.evaluate(() => (window.__b42Ticks ?? []).filter(t => t.center >= t.width - 35));
+  await info.attach('right-edge-ticks', { body: JSON.stringify(rightTicks), contentType: 'application/json' });
+  console.log('B42 right edge', width, JSON.stringify(rightTicks));
   await page.screenshot({ path: info.outputPath(`batch21-chart-b42-axis-${width}.png`), scale: 'css' });
   const input = await openSearch(page);
   const option = page.getByRole('option').filter({ hasText: /2330/ });
@@ -64,5 +95,60 @@ test('logged out watchlist reaches the signal gate without calling a private mon
   await expect(page.getByRole('status').filter({ hasText: '個人雲端監控資料' })).toBeVisible();
   await settleLayout(page);
   await page.screenshot({ path: info.outputPath(`watchlist-layout-b42-gate-${width}.png`), scale: 'css' });
+  await page.locator('.wb-empty').getByRole('button', { name: '登入', exact: true }).click();
+  await expect(page).toHaveURL(/page=console/);
+  await expect(page.locator('.storage-policy-account')).toContainText('訪客模式');
   expect(calls).toBe(0);
+
+  // Alternative B is a VISUAL proposal only. Its one change is an absent tab;
+  // render it with the real guest board, not a second production auth mode.
+  await page.goto('./?page=watchlist');
+  await source.getByRole('button', { name: 'LINE 熱門', exact: true }).click();
+  const tab = source.getByRole('button', { name: '突破訊號', exact: true });
+  await tab.evaluate(el => { (el as HTMLElement).style.display = 'none'; });
+  await expect(tab).toBeHidden();
+  await settleLayout(page);
+  await page.screenshot({ path: info.outputPath(`watchlist-layout-b42-proposal-B-${width}.png`), scale: 'css' });
+  expect(calls).toBe(0);
+});
+
+test('original empty search shows eight IPO rows instead of the saved list; typing finds the eighth', async ({ page, isMobile }, info) => {
+  await page.setViewportSize({ width: isMobile ? 500 : 1440, height: isMobile ? 900 : 960 });
+  await mockSite(page);
+  // Small, fixed excerpt of the published 12/29 IPO list (including the filings from the report).
+  const companies = [
+    ["ELOS", "Edge Total Intelligence Inc.", "2026-12-28"],
+    ["FFGG", "FF Global Holdings Ltd", "2026-12-23"],
+    ["RIGP", "ReadySpaces Industrial Growth Partners, Inc.", "2026-12-23"],
+    ["FORP", "Forest One Network Enterprise Sdn. Bhd.", "2026-12-23"],
+    ["RZRA", "Rezera Inc.", "2026-12-23"],
+    ["BYOP", "KiNRG, Inc.", "2026-12-23"],
+    ["BLSR", "BluGlass Ltd", "2026-12-21"],
+    ["DDR", "Artios Pharma Ltd", "2026-12-18"],
+  ].map(([symbol, name, filedDate], i) => ({
+    id: 'filing-' + i, name, symbol, filedDate, aliases: [], status: '已申報', exchange: 'Nasdaq',
+    listingDate: null, price: null, checkedAt: '2026-12-29T12:47:36Z', sourceUrl: 'https://www.sec.gov/',
+  }));
+  await page.route('**/report/ipo-watch.json', r => r.fulfill({ json: { version: 1, generatedAt: '2026-12-29T12:47:36Z', companies } }));
+  await page.goto('./?page=watchlist');
+  await openListActions(page);
+  await page.getByRole('button', { name: '建立手動清單', exact: true }).click();
+  await page.getByRole('textbox', { name: '手動清單名稱' }).fill('每日看盤');
+  await page.getByRole('combobox', { name: '手動清單市場' }).selectOption('US');
+  await page.getByRole('textbox', { name: '手動清單股票' }).fill('AAPL,NVDA,MSFT,NVO,TSM,COST');
+  await page.getByRole('button', { name: '套用手動清單', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: '手動清單名稱' })).toHaveCount(0);
+  const input = await openSearch(page);
+  await input.fill('2330');
+  await page.getByRole('option').filter({ hasText: /2330.*台積電/ }).first().click();
+  await expect(page).toHaveURL(/2330\.TW/);
+  const search = await openSearch(page);
+  await expect(page.getByRole('listbox', { name: '搜尋結果' }).getByRole('option').filter({ hasText: '台積電' })).toBeVisible();
+  // Comparison against the original empty-query layout at the same saved list, recent,
+  // 8 filings, clock and two viewports. No CSS or application data is changed for the picture.
+  await expect(page.getByRole('option').filter({ hasText: 'IPO 申報' })).toHaveCount(8);
+  await settleLayout(page);
+  await page.screenshot({ path: info.outputPath(`watchlist-layout-b42-personal-search-${isMobile ? 500 : 1440}.png`), scale: 'css' });
+  await search.fill('DDR');
+  await expect(page.getByRole('option').filter({ hasText: /DDR.*Artios Pharma/ })).toBeVisible();
 });
