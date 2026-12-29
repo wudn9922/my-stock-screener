@@ -208,7 +208,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
         <LineTextCard title={`${data.flag || meta.flag} ${data.name || meta.name} LINE 摘要`}
           text={marketSummary(data.lineText, data.indices)}
           indexTrends={new Map(data.indices.map(index => [index.name, trendPresentation(index.trend, index.trendLabel).text]))}
-          reportDate={summaryDates.join('、') || formatDateTime(report.reportDate, false)} />
+          reportDate={formatDateTime(asOf || report.reportDate, false)} reportDays={summaryDates} />
         {market === 'us' && <NewsDigestCard />}
         <HelpDisclosure label="資料來源">
           <p>資料來源：{sources.length ? sources.join('、') : '每日量化報告'}

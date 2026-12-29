@@ -45,8 +45,8 @@ function Block({ block, trendName }: { block: LineBlock; trendName?: string }) {
 }
 
 /** The report's LINE message, formatted as rows while keeping the original wording. */
-export function LineTextCard({ title, text, reportDate, indexTrends }: {
-  title: string; text: string; reportDate?: string; indexTrends: ReadonlyMap<string, string>;
+export function LineTextCard({ title, text, reportDate, reportDays, indexTrends }: {
+  title: string; text: string; reportDate?: string; reportDays: readonly string[]; indexTrends: ReadonlyMap<string, string>;
 }) {
   const blocks = useMemo(() => parseLineText(text), [text]);
   const structured = hasStructuredRows(blocks);
@@ -80,7 +80,8 @@ export function LineTextCard({ title, text, reportDate, indexTrends }: {
           </button>
         </div>
       </header>
-      {text.trim() && reportDate && reportDate !== '—' && <p className="muted-text" title="未登入時，指數卡片顯示已發布的日 K 封存或日報收盤；有行情權限時可顯示較新的報價。資料日見各卡片。">{reportDate} 報告</p>}
+      {text.trim() && reportDate && reportDate !== '—' && <p className="muted-text" title={'未登入時，指數卡片顯示已發布的日 K 封存或日報收盤；有行情權限時可顯示較新的報價。資料日見各卡片。' +
+        (reportDays.length > 1 ? '本報告涵蓋的指數資料日：' + reportDays.join('、') + '。' : '')}>{reportDate} 報告</p>}
       {!text.trim() ? (
         <p className="muted-text">此市場今日沒有 LINE 摘要。</p>
       ) : structured && !raw ? (

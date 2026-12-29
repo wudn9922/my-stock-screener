@@ -326,7 +326,9 @@ test('single-MA market cards and report summaries show the actual side of MA24',
     await page.goto(`./?page=markets&market=${key}`);
     await expect(page.locator('.index-score').first()).toHaveText('均線 MA24：' + direction);
     await expect(page.locator('.line-card')).toContainText('均線 MA24');
-    await expect(page.locator('.line-card')).toContainText('2026/12/10 報告');
+    const caption = page.locator('.line-card').getByText('2026/12/10 報告', { exact: true });
+    await expect(caption).toBeVisible();
+    if (key === 'eu') await expect(caption).toHaveAttribute('title', '未登入時，指數卡片顯示已發布的日 K 封存或日報收盤；有行情權限時可顯示較新的報價。資料日見各卡片。本報告涵蓋的指數資料日：2026/12/10、2026/10/08。');
     await expect(page.locator('.line-card')).toContainText(direction);
     await expect(page.locator('.line-card')).not.toContainText('多空不明');
   }
