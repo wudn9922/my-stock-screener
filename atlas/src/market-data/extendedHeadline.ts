@@ -4,6 +4,13 @@ import { extendedWindowAt, extendedWindowsFor } from './liveExtendedQuotes';
 import { getMarketProfile, sessionDate } from './MarketProfile';
 import { marketCalendar, type MarketCalendarStore } from './MarketCalendar';
 
+/** Compare the selected trade's New York date with the displayed daily bar, not the browser date. */
+export function extendedSessionAfterDailyClose(asOf: number, dailyDate: string | null | undefined): string | null {
+  if (!dailyDate || !Number.isFinite(asOf)) return null;
+  const day = sessionDate(asOf, getMarketProfile());
+  return day > dailyDate ? day : null;
+}
+
 /** A selected snapshot can be shown in details without qualifying as a chart headline.
  * Use the existing exchange windows (including early closes); never use the age of the
  * regular quote to decide whether New York is still in premarket. */
