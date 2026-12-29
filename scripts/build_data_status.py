@@ -22,6 +22,7 @@ if __package__:
     from . import (artifact_outcomes, data_status_history, financials_audit, ma_selector_health, market_holds, monthly_revenue_outcome,
                    statement_crosscheck, workflow_cadence, workflow_delivery_status)
     from .insider_collection import PROGRESS as INSIDER_PROGRESS, collection_note
+    from . import research_ecb_calendar as ecb
     from . import research_freshness as research
     from . import scheduled_workflow_guard as guard
     from .signal_outcome_coverage import MAX_VERIFICATION_SHARE
@@ -34,6 +35,7 @@ else:
     import market_holds
     import ma_selector_health
     import monthly_revenue_outcome
+    import research_ecb_calendar as ecb
     import research_freshness as research
     import scheduled_workflow_guard as guard
     import statement_crosscheck
@@ -181,6 +183,8 @@ def calendar_for(name, year):
 
 
 def expected_date(source, now):
+    if source.calendar == "TARGET":
+        return ecb.ecb_due_day(now).isoformat()
     if source.path == research.WORLD_PATH and source.calendar == "24/5":
         is_session = research.cny_market_session if source.id == "world-usdcny" else research.weekday_session
         return research.world_expected_date(now, source.publish_minutes / 60, is_session)
@@ -226,9 +230,12 @@ def due_weekly_observations(source, now):
 
 
 def lag_days(source, data_date, expected):
-    cal = calendar_for(source.calendar, date.fromisoformat(expected).year)
     if data_date >= expected:
         return 0
+    if source.calendar == "TARGET":
+        start, end = date.fromisoformat(data_date), date.fromisoformat(expected)
+        return sum(ecb.target_session(start + timedelta(days=i)) for i in range(1, (end - start).days + 1))
+    cal = calendar_for(source.calendar, date.fromisoformat(expected).year)
     sessions = cal.sessions_in_range(date.fromisoformat(data_date) + timedelta(days=1), expected)
     if source.id == "world-usdcny":
         return sum(research.cny_market_session(day.date()) for day in sessions)
@@ -405,7 +412,41 @@ def incomplete_form4_reason(report, day):
     return f"{cause}，已核實資料更新至 {date.fromisoformat(day):%m/%d}；未列出不代表沒有買進。"
 
 
+def cny_reference_series(document, now):
+    """Select the same usable, dated reference series as the quote card; never trust a bare asOf."""
+    series = document.get("series") if isinstance(document, dict) else None
+    asset = series.get("usdcny") if isinstance(series, dict) else None
+    ref = asset.get("cnyReference") if isinstance(asset, dict) else None
+    if (not isinstance(ref, dict) or ref.get("methodVersion") != "research-v1"
+            or ref.get("basis") != ecb.ECB_METHOD or ref.get("unit") != "CNY/USD"
+            or ref.get("status") not in ("ok", "stale")):
+        return None
+    history = ref.get("history")
+    if not isinstance(history, list) or not 1 <= len(history) <= 91:
+        return None
+    prev = ""
+    try:
+        for row in history:
+            if not isinstance(row, list) or len(row) != 2:
+                return None
+            day, price = row
+            if (not isinstance(day, str) or type(price) not in (float, int)
+                    or not math.isfinite(price) or price <= 0 or day <= prev):
+                return None
+            observation = date.fromisoformat(day)
+            if observation.isoformat() != day or not ecb.target_session(observation):
+                return None
+            prev = day
+    except (ValueError, OverflowError):
+        return None
+    return asset if prev == ref.get("asOf") and prev <= ecb.ecb_due_day(now).isoformat() else None
+
+
 def evaluate(source, document, now, *, archive_generated=None, error=None, history=None):
+    cny_asset = cny_reference_series(document, now) if source.id == "world-usdcny" and not error else None
+    if cny_asset is not None:
+        source = replace(source, name="USD/CNY（ECB 參考價）", date_field="series.usdcny.cnyReference.asOf",
+                         calendar="TARGET", publish_minutes=0, source_status_field="")
     result = {"id": source.id, "name": source.name, "market": source.market,
               "path": source.path, "dateField": source.date_field, "type": source.kind,
               "normalDelayTradingDays": source.normal_delay, "staleAfterTradingDays": source.stale_after,
@@ -443,8 +484,9 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
         if (source.source_status_field or source.id == "signal-prices-tw") and (not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
             raise ValueError("來源 asOf 必須是有效的 ISO 日期")
         timestamp = parsed_time(value)
-        day = timestamp.date().isoformat() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else timestamp.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
-        today = now.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
+        zone = ecb.ECB_ZONE if source.calendar == "TARGET" else calendar_for(source.calendar, now.year).tz
+        day = timestamp.date().isoformat() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else timestamp.astimezone(zone).date().isoformat()
+        today = now.astimezone(zone).date().isoformat()
         # us-sec.asOf was the UTC extraction date, not an exchange session label.
         # Disambiguate only when the actual producer timestamp confirms it.
         if source.id == "sec" and "T" not in value:
@@ -542,6 +584,16 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                     # the same trading-day freshness and history code as oil/gold.
                     result["reason"] = research.world_pending_close_note(pending_day) + result["reason"]
             result["reason"] += "依各來源有效資料日判定，整包快照時間不代表該來源更新時間。"
+        if cny_asset is not None:
+            result["reason"] += "依 ECB 參考價及 TARGET 營業日判定。"
+            stalled = cny_asset.get("stalledThrough")
+            # An optional Yahoo diagnostic is not an input to ECB freshness.
+            try:
+                if (isinstance(stalled, str) and date.fromisoformat(stalled).isoformat() == stalled
+                        and isinstance(cny_asset.get("asOf"), str) and cny_asset["asOf"] < stalled <= today):
+                    result["reason"] += "附註（Yahoo）：" + research.cny_stagnation_note(stalled)
+            except ValueError:
+                pass
         if source.id == "signal-prices-tw":
             affected, usable = tw_signal_price_warning(document, day, today, now)
             if affected:
