@@ -160,11 +160,86 @@ def evidence(doc, ticker, now, first, previous):
                           else "source-unconfirmed")
 
 
+def validate_candidate(doc, prior=None):
+    """Validate once per refresh; a malformed/retrograde publication cannot erase cached positives."""
+    if (not isinstance(doc, dict) or doc.get("version") != 1
+            or doc.get("scope") != "positive-evidence-only" or not isinstance(doc.get("sessions"), dict)):
+        raise ValueError("invalid public cash evidence")
+    through = date.fromisoformat(doc["through"])
+    if through.isoformat() != doc["through"] or prior is not None and doc["through"] < prior["through"]:
+        raise ValueError("invalid or retrograde coverage date")
+    for key, rows in doc["sessions"].items():
+        if date.fromisoformat(key).isoformat() != key or key > doc["through"] or not isinstance(rows, list):
+            raise ValueError("invalid cash session")
+        for r in rows:
+            venue = r["venue"]
+            if (venue not in ORIGIN or r.get("source") != ORIGIN[venue] or r.get("session") != key
+                    or datetime.fromisoformat(r["knownAt"]).utcoffset() is None
+                    or not isinstance(r.get("unavailable"), list) or not isinstance(r.get("events"), list)):
+                raise ValueError("invalid cash session receipt")
+            suffix = ".TW" if venue == "TWSE" else ".TWO"
+            tickers = [e["symbol"] for e in r["events"]]
+            tickers.extend(r.get("cleared", ()))
+            for effective, sym in r.get("announced", ()):
+                if date.fromisoformat(effective).isoformat() != effective or effective <= key:
+                    raise ValueError("invalid cash announcement date")
+                tickers.append(sym)
+            if any(not isinstance(s, str) or not STOCK.fullmatch(s) or not s.endswith(suffix) for s in tickers):
+                raise ValueError("invalid cash issuer")
+        if prior is not None and key in prior["sessions"]:
+            old = prior["sessions"][key]
+            if rows[:len(old)] != old:
+                raise ValueError("prior cash evidence was removed or rewritten")
+    if prior is not None:
+        for d in prior["sessions"]:
+            if (through - date.fromisoformat(d)).days <= 800 and d not in doc["sessions"]:
+                raise ValueError("active cash evidence day disappeared")
+    return doc
+
+
+class IssuerIndex:
+    """Index the market tape once, not once per holding per minute.
+
+    Only a ticker's positive receipts and that day's venue availability are
+    needed. The decision code still evaluates original timestamps including
+    historical revisions; no later observation replaces a prior one.
+    """
+    def __init__(self, doc):
+        self.header = {k:doc[k] for k in ("version","scope","through")}
+        self.issuers, self.venues = {}, {}
+        for day, rows in doc["sessions"].items():
+            for row in rows:
+                base = {k:row[k] for k in ("venue","source","session","knownAt","unavailable")}
+                self.venues.setdefault((day, row["venue"]), []).append({**base, "events":[]})
+                relevant = {}
+                def item(symbol):
+                    if symbol not in relevant:
+                        relevant[symbol] = {**base,"events":[],"announced":[],"cleared":[]}
+                    return relevant[symbol]
+                for event in row["events"]:
+                    item(event["symbol"])["events"].append(event)
+                for ex, symbol in row.get("announced", ()):
+                    item(symbol)["announced"].append((ex, symbol))
+                for symbol in row.get("cleared", ()):
+                    item(symbol)["cleared"].append(symbol)
+                for symbol, only in relevant.items():
+                    self.issuers.setdefault(symbol, {}).setdefault(day, []).append(only)
+
+    def view(self, ticker, session):
+        k = session.isoformat()
+        venue = "TPEX" if ticker.endswith(".TWO") else "TWSE"
+        rows = self.issuers.get(ticker, {}).copy()
+        health = self.venues.get((k, venue))
+        if health:
+            rows[k] = [*rows.get(k, ()), *health]
+        return {**self.header,"sessions":rows}
+
+
 class PublicCashReader:
     """One cached public market read per process, independent of number of stocks/rules."""
     def __init__(self, *, fetch=read_bundle, clock=time.monotonic, previous=tw_previous):
         self.fetch, self.clock, self.previous = fetch, clock, previous
-        self.doc, self.after = None, 0.0
+        self.doc, self.index, self.after = None, None, 0.0
         self.lock = threading.Lock()
 
     def read(self, ticker, now, first=None):
@@ -179,19 +254,17 @@ class PublicCashReader:
                 try:
                     candidate = self.fetch()
                     # Do not replace previously good data with an error page or an older publication.
-                    if (candidate.get("version") != 1 or candidate.get("scope") != "positive-evidence-only"
-                            or not isinstance(candidate.get("sessions"), dict)
-                            or self.doc is not None and candidate["through"] < self.doc["through"]):
-                        raise ValueError("invalid public cash evidence")
-                    self.doc = candidate
-                except (OSError, HTTPException, ValueError, AttributeError, KeyError):
+                    validate_candidate(candidate, self.doc)
+                    index = IssuerIndex(candidate)
+                    self.doc, self.index = candidate, index
+                except (OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError):
                     # Last good from earlier days remains useful, but never certifies
                     # that today's calendar is available.
                     pass
-            doc = self.doc
-        if doc is not None:
+            index = self.index
+        if index is not None:
             try:
-                return evidence(doc, ticker, now, first, self.previous)
+                return evidence(index.view(ticker, session), ticker, now, first, self.previous)
             except (ValueError, KeyError, TypeError, InvalidOperation):
                 pass
         return SymbolEvidence(Basis(session, first, (), ()), None, "source-unconfirmed")

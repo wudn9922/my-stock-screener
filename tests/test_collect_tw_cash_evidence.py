@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from urllib.error import HTTPError
 
-from breakout_alert.cash_dividend_basis import basis_for
+from breakout_alert.cash_dividend_basis import SessionBook, basis_for
 from scripts.collect_tw_cash_evidence import collect, install_receipts, listed_universe, previous_market_session, public_receipt, save
 from scripts.tw_cash_decision import TPEX_ANNOUNCEMENTS, TPEX_REFERENCE, TWSE_ANNOUNCEMENTS, TWSE_REFERENCE
 
@@ -101,3 +101,19 @@ class PublicCashReceiptTests(unittest.TestCase):
         self.assertNotIn("LINE", step)
         owner = json.loads((root / ".github/generated-paths.json").read_bytes())
         self.assertIn("docs/report/cash-decision/tw/*.json", owner["owners"]["status"])
+
+    def test_tape_keeps_first_future_notice_not_hundreds_of_copies(self):
+        following=DAY+timedelta(days=1)
+        planned=((following,"1707.TW"),)
+        before=SessionBook("TWSE",PREV,AT-timedelta(days=1),False,(),announced=planned)
+        today=SessionBook("TWSE",DAY,AT,False,(),announced=planned)
+        cleared=SessionBook("TWSE",following,AT+timedelta(days=1),False,(),unchanged=frozenset({"1707.TW"}))
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for b in (before,today,cleared):
+                self.assertTrue(install_receipts(root,b.effective,[(b,[])]))
+            sessions=json.loads((root/"tw-recent.json").read_bytes())["sessions"]
+            self.assertEqual(sessions[PREV.isoformat()][0]["announced"],[[following.isoformat(),"1707.TW"]])
+            self.assertEqual(sessions[DAY.isoformat()][0]["announced"],[])
+            self.assertEqual(sessions[following.isoformat()][0]["cleared"],["1707.TW"])
+            self.assertFalse(install_receipts(root,following,[(cleared,[])]))

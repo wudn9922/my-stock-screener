@@ -894,7 +894,7 @@ def push_alert(notifier, alert, claim=None):
             drawing_key=alert.line.key,
             session_date=alert.plan.decision.session_date,
             session_market=alert.plan.entry.market,
-            **({"cash_note": alert.cash_note} if alert.cash_note else {}),
+            **({"cash_note": alert.cash_note} if getattr(alert, "cash_note", "") else {}),
             **({"claim": claim} if claim is not None else {}),
         )
     except Exception as exc:

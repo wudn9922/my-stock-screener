@@ -391,8 +391,13 @@ class BreakoutEngine:
                 # switch must not masquerade as a crossing in either direction.
                 # An observed real move from above to below can still notify.
                 prior_tag = old_basis.get("tag", "")
-                recovered_today = old_basis.get("todayPending") and old.get("session_date") == decision.session_date
-                if state is not None and (prior_tag != cash_info["tag"] or recovered_today and not cash_info["todayPending"]):
+                # A held-down crossing on an unresolved ex-date is not a
+                # queued order for the next session. Re-read the last real
+                # observed price before evaluating a fresh crossing, even if
+                # the reference is still unavailable on the following date.
+                pending_transition = old_basis.get("todayPending") and (
+                    old.get("session_date") != decision.session_date or not cash_info["todayPending"])
+                if state is not None and (prior_tag != cash_info["tag"] or pending_transition):
                     stamp, historical = old.get("session_date"), safe_float(state.get("last_price"))
                     ratio = (1.0 if stamp == decision.session_date else
                              safe_float(cash_info["previousToCurrent"]) if stamp == cash_info["previousSession"] else None)
