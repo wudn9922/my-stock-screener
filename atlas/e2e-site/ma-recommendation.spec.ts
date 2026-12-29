@@ -5,6 +5,9 @@ import { mockSite } from './mocks';
 import { accessEnvelope } from './account-fixture';
 import { readFileSync } from 'node:fs';
 import { closeStockMenu, openStockMenu } from '../e2e/site-helpers';
+import { archives } from './archive-fixture';
+import { researchFixtureBody } from './research-fixtures';
+import { researchDrawingSymbol } from '../src/market-data/researchIdentity';
 
 // Shape written by ma-selector scripts/build_recommendations.py (synthetic values).
 const recommendation = {
@@ -254,4 +257,68 @@ test('corrected windows show comparable risk metrics and the selector/chart pric
   if (process.env.ATLAS_REVIEW_SCREENSHOT === '1') {
     await page.screenshot({ path: testInfo.outputPath('ma-recommendation-corrected-390.png'), scale: 'css' });
   }
+});
+
+// Real ma-selector VERSION 5 output for ^TWII.
+const version5 = () => JSON.parse(readFileSync(new URL('../tests/fixtures/ma-selector/TWII.version5.json', import.meta.url), 'utf8')) as {
+  ticker: string; ranges: { final: number; candidates: { period: number }[] }[] };
+
+test('an index shows its recommendation and every candidate\'s breakout odds, but a viewer cannot change the shared index MAs', async ({ page }, testInfo) => {
+  await mockSite(page);
+  await archives(page, ['^TWII']);
+  await page.route('**/functions/v1/user-settings', route => route.fulfill({ json: { ok: true, data: [
+    { ticker: '^TWII', ma1: 23, ma2: 62, ma3: 0, ma4: 0, timeframe_mas: null }] } }));
+  await page.route('**/my-stock-screener/report/ma-selector/%5ETWII.json', route => route.fulfill({ json: version5() }));
+  await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
+  await openStockMenu(page);
+  await page.getByTestId('ma-recommendation-toggle').click();
+  const card = page.getByTestId('ma-recommendation'), data = version5(), short = data.ranges[0]!;
+  await expect(card.locator('dd').first()).toContainText(`短 ${short.final}`);
+  await expect(card).toContainText('用在指數還沒有驗證');
+  await expect(card).toContainText('指數均線由管理員設定，這裡只供查看。');
+  await expect(card.getByRole('button', { name: '套用全部建議' })).toBeDisabled();
+  await expect(card.getByRole('button', { name: `套用 SMA ${short.final}`, exact: true })).toBeDisabled();
+  await expect(card.getByRole('link', { name: /在 ma-selector 查看/ })).toHaveAttribute('href', /\?ticker=%5ETWII$/);
+
+  const odds = card.getByTestId('ma-breakout-odds');
+  await expect(odds.locator('table')).toHaveCount(3);
+  await odds.locator('summary').first().click();
+  const table = odds.locator('table').first();
+  await expect(table).toBeVisible();
+  await expect(table.locator('thead th')).toHaveText(['突破後', `★MA${short.final}`, '全體',
+    ...short.candidates.filter(c => c.period !== short.final).map(c => `MA${c.period}`)]);
+  await expect(table.locator('tbody tr')).toHaveCount(19);
+  await expect(table.locator('tbody tr').first().locator('td').first()).toHaveText(/^\d+% \(\d+\)$/);
+  // The pick and 全體 are readable without scrolling, and only the table scrolls sideways.
+  const region = odds.getByRole('region', { name: '短期突破後機率' });
+  const fits = await region.evaluate(element => {
+    const box = element.getBoundingClientRect(), cells = element.querySelectorAll('thead th');
+    return { all: cells[2]!.getBoundingClientRect().right <= box.right + 1, page: document.scrollingElement!.scrollWidth - innerWidth };
+  });
+  expect(fits).toEqual({ all: true, page: 0 });
+  if (process.env.ATLAS_REVIEW_SCREENSHOT === '1') {
+    await odds.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath('ma-odds.png'), scale: 'css' });
+  }
+});
+
+test('gold uses its own recommendation file and its picks apply to that chart only', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/my-stock-screener/report/research/**', route => {
+    const path = new URL(route.request().url()).pathname.split('/research/')[1]!;
+    if (path === 'candles/gold.json') return route.fulfill({ json: { version: 1, symbol: 'CMD-GOLD', interval: '1D', bars: [
+      ['2026-12-09', 4085, 4166, 4083, 4131, 1000], ['2026-12-10', 4131, 4155, 4082, 4120, 1000]] } });
+    const body = JSON.parse(researchFixtureBody(path).toString());
+    if (path === 'world-assets.json') Object.assign(body.series.gold, { status: 'ok', asOf: '2026-12-10', latest: 4120 });
+    return route.fulfill({ json: body });
+  });
+  await page.route('**/my-stock-screener/report/ma-selector/GC%3DF.json', route => route.fulfill({ json: { ...version5(), ticker: 'GC=F' } }));
+  await page.goto('./?page=chart&symbol=' + encodeURIComponent(researchDrawingSymbol('world:CMD-GOLD')) + '&tf=1D');
+  await openStockMenu(page);
+  await page.getByTestId('ma-recommendation-toggle').click();
+  const card = page.getByTestId('ma-recommendation');
+  await expect(card).toContainText('用在商品還沒有驗證');
+  await expect(card.getByRole('link', { name: /在 ma-selector 查看/ })).toHaveAttribute('href', /\?ticker=GC%3DF$/);
+  await card.getByRole('button', { name: '套用全部建議' }).click();
+  await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(version5().ranges.map(range => `SMA ${range.final}`));
 });

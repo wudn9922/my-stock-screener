@@ -8,6 +8,7 @@ import re
 MAX_FILES = 10000
 MAX_BYTES = 1_000_000
 STALE_CALENDAR_DAYS = 100  # 3 monthly shards plus up to 1 week of publication grace.
+VERSIONS = (2, 3, 4, 5)  # 4 adds shortRule, 5 adds breakout odds; both keep every version 3 field.
 TICKER = re.compile(r"^[A-Z0-9][A-Z0-9.-]{0,19}$")
 
 
@@ -47,7 +48,7 @@ def inspect(index, folder, today):
             version = row["version"]
             day = valid_day(row.get("asof"), today)
             if (row.get("ticker") != ticker or row.get("kind") != "SMA" or type(version) is not int
-                    or version not in (2, 3) or day is None):
+                    or version not in VERSIONS or day is None):
                 raise ValueError
         except FileNotFoundError:
             counts["missing"] += 1
@@ -64,7 +65,7 @@ def inspect(index, folder, today):
     return {"indexed": len(expected), "indexInvalid": invalid_index,
             "requested": nonnegative(index.get("requested")), "processed": nonnegative(index.get("processed")),
             "updated": nonnegative(index.get("updated")),
-            "v2": versions[2], "v3": versions[3], "missing": counts["missing"], "invalid": counts["invalid"],
+            "v2": versions[2], "v3": sum(n for version, n in versions.items() if version >= 3), "missing": counts["missing"], "invalid": counts["invalid"],
             "staleIndividual": counts["old"], "oldestBar": min(days).isoformat() if days else None,
             "newestBar": max(days).isoformat() if days else None,
             "oldestReference": min(reference_days).isoformat() if reference_days else None}
@@ -79,7 +80,7 @@ def reason(audit):
     ref_oldest = audit["oldestReference"] or "未知"
     return (f"按月分三批。這一輪要求 {number('requested')} 檔、實際處理 {number('processed')} 檔、"
             f"更新 {number('updated')} 檔；索引有 {number('indexed')} 檔，不等於本輪更新。"
-            f"個股檔案 v2 舊格式 {number('v2')}、v3 {number('v3')}、缺檔／無效 "
+            f"個股檔案 v2 舊格式 {number('v2')}、v3 以上 {number('v3')}、缺檔／無效 "
             f"{number('missing')}／{number('invalid')} 檔。日 K 資料日 {oldest} 至 {latest}，"
             f"已超過 {STALE_CALENDAR_DAYS} 天 {number('staleIndividual')} 檔；"
             f"各檔實際使用的最早基準日 {ref_oldest}。")

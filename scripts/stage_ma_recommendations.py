@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 import shutil
 
-SYMBOL_FILE = re.compile(r"[A-Z0-9][A-Z0-9.\-]{0,31}\.json")
+# `^` and `=`: indices (^TWII) and commodities (GC=F), which index.json does not list.
+SYMBOL_FILE = re.compile(r"[A-Z0-9^][A-Z0-9.\-=]{0,31}\.json")
 INDEX = "index.json"
 DESTINATION = Path("docs/report/ma-selector")
 
