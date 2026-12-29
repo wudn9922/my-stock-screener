@@ -81,11 +81,59 @@ class YuanWorldTests(unittest.TestCase):
         self.assertEqual(self.out.read_bytes(), snapshot)
         self.reference.assert_called_once()
         source = next(s for s in SOURCES if s.id == "world-usdcny")
-        status = evaluate(source, read(self.out), NOW)
-        self.assertIn("Yahoo 市場日 K", source.name)  # Do not label the independent ECB primary quote stale.
+        report = read(self.out)
+        status = evaluate(source, report, NOW)
+        self.assertEqual((status["name"], status["calendar"], status["dataDate"], status["expectedDate"],
+                          status["status"], status["lagTradingDays"]),
+                         ("USD/CNY（ECB 參考價）", "TARGET", "2026-12-24", "2026-12-24", "ok", 0))
+        self.assertIn("附註（Yahoo）", status["reason"])
+        self.assertIn("疑似停滯", status["reason"])
+        # Historical snapshots without a reference retain the complete Yahoo behavior.
+        del report["series"]["usdcny"]["cnyReference"]
+        status = evaluate(source, report, NOW)
+        self.assertIn("Yahoo 市場日 K", status["name"])
         self.assertEqual(status["status"], "stale")
         self.assertIn("疑似停滯", status["reason"])
         self.assertNotIn("來源本次更新失敗", status["reason"])
+
+    def test_ecb_clock_and_stale_yahoo_are_independent(self):
+        source = next(s for s in SOURCES if s.id == "world-usdcny")
+        now = datetime(2026, 12, 29, 4, 28, tzinfo=timezone.utc)  # 12:28 Taipei
+        self.reference.return_value = ECB_FIXTURE.replace(b"2026-12-24", b"2026-12-28")
+        asset = self.run_build([*GOOD, *STUCK], now=now)
+        self.assertEqual(asset["asOf"], "2026-12-18")
+        report = read(self.out)
+        for clock, expected, lag, state in (
+            (now, "2026-12-28", 0, "ok"),
+            (now.replace(hour=14, minute=59), "2026-12-28", 0, "ok"),
+            (now.replace(hour=15, minute=0), "2026-12-29", 1, "ok"),
+            (now.replace(day=30, hour=15), "2026-12-30", 2, "late"),
+            (now.replace(year=2027, month=1, day=4), "2026-12-31", 3, "stale"),
+        ):
+            with self.subTest(clock=clock):
+                row = evaluate(source, report, clock)
+                self.assertEqual((row["dataDate"], row["expectedDate"], row["lagTradingDays"], row["status"]),
+                                 ("2026-12-28", expected, lag, state))
+                self.assertIn("疑似停滯", row["reason"])
+        # A healthy newer Yahoo quote cannot make a retained, old ECB value green.
+        report["series"]["usdcny"].update(asOf="2026-12-31", status="ok")
+        report["series"]["usdcny"]["cnyReference"]["status"] = "stale"
+        self.assertEqual(evaluate(source, report, clock)["status"], "stale")
+
+    def test_unreadable_ecb_reference_uses_original_yahoo_status(self):
+        source = next(s for s in SOURCES if s.id == "world-usdcny")
+        asset = self.run_build([*GOOD, *STUCK])
+        ref = asset["cnyReference"]
+
+        def row(series):
+            return evaluate(source, {"series": {"usdcny": series}}, NOW)
+
+        fallback = row({k: v for k, v in asset.items() if k != "cnyReference"})
+        for invalid in (None, {}, {"asOf": ref["asOf"]}, {**ref, "status": "unavailable"},
+                        {**ref, "history": [[ref["asOf"], None]]}, {**ref, "asOf": "2026-12-23"},
+                        {**ref, "asOf": "2026-12-25", "history": [["2026-12-25", 6.68]]}):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(row({**asset, "cnyReference": invalid}), fallback)
 
     def test_existing_rows_are_only_marked_even_when_yahoo_is_down(self):
         save_csv(self.record, [*GOOD, *STUCK], now=NOW)
@@ -126,6 +174,7 @@ class YuanWorldTests(unittest.TestCase):
     def test_long_spring_festival_uses_open_sessions_not_calendar_age(self):
         before_break = ["2027-02-04", 6.70, 6.71, 6.69, 6.70, 0]
         now = datetime(2027, 2, 15, 9, tzinfo=timezone.utc)
+        self.reference.side_effect = TimeoutError("no ECB fallback input")
         asset = self.run_build([before_break], now=now)
         self.assertEqual(asset["status"], "ok")
         self.assertEqual(asset["marketLateAt"], "2027-02-17T08:00:00+00:00")
