@@ -1,4 +1,5 @@
 import { bareTaiwanCode, normalizedRecent, recentNeedsName } from '../app/recentSearch';
+import { accessState } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
 import { listSnapshot } from '../watchlists/listSnapshot';
 import { watchlistStore } from '../watchlists/store';
@@ -8,7 +9,7 @@ import { loadIpos, matchIpos, type IpoCompany } from '../ipo/ipoWatch';
 import { IpoDetails } from './IpoDetails';
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { ArrowUpRight, Clock, Search, Star, X } from 'lucide-react';
-import { sitePreferences, type RecentSearch } from '../app/sitePreferences';
+import { sitePreferences } from '../app/sitePreferences';
 import { isCanonicalSymbol, isIndexSymbol, MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { displayTicker, stockDisplayName } from './format';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -85,8 +86,8 @@ export function SymbolSearch({
   const [remote, setRemote] = useState<{
     query: string; results: SearchResult[]; failed: boolean; complete: boolean;
   } | null>(null);
-  const [recent, setRecent] = useState<RecentSearch[]>(() => sitePreferences.get().recent);
-  useEffect(() => sitePreferences.subscribe(() => setRecent(sitePreferences.get().recent)), []);
+  const context = useSyncExternalStore(accessState.subscribe, getStorageContextKey, getStorageContextKey);
+  const recent = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get, sitePreferences.get).recent;
   useEffect(() => {
     if (autoFocus) inputRef.current?.focus({ preventScroll: true });
   }, [autoFocus]);
@@ -105,14 +106,13 @@ export function SymbolSearch({
   useEffect(() => {
     if (!open || !recent.some(row => bareTaiwanCode(row.symbol) || recentNeedsName(row))) return;
     let active = true;
-    const context = getStorageContextKey();
     // Use this picker's catalog: the financial stock/peer pickers must not load Taiwan funds.
     const needsFunds = includeTaiwanFunds && recent.some(row => bareTaiwanCode(row.symbol.split('.')[0]!));
     void dataSources().then(module => module.recentSearchDirectory(needsFunds)).then(rows => {
       if (active && getStorageContextKey() === context) sitePreferences.reconcileRecent(rows);
     }, () => undefined);
     return () => { active = false; };
-  }, [open, recent, includeTaiwanFunds]);
+  }, [open, recent, includeTaiwanFunds, context]);
   const trimmed = query.trim();
   useEffect(() => {
     if (!trimmed || unsupportedMainlandSymbol(trimmed)) return;
@@ -149,20 +149,18 @@ export function SymbolSearch({
     symbol: ipo.symbol || ipo.id, name: ipo.name, badge: ipo.status === '已上市' ? 'IPO 已上市' : 'IPO 申報', kind: 'ipo', ipo,
   })), [ipos, trimmed, listedUs]);
   const idle = useMemo(() => {
-    const names = new Map<string, Set<string>>();
-    const members = lists.map(list => {
-      const symbols = (list.kind === 'manual' ? list.symbols : (listSnapshot(list)?.members.map(row => row.symbol) ?? []))
-        .filter(symbol => !unsupportedMainlandSymbol(symbol));
-      for (const symbol of symbols) {
-        const sources = names.get(symbol) ?? new Set<string>();
-        sources.add(list.name);
-        names.set(symbol, sources);
-      }
-      return symbols;
-    });
+    const members = lists.map(list =>
+      (list.kind === 'manual' ? list.symbols : (listSnapshot(list)?.members.map(row => row.symbol) ?? []))
+        .filter(symbol => !unsupportedMainlandSymbol(symbol)));
     // Repair visible legacy rows immediately from the known directory; never infer .TW for an ambiguous code.
     const recents = normalizedRecent(recent.filter(row => !unsupportedMainlandSymbol(row.symbol)), localSymbols);
-    return { ...idleSearchGroups(recents, members, localSymbols), names };
+    const groups = idleSearchGroups(recents, members, localSymbols);
+    // Only allocate membership labels for the five suggestions, not entire rule-list snapshots.
+    const names = new Map(groups.favorites.map(row => [row.symbol, new Set<string>()] as const));
+    members.forEach((symbols, index) => {
+      for (const symbol of symbols) names.get(symbol)?.add(lists[index]!.name);
+    });
+    return { ...groups, names };
   }, [recent, lists, localSymbols]);
   const results = useMemo<SearchResult[]>(() => {
     if (unsupportedMainlandSymbol(trimmed)) return [];
