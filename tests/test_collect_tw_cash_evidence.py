@@ -83,7 +83,10 @@ class PublicCashReceiptTests(unittest.TestCase):
         step = wf.split("- name: Collect licensed cash-event evidence", 1)[1].split("- name:", 1)[0]
         self.assertIn("github.event_name == 'schedule'", step)
         self.assertIn("github.event.schedule == '35 0 * * *'", step)
-        self.assertIn("continue-on-error: true", step)
+        self.assertNotIn("continue-on-error", step)
+        self.assertIn("previous receipts retained", step)
+        self.assertIn("integrity=error", step)
+        self.assertIn("::error::", step)
         self.assertNotIn("LINE", step)
         owner = json.loads((root / ".github/generated-paths.json").read_bytes())
         self.assertIn("docs/report/cash-decision/tw/*.json", owner["owners"]["status"])

@@ -106,13 +106,20 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Collect licensed cash-event evidence (TW 08:35, no delivery)
+        id: cash_evidence
         if: >-
           !cancelled() && github.event_name == 'schedule' && github.event.schedule == '35 0 * * *' &&
           steps.inputs.outcome == 'success'
-        continue-on-error: true
-        # No retry/alternate endpoint on refusal. Do not turn an optional source
-        # outage into a system notice or block any existing data-status output.
-        run: python -m scripts.collect_tw_cash_evidence --archive .cache/kline-archive
+        # A refused source is recorded as unavailable by the collector. A
+        # rejected input keeps the old file, like the independent stock digest.
+        run: |
+          if python -m scripts.collect_tw_cash_evidence --archive .cache/kline-archive; then
+            echo 'integrity=ok' >> "$GITHUB_OUTPUT"
+          else
+            echo 'integrity=error' >> "$GITHUB_OUTPUT"
+            echo '::error::TW cash evidence failed an integrity check. No valid evidence was published.'
+            echo 'TW cash evidence: **integrity error**; previous receipts retained. Other status sources are independent.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Build public stock digest from restored financial and research snapshots
         id: stock_digest
         if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true'

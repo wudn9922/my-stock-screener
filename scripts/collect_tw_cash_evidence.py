@@ -165,6 +165,12 @@ def save(path, day, books):
              else {"version": 1, "session": day.isoformat(), "observations": []})
     if value.get("version") != 1 or value["session"] != day.isoformat() or not isinstance(value["observations"], list):
         raise ValueError("existing evidence cannot be safely extended")
+    # Validate the entire envelope before touching the existing day file.
+    for old in value["observations"]:
+        if not isinstance(old, dict) or old.get("venue") not in SOURCES or old.get("session") != day.isoformat():
+            raise ValueError("corrupt existing cash-event observation")
+        if datetime.fromisoformat(old["knownAt"]).utcoffset() is None or not isinstance(old.get("events"), list):
+            raise ValueError("corrupt existing cash-event evidence")
     changed = False
     for book, failures in books:
         receipt = public_receipt(book, failures)
