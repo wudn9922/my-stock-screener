@@ -990,6 +990,9 @@ class DrawingAlertEngine:
         self.notifier = notifier
         self.fallback_state = None
 
+    def set_cash_evidence(self, reader):
+        self.cash_reader = reader
+
     def load_states(self, now=None):
         """
         讀取每檔的畫線狀態。
