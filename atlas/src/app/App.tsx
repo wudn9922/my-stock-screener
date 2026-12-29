@@ -189,6 +189,7 @@ const cloudTitles: Record<CloudSyncState, string | undefined> = {
   expired: 'LINE 登入已過期，畫線已存在這台裝置；從 LINE 重新開啟即可同步',
 };
 const NO_BARS: BarResult['bars'] = [];
+const dividendCount = (events: readonly { type: string }[]) => events.filter(event => event.type === 'dividend').length;
 const chartRuntime = createChartRuntime();
 const { providers } = chartRuntime;
 const providerLabels: Record<ProviderId, string> = {
@@ -301,6 +302,9 @@ export function App({
     [pe, setPe] = useState<{ symbol: string; price: number | null; day: string | null; figures: PeFigures } | null>(null),
     [quotes, setQuotes] = useState<Record<string, Quote>>({}),
     [eventsStatus, setEventsStatus] = useState('公司事件：模擬資料不提供'),
+    // Viewing only and never saved: a reload always starts from the traded prices.
+    [dividendView, setDividendView] = useState(false),
+    [dividends, setDividends] = useState<{ symbol: string; count: number | null; login?: boolean } | null>(null),
     [sheet, setSheet] = useState<DockTab | null>(null),
     [watchlistDock, setWatchlistDock] = useState(false),
     [help, setHelp] = useState(false),
@@ -372,7 +376,10 @@ export function App({
       setNotice(feedback.text);
       if (provider.getCorporateEvents) {
         const events = await provider.getCorporateEvents(symbol, undefined, abort.signal).catch(() => null);
-        if (!abort.signal.aborted && events?.status === 'available') engine.current?.setCorporateEvents(events.events);
+        if (!abort.signal.aborted && events?.status === 'available') {
+          engine.current?.setCorporateEvents(events.events);
+          setDividends({ symbol, count: dividendCount(events.events) });
+        }
       }
     } catch (error) {
       if (!abort.signal.aborted) setNotice(`${symbol} 更新失敗${currentSeries?.bars.length ? '，保留原有 K 線' : ''}。${error instanceof Error ? error.message : String(error)}`);
@@ -579,6 +586,7 @@ export function App({
     setEventsStatus(
       STATIC_HOSTING && providerId === 'yahoo' ? '公司事件：需要後端' : '公司事件：載入中…',
     );
+    setDividends(null);
     const provider: MarketDataProvider = providers[providerId];
     if (!supportsTimeframe(provider, tf)) {
       store.updateSymbol(symbol, (s) => ({
@@ -638,6 +646,7 @@ export function App({
         }
         if (!provider.getCorporateEvents) {
           setEventsStatus('公司事件：此資料來源不提供');
+          setDividends({ symbol, count: null });
           return;
         }
         void provider
@@ -650,9 +659,13 @@ export function App({
                 : '公司事件：此資料來源不提供',
             );
             if (events.status === 'available') chart.setCorporateEvents(events.events);
+            setDividends({ symbol, count: events.status === 'available' ? dividendCount(events.events) : null });
           })
           .catch((error: unknown) => {
-            if (live) setEventsStatus(isMarketLoginRequired(error) ? '公司事件：登入後可查看' : '公司事件：來源暫時無法使用');
+            if (!live) return;
+            const login = isMarketLoginRequired(error);
+            setEventsStatus(login ? '公司事件：登入後可查看' : '公司事件：來源暫時無法使用');
+            setDividends({ symbol, count: null, login });
           });
       },
       (error) => {
@@ -682,6 +695,19 @@ export function App({
       chart.flushView();
     };
   }, [symbolReady, symbol, tf, providerId, reloadToken, loadHistory, chartContext]);
+  const hasSeries = !!currentSeries;
+  useEffect(() => {
+    const chart = engine.current;
+    if (!chart || !hasSeries) return;
+    chart.setDividendView(dividendView);
+    if (!dividendView || (tf !== '1W' && tf !== '1M')) return;
+    // A week or month with an ex-date needs its days to split the prices before and after it.
+    const abort = new AbortController();
+    void providers[providerId].getBars(symbol, '1D', undefined, abort.signal)
+      .then(daily => { if (!abort.signal.aborted && engine.current === chart) chart.setDividendView(true, daily.bars); })
+      .catch(() => undefined);
+    return () => abort.abort();
+  }, [dividendView, hasSeries, symbol, tf, providerId, sourceLabel]);
   // Header quote (daily change, independent of the chart interval) and P/E.
   useEffect(() => {
     if (!symbolReady) return;
@@ -1183,7 +1209,15 @@ export function App({
     if (store.getSnapshot().app.activeSymbol !== symbol || store.symbol(symbol).preferences.timeframe !== tf) return;
     onStateChange?.(symbol, tf);
   }, [symbolReady, active, symbol, tf, onStateChange, store]);
+  /** Drawings are saved at traded prices, so using them returns the chart to those prices. */
+  const leaveDividendView = () => {
+    if (!dividendView) return;
+    engine.current?.setDividendView(false);
+    setDividendView(false);
+    setNotice('畫線使用實際成交價，已關閉「還原股利」。');
+  };
   const chooseTool = (next: ActiveTool) => {
+    if (next !== 'select') leaveDividendView();
     engine.current?.controller?.setTool(next);
     setTool(next);
     setSheet(null);
@@ -1214,6 +1248,7 @@ export function App({
     }
   };
   const pickDrawing = (id: string) => {
+    leaveDividendView();
     engine.current?.setSelection(id);
     setSelected(id);
   };
@@ -1296,6 +1331,10 @@ export function App({
       symbol={symbol}
       timeframe={tf}
       indicators={activeIndicators}
+      dividends={!isIndex && !asset && providerId !== 'demo' ? {
+        enabled: dividendView, onToggle: () => setDividendView(on => !on),
+        ...(dividends?.symbol === symbol ? { count: dividends.count, login: dividends.login } : {}),
+      } : undefined}
       peHistory={pePaneSupported ? { enabled: pePaneEnabled && pePaneTimeframe(tf), supportedTimeframe: pePaneTimeframe(tf), onToggle: togglePePane } : undefined}
       foreignFlow={foreignFlowSupported ? {
         enabled: foreignFlowEnabled,
@@ -2114,6 +2153,9 @@ export function App({
                 {/* The chart engine owns this node; hide its loading readout without detaching the ref. */}
                 <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
                 <div className="indicator-chips" ref={legendRef}>
+                  {dividendView && currentSeries && dividends?.symbol === symbol && !!dividends.count && (
+                    <span className="dividend-view-tag" data-testid="dividend-view-tag">還原股利</span>
+                  )}
                   {chartIndicators.map((i) => {
                     const repeatedPeriod =
                       i.type !== 'Volume' &&
