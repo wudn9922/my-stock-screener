@@ -105,6 +105,14 @@ jobs:
           path: .cache/kline-archive
           fetch-depth: 1
           persist-credentials: false
+      - name: Collect licensed cash-event evidence (TW 08:35, no delivery)
+        if: >-
+          !cancelled() && github.event_name == 'schedule' && github.event.schedule == '35 0 * * *' &&
+          steps.inputs.outcome == 'success'
+        continue-on-error: true
+        # No retry/alternate endpoint on refusal. Do not turn an optional source
+        # outage into a system notice or block any existing data-status output.
+        run: python -m scripts.collect_tw_cash_evidence --archive .cache/kline-archive
       - name: Build public stock digest from restored financial and research snapshots
         id: stock_digest
         if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true'

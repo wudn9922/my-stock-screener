@@ -1,0 +1,89 @@
+"""No exchange is contacted. Test the production collector, receipt persistence and trigger scope."""
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal as D
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from urllib.error import HTTPError
+
+from breakout_alert.cash_dividend_basis import basis_for
+from scripts.collect_tw_cash_evidence import collect, listed_universe, previous_market_session, public_receipt, save
+from scripts.tw_cash_decision import TPEX_ANNOUNCEMENTS, TPEX_REFERENCE, TWSE_ANNOUNCEMENTS, TWSE_REFERENCE
+
+DAY = date(2026, 12, 30)
+PREV = date(2026, 12, 29)
+AT = datetime(2026, 12, 30, 0, 36, tzinfo=timezone.utc)
+TW_PLAN = {"Code":"1707","Date":"1151230","Exdividend":"息","CashDividend":"1.9"}
+TW_REF = {"證券代號":"1707","最近成交日":"115.12.29","前日收盤價":"78.7","本日開盤競價基準":"76.8"}
+
+
+class PublicCashReceiptTests(unittest.TestCase):
+    def test_ordinary_registry_and_calendar_exclude_noncommon_and_holidays(self):
+        registry = {"version":1, "entries":[{"symbol":"1707.TW","ticker":"1707","market":"TWSE","kind":"stock"},
+                    {"symbol":"0050.TW","ticker":"0050","market":"TWSE","kind":"etf"}]}
+        self.assertEqual(listed_universe(registry), {"1707"})
+        cal = {"validFrom":"2026-12-24","validTo":"2026-12-30",
+               "markets":{"TW":{"sessions":{"2026-12-24":{}, "2026-12-28":{}, "2026-12-29":{}, "2026-12-30":{}}}}}
+        self.assertIsNone(previous_market_session(cal, date(2026, 12, 25)))
+        self.assertEqual(previous_market_session(cal, DAY), PREV)
+
+    def test_reference_denial_makes_known_event_pending_with_no_retry(self):
+        calls = []
+
+        def no_ref(url):
+            calls.append(url)
+            if url == TWSE_ANNOUNCEMENTS:
+                return [TW_PLAN]
+            raise HTTPError(url, 403, "denied", {}, None)
+
+        with tempfile.TemporaryDirectory() as d:
+            result = collect(DAY, PREV, {"1707"}, Path(d), reader=no_ref, clock=lambda: AT)
+        self.assertEqual(calls, [TWSE_ANNOUNCEMENTS, TWSE_REFERENCE, TPEX_ANNOUNCEMENTS, TPEX_REFERENCE])
+        (listed, notes), (otc, _) = result
+        self.assertEqual((listed.events[0].symbol, listed.events[0].amount, listed.events[0].kind),
+                         ("1707.TW", D("1.9"), "pending"))
+        self.assertFalse(listed.complete or otc.complete)
+        self.assertEqual(notes, ["reference:HTTPError"])
+        self.assertEqual(basis_for("1707.TW","TWSE",AT,[PREV,DAY],[listed]).pending, (DAY,))
+
+    def test_same_data_does_not_republish_and_later_revision_cannot_erase_history(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / "2026-12-30.json"
+            data = {TWSE_ANNOUNCEMENTS:[TW_PLAN], TWSE_REFERENCE:[TW_REF], TPEX_ANNOUNCEMENTS:[], TPEX_REFERENCE:[]}
+            first = collect(DAY, PREV, {"1707"}, root, reader=data.__getitem__, clock=lambda: AT)
+            self.assertTrue(save(path, DAY, first))
+            # Generated public record includes attribution, not RAW vendor files.
+            item = public_receipt(*first[0])
+            self.assertEqual(item["source"], "data.gov.tw:89748+11873")
+            self.assertIn("data.gov.tw/license", item["license"])
+            self.assertEqual(item["events"][0]["amount"], "1.9")
+            raw = path.read_bytes()
+            later = AT + timedelta(minutes=2)
+            self.assertFalse(save(path, DAY, collect(DAY, PREV, {"1707"}, root, reader=data.__getitem__, clock=lambda: later)))
+            self.assertEqual(path.read_bytes(), raw)
+            data[TWSE_REFERENCE] = []
+            self.assertTrue(save(path, DAY, collect(DAY, PREV, {"1707"}, root, reader=data.__getitem__, clock=lambda: later)))
+            snaps = json.loads(path.read_bytes())["observations"]
+            self.assertEqual(snaps[0]["knownAt"], AT.isoformat())
+            self.assertEqual((snaps[0]["events"][0]["kind"],snaps[-1]["events"][0]["kind"]), ("cash","pending"))
+
+    def test_corrupt_existing_file_not_replaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "old.json"
+            path.write_text("bad",encoding="utf8")
+            with self.assertRaises(ValueError):
+                save(path, DAY, ())
+            self.assertEqual(path.read_text(encoding="utf8"), "bad")
+
+    def test_collection_uses_only_existing_preopen_slot_and_owns_derived_files(self):
+        root = Path(__file__).resolve().parents[1]
+        wf = (root / ".github/workflows/data-status.yml").read_text(encoding="utf-8")
+        step = wf.split("- name: Collect licensed cash-event evidence", 1)[1].split("- name:", 1)[0]
+        self.assertIn("github.event_name == 'schedule'", step)
+        self.assertIn("github.event.schedule == '35 0 * * *'", step)
+        self.assertIn("continue-on-error: true", step)
+        self.assertNotIn("LINE", step)
+        owner = json.loads((root / ".github/generated-paths.json").read_bytes())
+        self.assertIn("docs/report/cash-decision/tw/*.json", owner["owners"]["status"])
