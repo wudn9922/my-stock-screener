@@ -12,6 +12,7 @@ import { fetchMaRecommendation, recommendedPeriods } from '../report/maRecommend
 import { UNIVERSE_GROUP_KEYS } from '../report/universe';
 import { createWatchlist, type SavedWatchlist } from '../watchlists/model';
 import type { CloudWatchlist } from '../watchlists/cloud';
+import { cloudRestoreSession } from '../watchlists/restore';
 import { watchlistStore } from '../watchlists/store';
 import { watchlistCloudSync } from '../watchlists/sync';
 import {
@@ -151,7 +152,11 @@ export async function deleteList(list: UnifiedList): Promise<void> {
     return;
   }
   if (list.watchlistId) {
+    const context = getStorageContextKey();
+    const access = accessState.getSnapshot();
     await watchlistCloudSync(watchlistStore()).remove(list.watchlistId);
+    if (context === getStorageContextKey() && access.storageMode === 'cloud' && access.userId)
+      cloudRestoreSession.forget(access.userId, list.watchlistId);
     return;
   }
   throw new Error('此清單不能刪除。');
@@ -194,7 +199,7 @@ export function useCloudListCatalog(active: boolean) {
   }, [active, allowed, context, attempt]);
   // Hide the previous identity's rows in the same render, not after a cleanup effect.
   const own = allowed && result?.context === context && result.attempt === attempt ? result : undefined;
-  return { allowed, context, loading: allowed && !own, rows: own?.rows ?? [], error: own?.error,
+  return { allowed, context, userId: access.userId, loading: allowed && !own, rows: own?.rows ?? [], error: own?.error,
     retry: () => { if (own?.error && context === getStorageContextKey()) setAttempt(n => n + 1); } };
 }
 

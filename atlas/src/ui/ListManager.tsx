@@ -13,7 +13,7 @@ import { getStorageContextKey } from '../auth/storage';
 import { watchlistStore } from '../watchlists/store';
 import { watchlistSchema } from '../watchlists/model';
 import type { CloudWatchlist } from '../watchlists/cloud';
-import { cloudRowName, importCloudWatchlists } from '../watchlists/restore';
+import { cloudRestoreSession, cloudRowName, importCloudWatchlists } from '../watchlists/restore';
 import { FixedStockParameters } from './FixedStockParameters';
 import { ALERT_KIND_LABELS, canNotify, listAlertFlags, useAlertSettings, withAllLists, withListAlert, type AlertKind, type AlertSettings } from '../lists/alertSettings';
 import { HelpDisclosure } from './HelpDisclosure';
@@ -92,7 +92,7 @@ export function ListManager({ openChart, navigate, monitored }: { openChart: (op
       {data.error && <p role="alert" className="console-message">分組暫時無法載入：{data.error}</p>}
       {error && <p role="alert" className="console-message">{error}</p>}
       {message && <p role="status" className="console-message">{message}</p>}
-      {catalog.allowed && <CloudCatalog key={catalog.context} catalog={catalog} localLists={data.lists} />}
+      {catalog.allowed && <CloudCatalog key={catalog.context} catalog={catalog} />}
       <section className="list-notify console-card" aria-label="清單通知">
         <h3>通知</h3>
         {serverAlerts ? (
@@ -140,12 +140,11 @@ export function ListManager({ openChart, navigate, monitored }: { openChart: (op
 
 /** Remote-only lists can be seen before importing; an automatic read never
  * replaces a device copy or changes its monitoring/sync configuration. */
-function CloudCatalog({ catalog, localLists }: { catalog: ReturnType<typeof useCloudListCatalog>; localLists: UnifiedList[] }) {
+function CloudCatalog({ catalog }: { catalog: ReturnType<typeof useCloudListCatalog> }) {
   const store = watchlistStore();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const localIds = new Set(localLists.map(list => list.watchlistId).filter(Boolean));
-  const missing = catalog.rows.filter(row => !localIds.has(row.id));
+  const missing = catalog.userId ? cloudRestoreSession.available(catalog.userId, catalog.rows, store) : [];
   const useOnDevice = async (row: CloudWatchlist) => {
     if (busy || catalog.context !== getStorageContextKey()) return;
     setBusy(true);
@@ -176,7 +175,7 @@ function CloudCatalog({ catalog, localLists }: { catalog: ReturnType<typeof useC
             onClick={() => void useOnDevice(row)}>加入這台裝置</button> : <span className="muted">清單格式無法辨識</span>}
         </li>;
       })}
-    </ul> : <p className="muted">{catalog.rows.length ? '雲端清單已列在下方，保留這台裝置的版本。' : '這個帳號還沒有雲端清單。'}</p>}
+    </ul> : <p className="muted">{catalog.rows.length ? '目前沒有需要加入這台裝置的清單。' : '這個帳號還沒有雲端清單。'}</p>}
     {message && <p role="status">{message}</p>}
   </section>;
 }

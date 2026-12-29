@@ -301,13 +301,14 @@ test('list manager automatically shows this account’s cloud lists without repl
   await page.setViewportSize({ width: 390, height: 844 });
   await mockSite(page);
   await mockDeviceAccount(page, false, 'cloud');
-  let reads = 0;
+  let reads = 0, deletions = 0;
   await page.route('**/functions/v1/user-settings', route => {
     const { action, id } = route.request().postDataJSON();
     if (action === 'watchlists.list') {
       if (!id) reads++;
       return route.fulfill({ json: { ok: true, data: [managerCloudRow('長期觀察')] } });
     }
+    if (action === 'watchlists.delete') { deletions++; return route.fulfill({ json: { ok: true, data: null } }); }
     return action === 'groups.list' || action === 'stocks.list'
       ? route.fulfill({ json: { ok: true, data: [] } }) : route.fallback();
   });
@@ -323,6 +324,13 @@ test('list manager automatically shows this account’s cloud lists without repl
   await cloud.getByRole('button', { name: '加入這台裝置' }).click();
   await expect(page.locator('.list-card-name').filter({ hasText: '長期觀察' })).toHaveCount(1);
   await expect(cloud.getByRole('button', { name: '加入這台裝置' })).toHaveCount(0);
+  const localCard = page.locator('.list-card').filter({ has: page.getByText('長期觀察', { exact: true }) });
+  await localCard.locator('summary').click();
+  page.once('dialog', dialog => dialog.accept());
+  await localCard.getByRole('button', { name: '刪除清單', exact: true }).click();
+  await expect(localCard).toHaveCount(0);
+  await expect(cloud.getByRole('button', { name: '加入這台裝置' })).toHaveCount(0);
+  expect(deletions).toBe(1);
   expect(reads).toBe(1);
 });
 
