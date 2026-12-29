@@ -224,7 +224,9 @@ for (const closeSource of ['missing', 'direct', 'history'] as const) test(`NVDA 
   await expect(page.getByTestId('header-quote').locator('b')).toHaveText(regularClose);
   await expect(page.getByTestId('ohlc-header')).toContainText(`C ${regularClose}`);
   const percent = closeSource === 'missing' ? '' : ' -3.74%';
-  await expect(header).toHaveText(`盤後 133.63${percent}（19:59 紐約）`);
+  const time = closeSource === 'missing' ? '12/04 19:59' : '19:59';
+  const closeNote = closeSource === 'missing' ? ' · 12/04 收盤尚未載入' : '';
+  await expect(header).toHaveText(`盤後 133.63${percent}（${time} 紐約）${closeNote}`);
   await header.click();
   const details = page.getByRole('region', { name: '盤前盤後報價', exact: true });
   await expect(details).toContainText('133.63 USD');

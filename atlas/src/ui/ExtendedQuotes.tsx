@@ -12,7 +12,7 @@ import {
 } from "../market-data/extendedQuotes";
 import type { Quote } from "../market-data/MarketDataProvider";
 import { postAxisUntil } from '../chart/PostMarketAxis';
-import { visibleExtendedUntil } from '../market-data/extendedHeadline';
+import { extendedSessionAfterDailyClose, visibleExtendedUntil } from '../market-data/extendedHeadline';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import { getMarketProfile } from '../market-data/MarketProfile';
 import { extendedWindowAt, nextExtendedSnapshotWake } from '../market-data/liveExtendedQuotes';
@@ -104,11 +104,14 @@ function useSnapshot(symbol: string, active: boolean, attempt = 0) {
   return state?.symbol === symbol ? state : null;
 }
 
-export function extendedLineText(value: SelectedExtendedPrice, compact = false, now = Date.now()): string {
+export function extendedLineText(value: SelectedExtendedPrice, compact = false, now = Date.now(), dailyDate?: string | null): string {
+  // Only chart headings carry the displayed daily close; the compact watchlist copy is unchanged.
+  const newerSession = compact ? null : extendedSessionAfterDailyClose(value.asOf, dailyDate);
   const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
-  const historical = date.format(value.asOf * 1000) !== date.format(now);
-  const time = new Intl.DateTimeFormat('zh-TW', { timeZone: 'America/New_York', ...(historical ? { month: '2-digit', day: '2-digit' } as const : {}), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(value.asOf * 1000).replace(/[,\s]+/g, ' ');
-  return `${value.mode === 'pre' ? '盤前' : '盤後'}${value.indicative ? '參考' : ''} ${formatPrice(value.price)}${value.changePercent === undefined ? '' : ` ${formatPercent(value.changePercent)}`}${compact ? ` · ${time}紐約` : `（${time} 紐約）`}`;
+  const showDate = newerSession !== null || date.format(value.asOf * 1000) !== date.format(now);
+  const time = new Intl.DateTimeFormat('zh-TW', { timeZone: 'America/New_York', ...(showDate ? { month: '2-digit', day: '2-digit' } as const : {}), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(value.asOf * 1000).replace(/[,\s]+/g, ' ');
+  const closeNote = newerSession ? ` · ${newerSession.slice(5).replace('-', '/')} 收盤尚未載入` : '';
+  return `${value.mode === 'pre' ? '盤前' : '盤後'}${value.indicative ? '參考' : ''} ${formatPrice(value.price)}${value.changePercent === undefined ? '' : ` ${formatPercent(value.changePercent)}`}${compact ? ` · ${time}紐約` : `（${time} 紐約）`}${closeNote}`;
 }
 
 /** Visible price, not a popup trigger. No valid trade means no placeholder or reserved height. */
@@ -147,7 +150,8 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
   if (compact && current && (value.mode !== current.mode || value.asOf < current.start || value.asOf > now)) return signIn;
   if (!compact && headlineUntil === null) return <><button type="button" className="ws-extended-line" data-testid="extended-quotes-toggle"
     aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{current ? `${current.mode === 'pre' ? '盤前' : '盤後'}待更新 · 查看歷史` : '查看歷史延長時段報價'}</button>{signIn}</>;
-  const text = signedOut ? extendedLineText(value, compact).replace(/^(盤前|盤後)/, '$1快照') : extendedLineText(value, compact);
+  const headline = extendedLineText(value, compact, now * 1000, dailyDate);
+  const text = signedOut ? headline.replace(/^(盤前|盤後)/, '$1快照') : headline;
   if (compact) return <><span className="wb-extended" data-testid="board-extended-quote" title={text + " · " + value.source}>
     <span className="wb-extended-value">{value.mode === 'pre' ? '盤前' : '盤後'}{value.indicative ? '參考' : signedOut ? '快照' : ''} <span>{formatPrice(value.price)}</span>{value.changePercent !== undefined && <span className={value.changePercent > 0 ? 'up' : value.changePercent < 0 ? 'down' : 'flat'}> {formatPercent(value.changePercent)}</span>}</span>
     <time className="wb-extended-time" dateTime={new Date(value.asOf * 1000).toISOString()}>{formatDateTime(value.asOf).slice(5)} 台北</time>
