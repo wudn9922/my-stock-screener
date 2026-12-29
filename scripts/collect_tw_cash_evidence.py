@@ -180,7 +180,15 @@ def collect(day, prev, ordinary, archive, *, reader=fetch, clock=lambda: datetim
 
 
 def public_receipt(book, failures):
-    events = [{k: str(v) for k, v in asdict(x).items() if v is not None} for x in book.events]
+    events = []
+    for x in book.events:
+        # Both adapters only set before_session after matching the actual previous
+        # exchange session and (for TPEx) its separately archived traded price.
+        # A single proof implementation serves Python and the read-only browser;
+        # an unusable reference is published explicitly as null, never 1.
+        factor = x.verified_factor(book.venue, x.before_session)
+        events.append({**{k: str(v) for k, v in asdict(x).items() if v is not None},
+                       "decisionFactor": str(factor) if factor is not None else None})
     return {"venue": book.venue, "session": book.effective.isoformat(),
             "knownAt": book.known_at.astimezone(timezone.utc).isoformat(),
             "complete": book.complete, "source": ORIGINS[book.venue], "license": LICENSE,

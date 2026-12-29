@@ -44,6 +44,13 @@ class FakeStore:
 
 
 class LiveCashDecisionTests(unittest.TestCase):
+    def test_web_factor_is_from_the_same_reference_proof(self):
+        doc, _ = bundle()
+        item = doc["sessions"][DAY.isoformat()][0]["events"][0]
+        self.assertEqual(item["decisionFactor"], "0.95")
+        doc, _ = bundle(kind="pending")
+        self.assertIsNone(doc["sessions"][DAY.isoformat()][0]["events"][0]["decisionFactor"])
+
     def observe(self, ticker, price, doc, old):
         fetch = Mock(return_value=doc)
         rd = PublicCashReader(fetch=fetch,clock=lambda: 1000.,previous=lambda _: PREV)
