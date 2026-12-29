@@ -19,10 +19,33 @@ jobs:
     outputs:
       published: ${{ steps.check.outputs.published }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Checkout upstream script and its imports
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
           persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/upstream_publication.py
+            /scripts/scheduled_workflow_guard.py
+            /scripts/workflow_cadence.py
+      - name: Retry checkout once
+        if: ${{ !cancelled() && steps.checkout.outcome == 'failure' }}
+        timeout-minutes: 3
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/upstream_publication.py
+            /scripts/scheduled_workflow_guard.py
+            /scripts/workflow_cadence.py
       - name: Check that the upstream attempt published
         id: check
         env:
