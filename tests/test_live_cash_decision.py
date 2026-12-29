@@ -148,3 +148,12 @@ class LiveCashDecisionTests(unittest.TestCase):
             self.assertIn("今日除息 1.9 元", msg)
             self.assertIn("96.50｜現價 97.00", msg)
             self.assertLessEqual(len(msg), MESSAGE_MAX_LENGTH)
+
+    def test_malformed_or_retracted_latest_bundle_does_not_erase_last_good_event(self):
+        good, _ = bundle()
+        broken = {**good, "sessions":{DAY.isoformat():[{"venue":"TWSE"}]}}
+        erased = {**good, "sessions":{}}
+        clock = iter((1.,303.,605.))
+        reader = PublicCashReader(fetch=Mock(side_effect=[good,broken,erased]),clock=lambda:next(clock),previous=lambda _:PREV)
+        for _ in range(3):
+            self.assertEqual(reader.read("1707.TW",NOW,PREV).today_cash,D(5))

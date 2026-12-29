@@ -160,6 +160,43 @@ def evidence(doc, ticker, now, first, previous):
                           else "source-unconfirmed")
 
 
+def validate_candidate(doc, prior=None):
+    """Validate once per refresh; a malformed/retrograde publication cannot erase cached positives."""
+    if (not isinstance(doc, dict) or doc.get("version") != 1
+            or doc.get("scope") != "positive-evidence-only" or not isinstance(doc.get("sessions"), dict)):
+        raise ValueError("invalid public cash evidence")
+    through = date.fromisoformat(doc["through"])
+    if through.isoformat() != doc["through"] or prior is not None and doc["through"] < prior["through"]:
+        raise ValueError("invalid or retrograde coverage date")
+    for key, rows in doc["sessions"].items():
+        if date.fromisoformat(key).isoformat() != key or key > doc["through"] or not isinstance(rows, list):
+            raise ValueError("invalid cash session")
+        for r in rows:
+            venue = r["venue"]
+            if (venue not in ORIGIN or r.get("source") != ORIGIN[venue] or r.get("session") != key
+                    or datetime.fromisoformat(r["knownAt"]).utcoffset() is None
+                    or not isinstance(r.get("unavailable"), list) or not isinstance(r.get("events"), list)):
+                raise ValueError("invalid cash session receipt")
+            suffix = ".TW" if venue == "TWSE" else ".TWO"
+            tickers = [e["symbol"] for e in r["events"]]
+            tickers.extend(r.get("cleared", ()))
+            for effective, sym in r.get("announced", ()):
+                if date.fromisoformat(effective).isoformat() != effective or effective <= key:
+                    raise ValueError("invalid cash announcement date")
+                tickers.append(sym)
+            if any(not isinstance(s, str) or not STOCK.fullmatch(s) or not s.endswith(suffix) for s in tickers):
+                raise ValueError("invalid cash issuer")
+        if prior is not None and key in prior["sessions"]:
+            old = prior["sessions"][key]
+            if rows[:len(old)] != old:
+                raise ValueError("prior cash evidence was removed or rewritten")
+    if prior is not None:
+        for d in prior["sessions"]:
+            if (through - date.fromisoformat(d)).days <= 800 and d not in doc["sessions"]:
+                raise ValueError("active cash evidence day disappeared")
+    return doc
+
+
 class PublicCashReader:
     """One cached public market read per process, independent of number of stocks/rules."""
     def __init__(self, *, fetch=read_bundle, clock=time.monotonic, previous=tw_previous):
@@ -179,12 +216,8 @@ class PublicCashReader:
                 try:
                     candidate = self.fetch()
                     # Do not replace previously good data with an error page or an older publication.
-                    if (candidate.get("version") != 1 or candidate.get("scope") != "positive-evidence-only"
-                            or not isinstance(candidate.get("sessions"), dict)
-                            or self.doc is not None and candidate["through"] < self.doc["through"]):
-                        raise ValueError("invalid public cash evidence")
-                    self.doc = candidate
-                except (OSError, HTTPException, ValueError, AttributeError, KeyError):
+                    self.doc = validate_candidate(candidate, self.doc)
+                except (OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError):
                     # Last good from earlier days remains useful, but never certifies
                     # that today's calendar is available.
                     pass
