@@ -27,7 +27,14 @@ export function expiredWarningSummary(date: string | null | undefined, day: numb
   return `上次提醒 ${start}${elapsed}，提醒期已結束${rank == null ? '' : `；目前達成率${low ? '仍偏低' : '已回升'}${percentile}`}`;
 }
 
-export function trendPresentation(trend: string, supplied: string | undefined, fallback: string) {
+export const TREND_TEXT: Record<string, string> = {
+  bull: '多頭',
+  bear: '空頭',
+  neutral: '盤整',
+  unknown: '未判定',
+};
+
+export function trendPresentation(trend: string, supplied: string | undefined, fallback = TREND_TEXT[trend] ?? '未判定') {
   const text = supplied?.trim().replace(/^[^\p{Letter}\p{Number}]+/u, '').trim() || fallback;
   const direction = text.endsWith('空頭走勢') || trend === 'bear' ? '▼'
     : text.endsWith('多頭走勢') || trend === 'bull' ? '▲' : '●';

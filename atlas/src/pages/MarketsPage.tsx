@@ -7,6 +7,7 @@ import type { PageProps } from './pageProps';
 import { ChartAttribution, ReportGate, TrendBadge } from './ReportGate';
 import { MARKET_KEYS, type IndexStatus, type MarketKey, type Report } from '../report/schema';
 import { LineTextCard } from '../ui/LineTextCard';
+import { trendPresentation } from '../ui/marketPresentation';
 import { NewsDigestCard } from '../ui/NewsDigestCard';
 import { BreadthCard } from '../ui/BreadthCard';
 import { BreakoutCard } from '../ui/BreakoutCard';
@@ -205,6 +206,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
         )}
         <LineTextCard title={`${data.flag || meta.flag} ${data.name || meta.name} LINE 摘要`}
           text={marketSummary(data.lineText, data.indices)}
+          indexTrends={new Map(data.indices.map(index => [index.name, trendPresentation(index.trend, index.trendLabel).text]))}
           reportDate={summaryDates.join('、') || formatDateTime(report.reportDate, false)} />
         {market === 'us' && <NewsDigestCard />}
         <HelpDisclosure label="資料來源">
