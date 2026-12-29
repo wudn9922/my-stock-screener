@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 import html
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -213,14 +214,49 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class IncompleteExchangeResponse(ValueError):
+    """A truncated body is retryable, but cannot justify publishing or a verified hold."""
+
+
 def fetch(url, params=None, *, timeout=45, max_bytes=64 * 1024 * 1024):
     request = Request(url, data=urlencode(params).encode() if params is not None else None,
                       headers={"User-Agent": "Atlas Warrant Reference Data", "Accept": "application/json, text/html"})
     with build_opener(NoRedirect()).open(request, timeout=timeout) as response:
-        body = response.read(max_bytes + 1)
+        try:
+            body = response.read(max_bytes + 1)
+        except IncompleteRead:
+            raise IncompleteExchangeResponse("Exchange response was truncated") from None
+        try:
+            advertised = int(getattr(response, "headers", {}).get("Content-Length", ""))
+        except (TypeError, ValueError):
+            advertised = 0
+    if len(body) <= max_bytes and len(body) < advertised:
+        raise IncompleteExchangeResponse("Exchange response was shorter than Content-Length")
     if not body or len(body) > max_bytes:
         raise ValueError("Exchange response is empty or exceeds the size limit")
     return body.decode("utf-8-sig")
+
+
+def _read_exchange_json(url, *, allow_twse=False):
+    def read_json(source):
+        body = fetch(source)
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError as exc:
+            tail = body[exc.pos:]
+            truncated = (
+                exc.pos >= len(body.rstrip())
+                or exc.msg.startswith("Unterminated string")
+                or (exc.msg == "Expecting value"
+                    and tail in {"t", "tr", "tru", "f", "fa", "fal", "fals", "n", "nu", "nul", "-"})
+                or (exc.msg == "Invalid \\uXXXX escape" and re.fullmatch(r"\\?u[0-9a-fA-F]{0,3}", tail))
+            )
+            if not truncated:
+                raise
+            raise IncompleteExchangeResponse("Exchange JSON ended before it was complete") from None
+
+    return tpex_read(read_json, url, wait=sleep, allow_twse=allow_twse,
+                     extra=(IncompleteExchangeResponse, UnicodeDecodeError))
 
 
 def fetch_issuer_names():
@@ -482,7 +518,7 @@ def publish_documents(output, contents, as_of, through, listed=None):
 
 def official_warrant_release(url, market, stage):
     try:
-        return json.loads(tpex_read(fetch, url, wait=sleep, allow_twse=True))
+        return _read_exchange_json(url, allow_twse=True)
     except OSError as exc:
         if transient(exc):
             # The stage labels are set by the caller, not by a response.
@@ -680,7 +716,7 @@ def main(argv=None):
     wanted = {normalize_name(row.underlying_name) for row in warrants}
     for url, (suffix, code_key, name_key) in DIRECTORIES.items():
         try:
-            underlyings.add_official_directory(json.loads(tpex_read(fetch, url, wait=sleep)), suffix, code_key, name_key, wanted)
+            underlyings.add_official_directory(_read_exchange_json(url), suffix, code_key, name_key, wanted)
         except (OSError, ValueError) as exc:
             print(f"Official directory {suffix}: {exc}. Using checked-in directory for this source.", file=sys.stderr)
     previous = read_previous(args.output, as_of)

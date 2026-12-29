@@ -2,6 +2,7 @@ from collections import defaultdict
 from contextlib import chdir, contextmanager, redirect_stderr
 from datetime import date, datetime
 from io import BytesIO, StringIO
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -44,6 +45,12 @@ ISSUER = "元大證券股份有限公司"
 ISSUER_SELECTOR_URL = f"{w.MOPS}/t110sb02"
 ISSUER_SELECTOR = f'<select name="co_id"><option value="9800">{ISSUER}</option></select>'.encode()
 OWNER_PATHS = Path(__file__).resolve().parents[1] / ".github/generated-paths.json"
+
+
+def exchange_response(body, advertised=None):
+    response = BytesIO(body)
+    response.headers = {} if advertised is None else {"Content-Length": str(advertised)}
+    return response
 
 
 def tls_alert(reason):
@@ -328,6 +335,70 @@ class WarrantTests(unittest.TestCase):
                 with self.assertRaises(HTTPError):
                     w.tpex_read(fake, url, wait=Mock(), allow_twse=True)
                 fake.assert_called_once()
+
+    def test_official_release_retries_each_kind_of_truncation(self):
+        complete = json.dumps([TWSE], ensure_ascii=False).encode()
+        chinese_byte = complete.index("聯".encode())
+        for label, response in (
+            ("short length despite valid JSON", exchange_response(b"[]", len(complete))),
+            ("chunked short read", IncompleteRead(b"[")),
+            ("split UTF-8", exchange_response(complete[:chinese_byte + 1])),
+            ("unfinished array", exchange_response(complete[:-1])),
+            ("unfinished string", exchange_response(b'[{"name":"open')),
+            ("unfinished literal", exchange_response(b'[{"value":tru')),
+            ("unfinished escape", exchange_response(b'[{"value":"\\u5')),
+        ):
+            with self.subTest(label=label):
+                opener = Mock()
+                opener.open.side_effect = [response, exchange_response(complete, len(complete))]
+                with (patch.object(w, "build_opener", return_value=opener) as build,
+                      patch.object(w, "sleep") as wait):
+                    self.assertEqual(w.official_warrant_release(w.MASTERS["TWSE"], "TWSE", "master"), [TWSE])
+                self.assertEqual(opener.open.call_count, 2)
+                self.assertTrue(all(isinstance(call.args[0], w.NoRedirect) for call in build.call_args_list))
+                wait.assert_called_once_with(2)
+
+    def test_persistent_truncation_fails_build_after_existing_retry_budget(self):
+        opener = Mock()
+        opener.open.side_effect = [exchange_response(b'[{"name":"open') for _ in range(3)]
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            existing = output / "2454.TW.json"
+            existing.write_text('{"previous":true}')
+            with (patch.object(w, "build_opener", return_value=opener),
+                  patch.object(w, "sleep") as wait,
+                  patch.object(w, "verified_previous_catalogue") as hold):
+                with self.assertRaises(w.IncompleteExchangeResponse):
+                    w.main(["--output", directory, "--allow-verified-hold"])
+            self.assertEqual(existing.read_text(), '{"previous":true}')
+        self.assertEqual(opener.open.call_count, 3)
+        self.assertEqual([call.args for call in wait.call_args_list], [(2,), (5,)])
+        hold.assert_not_called()
+
+    def test_complete_exchange_json_needs_no_retry(self):
+        complete = b'\xef\xbb\xbf[{"name":"warrant"}]'
+        opener = Mock()
+        opener.open.return_value = exchange_response(complete, len(complete))
+        with patch.object(w, "build_opener", return_value=opener), patch.object(w, "sleep") as wait:
+            self.assertEqual(w.official_warrant_release(w.ISSUE_URL, "TPEx", "new listings"), [{"name": "warrant"}])
+        opener.open.assert_called_once()
+        wait.assert_not_called()
+
+    def test_invalid_json_and_oversized_body_are_not_retried(self):
+        # The malformed row is not a partial token or a missing closing delimiter.
+        url = w.MASTERS["TPEx"]
+        opener = Mock()
+        opener.open.return_value = exchange_response(b'[{"value": nope}]')
+        with patch.object(w, "build_opener", return_value=opener), patch.object(w, "sleep") as wait:
+            with self.assertRaises(json.JSONDecodeError):
+                w.official_warrant_release(url, "TPEx", "master")
+        opener.open.assert_called_once()
+        wait.assert_not_called()
+
+        opener.open.return_value = exchange_response(b"12345", 12)
+        with patch.object(w, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(ValueError, "exceeds the size limit"):
+                w.fetch(url, max_bytes=4)
 
     def test_failed_release_never_treats_incomplete_or_expired_files_as_success(self):
         empty = {}
