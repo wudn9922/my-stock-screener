@@ -59,6 +59,11 @@ test('guest opens a bare Taiwan link; the stock and exchange-name survive in one
   await expect(page.locator('.chart-host[data-has-bars]')).toBeVisible();
   await settleLayout(page);
   await expect.poll(() => page.evaluate(() => (window.__b42Ticks ?? []).filter(t => t.label).length)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => (window.__b42Ticks ?? [])
+    .filter(t => t.label && t.left < t.width && t.right > t.width + 0.1).map(t => t.label))).toEqual([]);
+  // Measured before this change: the 1440px layout fits the 2027 label (933.35 of 936px).
+  // A blanket removal of year ticks cannot make this acceptance pass.
+  if (!isMobile) await expect.poll(() => page.evaluate(() => (window.__b42Ticks ?? []).map(t => t.label))).toContain('2027');
   const rightTicks = await page.evaluate(() => (window.__b42Ticks ?? []).filter(t => t.center >= t.width - 35));
   await info.attach('right-edge-ticks', { body: JSON.stringify(rightTicks), contentType: 'application/json' });
   console.log('B42 right edge', width, JSON.stringify(rightTicks));
