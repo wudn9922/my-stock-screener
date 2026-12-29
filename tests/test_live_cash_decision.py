@@ -1,4 +1,5 @@
 """Real MA and alert-state code, with an offline public receipt and fake deliveries."""
+from copy import deepcopy
 from datetime import date, datetime, timezone
 from decimal import Decimal as D
 from pathlib import Path
@@ -10,7 +11,7 @@ import unittest
 import pandas as pd
 
 from breakout_alert.breakout_engine import BreakoutEngine
-from breakout_alert.cash_evidence_reader import PublicCashReader
+from breakout_alert.cash_evidence_reader import IssuerIndex, PublicCashReader
 from breakout_alert.drawing_alerts import MESSAGE_MAX_LENGTH, annotate_packed, pack_alert_messages
 from breakout_alert.market_data_provider import MarketDataProvider
 from breakout_alert.web_push import drawing_message
@@ -130,7 +131,8 @@ class LiveCashDecisionTests(unittest.TestCase):
         doc["sessions"] = {PREV.isoformat():[{"session":PREV.isoformat(),"venue":"TWSE","source":ORIGINS["TWSE"],
                             "knownAt":"2026-12-29T00:35:00+00:00","events":[],"unavailable":[],
                             "announced":[[DAY.isoformat(),"1707.TW"]]}]}
-        rd = PublicCashReader(fetch=lambda:doc,clock=lambda:1,previous=lambda _:PREV)
+        ticks = iter((1.,1.,1.,302.))
+        rd = PublicCashReader(fetch=lambda:deepcopy(doc),clock=lambda:next(ticks),previous=lambda _:PREV)
         self.assertTrue(rd.read("1707.TW",NOW,PREV).today_pending)
         self.assertFalse(rd.read("2382.TW",NOW,PREV).today_pending)
         self.assertFalse(rd.read("1707.TW",NOW.replace(day=29),PREV).today_pending)
@@ -157,3 +159,19 @@ class LiveCashDecisionTests(unittest.TestCase):
         reader = PublicCashReader(fetch=Mock(side_effect=[good,broken,erased]),clock=lambda:next(clock),previous=lambda _:PREV)
         for _ in range(3):
             self.assertEqual(reader.read("1707.TW",NOW,PREV).today_cash,D(5))
+
+    def test_per_holding_lookups_do_not_rescan_other_issuers_or_years(self):
+        doc,_=bundle()
+        day=DAY.isoformat()
+        row=doc["sessions"][day][0]
+        row["announced"]=[["2027-01-05","2382.TW"]]
+        idx=IssuerIndex(doc)
+        single=idx.view("1707.TW",DAY)["sessions"][day]
+        self.assertEqual(sum(len(r["events"]) for r in single),1)
+        self.assertFalse(any(r.get("announced") for r in single))
+        other=idx.view("2382.TW",DAY)["sessions"][day]
+        self.assertEqual(sum(len(r["events"]) for r in other),0)
+        self.assertTrue(any(r.get("announced") for r in other))
+        unrelated=idx.view("2330.TW",DAY)["sessions"]
+        self.assertEqual(list(unrelated),[day])
+        self.assertFalse(any(r["events"] or r.get("announced") for r in unrelated[day]))

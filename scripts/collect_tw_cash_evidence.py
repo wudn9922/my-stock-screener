@@ -255,10 +255,15 @@ def compact_live(path, current, session):
     # Retain no-action evidence only for preannounced tickers. Thus an omitted
     # ticker in a partial source never proves a cancellation, but two validated
     # same-day feeds can clear a previously proposed action.
-    hinted = {sym for k, prev in sessions.items() if k < session.isoformat()
-              for r in prev for date_s, sym in r.get("announced", ()) if date_s == session.isoformat()}
+    # A positive future notice persists independently of later missing snapshots.
+    # Store its first receipt instead of reprinting every future ticker hundreds
+    # of times across an 800-day tape. Preserve every actual fact/correction.
+    earlier = {(d, sym) for k, prev in sessions.items() if k < session.isoformat()
+               for r in prev for d, sym in r.get("announced", ())}
+    hinted = {sym for d, sym in earlier if d == session.isoformat()}
     records = [{**{k: row[k] for k in ("venue","session","knownAt","source","events","unavailable")},
-                "announced": row.get("announced", []), "cleared": sorted(hinted & set(row["unchanged"]))}
+                "announced": [a for a in row.get("announced", []) if tuple(a) not in earlier],
+                "cleared": sorted(hinted & set(row["unchanged"]))}
                for row in rows["observations"]]
     key = session.isoformat()
     if key in sessions and records[:len(sessions[key])] != sessions[key]:
