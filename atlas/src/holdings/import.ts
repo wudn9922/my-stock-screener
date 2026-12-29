@@ -19,6 +19,8 @@ export interface ImportSymbol {
 export interface ImportTable {
   headers: string[];
   rows: string[][];
+  /** Physical line in the upload/paste, including any preamble and blank lines. */
+  lines?: number[];
   fingerprint: string;
   transactions: boolean;
 }
@@ -69,13 +71,15 @@ export function parseNumber(input: string, positive = false): string {
   return decimalText(value);
 }
 /** RFC-style quoted CSV; quoted newlines remain in their own cell. */
-function delimited(text: string, separator: string): string[][] {
+function delimited(text: string, separator: string, lines?: number[]): string[][] {
   const rows: string[][] = [];
+  let physical = 1, start = 1;
   let row: string[] = [],
     cell = '',
     quoted = false;
   for (let i = 0; i < text.length; i++) {
     const char = text[i]!;
+    if (char === '\n') physical++;
     if (char === '"' && (quoted || cell.trim() === '')) {
       if (quoted && text[i + 1] === '"') {
         cell += '"';
@@ -86,15 +90,16 @@ function delimited(text: string, separator: string): string[][] {
       cell = '';
       if (row.length > IMPORT_LIMITS.columns * 3) throw new Error('表格欄數過多');
       if (char === '\n') {
-        if (row.some(Boolean)) rows.push(row);
+        if (row.some(Boolean)) { rows.push(row); lines?.push(start); }
         row = [];
+        start = physical;
         if (rows.length > IMPORT_LIMITS.rows) throw new Error('表格列數過多');
       }
     } else if (char !== '\r') cell += char;
   }
   if (quoted) throw new Error('引號尚未結束，請檢查表格格式');
   row.push(normalize(cell));
-  if (row.some(Boolean)) rows.push(row);
+  if (row.some(Boolean)) { rows.push(row); lines?.push(start); }
   return rows;
 }
 /** Repair only a UNIQUE grouping consistent with a numeric header and valid thousands. */
@@ -119,28 +124,35 @@ function repairThousands(row: string[], headers: string[]): string[] {
   walk(0, 0, []);
   return visits <= 5000 && solutions.length === 1 ? solutions[0]! : row;
 }
-export function parseText(text: string): string[][] {
+export function parseText(text: string, lines?: number[]): string[][] {
   if (new TextEncoder().encode(text).length > IMPORT_LIMITS.bytes) throw new Error('檔案或文字超過 8 MB');
   const normalized = text.normalize('NFKC');
   const first = normalized.split(/\r?\n/).find((line) => line.trim()) ?? '';
-  if (first.includes('\t')) return delimited(normalized, '\t');
+  if (first.includes('\t')) return delimited(normalized, '\t', lines);
   if (first.includes(',')) {
-    const rows = delimited(normalized, ',');
+    const rows = delimited(normalized, ',', lines);
     return rows.map((row, index) => (index ? repairThousands(row, rows[0]!) : row));
   }
   return normalized
     .split(/\r?\n/)
-    .filter((line) => line.trim())
-    .map((line) => line.trim().split(/ {2,}/).map(normalize));
+    .flatMap((line, index) => {
+      if (!line.trim()) return [];
+      lines?.push(index + 1);
+      return [line.trim().split(/ {2,}/).map(normalize)];
+    });
 }
-export async function makeTable(input: unknown[][]): Promise<ImportTable> {
+export function makeTextTable(text: string): Promise<ImportTable> {
+  const lines: number[] = [];
+  return makeTable(parseText(text, lines), lines);
+}
+export async function makeTable(input: unknown[][], physical?: readonly number[]): Promise<ImportTable> {
   if (!input.length || input.length > IMPORT_LIMITS.rows || input.some((row) => row.length > IMPORT_LIMITS.columns))
     throw new Error('表格為空或超過大小限制');
-  const rows = input
-    .map((row) =>
-      row.map((cell) => (cell instanceof Date ? cell.toISOString().slice(0, 10) : normalize(String(cell ?? '')))),
-    )
-    .filter((row) => row.some(Boolean));
+  const nonempty = input.map((row, i) => ({
+    line: physical?.[i] ?? i + 1,
+    cells: row.map((cell) => (cell instanceof Date ? cell.toISOString().slice(0, 10) : normalize(String(cell ?? '')))),
+  })).filter(({ cells }) => cells.some(Boolean));
+  const rows = nonempty.map(({ cells }) => cells);
   // Some broker exports start with a title. Keep only recognized header lines; never log titles.
   const index = rows
     .slice(0, 20)
@@ -156,6 +168,7 @@ export async function makeTable(input: unknown[][]): Promise<ImportTable> {
   return {
     headers,
     rows: body,
+    lines: nonempty.slice(Math.max(0, index) + 1).map(({ line }) => line),
     fingerprint,
     transactions: ['symbol', 'quantity', 'action', 'tradedate'].every((key) => keys.includes(key)),
   };
@@ -252,7 +265,7 @@ export function previewSnapshot(
       /* Invalid cells stay visible and editable; no input appears in errors. */
     }
     const row = validatePreviewRow(
-      { line: index + 2, symbol: cells[mapping.symbol] ?? '', quantity, averageCost, errors: [], skip: false },
+      { line: table.lines?.[index] ?? index + 2, symbol: cells[mapping.symbol] ?? '', quantity, averageCost, errors: [], skip: false },
       account,
       directory,
     );
@@ -284,7 +297,7 @@ export function previewTransactions(
     return Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value ? value : null;
   };
   const ordered = table.rows
-    .map((cells, i) => ({ cells, line: i + 2, date: date(cells) }))
+    .map((cells, i) => ({ cells, line: table.lines?.[i] ?? i + 2, date: date(cells) }))
     .sort((a, b) => (a.date ?? '').localeCompare(b.date ?? '') || a.line - b.line);
   for (const entry of ordered) {
     const get = (key: string) => entry.cells[index[key] ?? -1] ?? '';
@@ -382,6 +395,47 @@ export function previewHoldings(rows: PreviewRow[], account: HoldingAccount, sou
     );
 }
 
+type ImportPosition = Pick<Holding, 'symbol' | 'quantity' | 'averageCost'>;
+export interface ImportDifference {
+  symbol: string;
+  kind: '新增' | '加碼' | '減碼' | '移除';
+  quantity: string;
+  /** Cost of the sold shares. A replacement already releases this amount into estimated cash. */
+  releasedCost: string;
+}
+export function compareImport(current: readonly ImportPosition[], next: readonly ImportPosition[]) {
+  const before = new Map(current.map(row => [row.symbol, row]));
+  const after = new Map(next.map(row => [row.symbol, row]));
+  const differences: ImportDifference[] = [];
+  let purchase = new Money(0), knownPurchase = true;
+  for (const symbol of new Set([...before.keys(), ...after.keys()])) {
+    const old = before.get(symbol), row = after.get(symbol);
+    const delta = new Money(row?.quantity ?? 0).minus(old?.quantity ?? 0);
+    if (delta.isZero()) continue;
+    if (delta.gt(0)) {
+      // Imported prices are *position averages*, not the price of the incremental purchase.
+      const cost = new Money(row!.quantity).times(row!.averageCost)
+        .minus(new Money(old?.quantity ?? 0).times(old?.averageCost ?? 0));
+      if (cost.gt(0)) purchase = purchase.plus(cost); else knownPurchase = false;
+    }
+    differences.push({ symbol, kind: delta.gt(0) ? old ? '加碼' : '新增' : row ? '減碼' : '移除',
+      quantity: decimalText(delta.abs()), releasedCost: delta.lt(0) ? decimalText(delta.abs().times(old!.averageCost)) : '0' });
+  }
+  return { differences, purchase: knownPurchase ? decimalText(purchase) : null };
+}
+export function salePreview(change: ImportDifference, price: string) {
+  if (change.kind !== '減碼' && change.kind !== '移除') return null;
+  try {
+    const gross = new Money(parseNumber(price, true)).times(change.quantity);
+    return { gross: decimalText(gross), realized: decimalText(gross.minus(change.releasedCost)) };
+  } catch { return null; }
+}
+export function importQuantity(account: HoldingAccount, value: string) {
+  const q = new Money(value);
+  return account.kind === 'tw-broker' && q.mod(1000).isZero() ? decimalText(q.div(1000)) + ' 張'
+    : value + (account.kind === 'crypto-exchange' ? ' 幣' : ' 股');
+}
+
 /** Inspect central-directory sizes BEFORE decompression; reject encrypted/oversized archives. */
 export function checkXlsx(buffer: ArrayBuffer) {
   const view = new DataView(buffer);
@@ -426,7 +480,7 @@ export async function readHoldingFile(file: File): Promise<ImportTable> {
       } catch {
         text = new TextDecoder('big5', { fatal: true }).decode(buffer);
       }
-    return await makeTable(parseText(text));
+    return await makeTextTable(text);
   } catch {
     throw new Error('無法解析檔案。請使用 8 MB 以內的 CSV／XLSX，或直接貼上表格文字。');
   }

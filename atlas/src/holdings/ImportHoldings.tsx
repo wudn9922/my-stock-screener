@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   detectMapping,
-  makeTable,
-  parseText,
+  makeTextTable,
+  compareImport, importQuantity, salePreview,
   previewErrors,
   previewHoldings,
   previewSnapshot,
@@ -14,16 +14,25 @@ import {
   type ImportTable,
   type PreviewRow,
 } from './import';
-import { HOLDINGS_LIMITS, decimalText, type ColumnMapping, type Holding, type HoldingAccount } from './model';
+import { HOLDINGS_LIMITS, Money, decimalText, formatAmount, type ColumnMapping, type Holding, type HoldingAccount } from './model';
 
 interface Props {
   account: HoldingAccount;
   directory: ImportSymbol[];
   initial?: Holding[];
+  previous?: readonly Holding[];
+  closes?: Readonly<Record<string, string>>;
+  availableCash?: string | null;
+  /** A funded manual account has no broker statement to settle a sale. */
+  manualCash?: boolean;
   onCancel: () => void;
   onSave: (account: HoldingAccount, holdings: Holding[]) => Promise<void>;
 }
-export function ImportHoldings({ account, directory, initial, onCancel, onSave }: Props) {
+export function ImportHoldings({ account, directory, initial, previous = [], closes = {}, availableCash, manualCash = false, onCancel, onSave }: Props) {
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => { section.current?.scrollIntoView?.({ block: 'start' }); }, []);
+  const [prices, setPrices] = useState<Record<string, string>>({});
+  const [corrections, setCorrections] = useState<Record<string, boolean>>({});
   const [text, setText] = useState(''),
     [table, setTable] = useState<ImportTable | null>(null);
   const [mapping, setMapping] = useState<ColumnMapping | null>(null),
@@ -113,6 +122,14 @@ export function ImportHoldings({ account, directory, initial, onCancel, onSave }
     );
   const included = preview?.rows.filter((row) => !row.skip) ?? [];
   const invalid = preview ? previewErrors(preview.rows) : true;
+  const comparison = preview && !invalid && !initial ? compareImport(previous, included) : null;
+  const shortfall = comparison?.purchase != null && availableCash != null && new Money(comparison.purchase).gt(availableCash)
+    && new Money(comparison.purchase).gt(0) ? decimalText(new Money(comparison.purchase).minus(availableCash)) : null;
+  const reviewKey = (symbol: string, quantity: string) => symbol + ':' + quantity;
+  // The existing replace API intentionally preserves its cash ledger. Never confirm a sale as
+  // booked, or perform two independent writes that can leave a partial account on another device.
+  const needsSettlement = manualCash && comparison?.differences.some(change =>
+    (change.kind === '減碼' || change.kind === '移除') && !corrections[reviewKey(change.symbol,change.quantity)]);
   const duplicates = new Set(included.map((row) => row.symbol)).size !== included.length;
   const columns = (key: 'symbol' | 'quantity' | 'average' | 'total', title: string, required = false) => (
     <label>
@@ -140,7 +157,7 @@ export function ImportHoldings({ account, directory, initial, onCancel, onSave }
     </label>
   );
   return (
-    <section className="console-card holdings-import" aria-label="匯入持股">
+    <section ref={section} className="console-card holdings-import" aria-label="匯入持股">
       <div className="holdings-toolbar">
         <h3>
           {initial ? '修正持股' : '匯入持股'} · {account.name}
@@ -190,7 +207,7 @@ export function ImportHoldings({ account, directory, initial, onCancel, onSave }
             onClick={() => {
               setSource('paste');
               void run(async () => {
-                accept(await makeTable(parseText(text)));
+                accept(await makeTextTable(text));
                 setText('');
               });
             }}
@@ -276,6 +293,32 @@ export function ImportHoldings({ account, directory, initial, onCancel, onSave }
               同一帳戶有重複代號，請合併數量與成本，或略過重複列。
             </p>
           )}
+          {comparison && comparison.differences.length > 0 && <section className="holdings-changes" aria-label="這次持股變化">
+            <h4>這次持股變化</h4>
+            <ul>{comparison.differences.map(change => {
+              const sale = change.kind === '減碼' || change.kind === '移除';
+              const key = reviewKey(change.symbol,change.quantity);
+              const price = prices[key] ?? closes[change.symbol] ?? '';
+              const result = salePreview(change,price);
+              const name = directory.find(row => row.symbol === change.symbol)?.name;
+              return <li key={key}>
+                <p>{change.symbol.replace(/\.TWO?$/, '')} {name} {change.kind} {importQuantity(account,change.quantity)}</p>
+                {sale && manualCash && <>
+                  <label className="holdings-check"><input type="checkbox" checked={!!corrections[key]}
+                    onChange={event => setCorrections(prev => ({ ...prev, [key]: event.target.checked }))} />
+                    這不是賣出，只修正庫存</label>
+                  {!corrections[key] && <>
+                    <label>賣出價（{account.currency}）<input aria-label={change.symbol + ' 賣出價'} inputMode="decimal"
+                      value={price} onChange={event => setPrices(prev => ({ ...prev, [key]:event.target.value }))} /></label>
+                    {result ? <p>賣出收入 {formatAmount(result.gross)}；扣除成本後，已實現損益 {formatAmount(result.realized)} {account.currency}（未扣稅費）</p>
+                      : <p>請填實際賣出價；有最近收盤價時會先帶入供核對。</p>}
+                  </>}
+                </>}
+              </li>;
+            })}</ul>
+            {shortfall !== null && <p role="note">按匯入成本估算，買進金額超過可用現金 {formatAmount(shortfall)} {account.currency}，仍可匯入。</p>}
+            {needsSettlement && <p role="note">以上是試算，尚未變更持股或現金。目前無法一起儲存賣款和庫存；若確實賣出，請先保留原持股，不要選「只修正庫存」。</p>}
+          </section>}
           <div className="holdings-preview">
             {preview.rows.map((row: PreviewRow, i) => (
               <fieldset key={i} className={row.errors.length && !row.skip ? 'holdings-invalid' : ''}>
@@ -299,7 +342,7 @@ export function ImportHoldings({ account, directory, initial, onCancel, onSave }
                   <label>
                     代號
                     <input
-                      aria-label={`第 ${i + 1} 列代號`}
+                      aria-label={`第 ${row.line} 列代號`}
                       disabled={row.skip}
                       autoComplete="off"
                       spellCheck={false}
@@ -310,7 +353,7 @@ export function ImportHoldings({ account, directory, initial, onCancel, onSave }
                   <label>
                     股數／幣數
                     <input
-                      aria-label={`第 ${i + 1} 列股數`}
+                      aria-label={`第 ${row.line} 列股數`}
                       disabled={row.skip}
                       inputMode="decimal"
                       autoComplete="off"
@@ -321,7 +364,7 @@ export function ImportHoldings({ account, directory, initial, onCancel, onSave }
                   <label>
                     平均成本（{account.currency}）
                     <input
-                      aria-label={`第 ${i + 1} 列均價`}
+                      aria-label={`第 ${row.line} 列均價`}
                       disabled={row.skip}
                       inputMode="decimal"
                       autoComplete="off"
@@ -348,7 +391,7 @@ export function ImportHoldings({ account, directory, initial, onCancel, onSave }
                 rows: [
                   ...preview.rows,
                   {
-                    line: preview.rows.length + 1,
+                    line: Math.max(0, ...preview.rows.map(row => row.line), ...preview.skipped.map(row => row.line)) + 1,
                     symbol: '',
                     quantity: '',
                     averageCost: '',
@@ -388,7 +431,7 @@ export function ImportHoldings({ account, directory, initial, onCancel, onSave }
           <button
             type="button"
             className="primary-button"
-            disabled={busy || invalid || (preview.warnings.length > 0 && !ack) || (!included.length && !emptyAck)}
+            disabled={busy || invalid || !!needsSettlement || (preview.warnings.length > 0 && !ack) || (!included.length && !emptyAck)}
             onClick={() =>
               void run(async () => {
                 const validMapping =

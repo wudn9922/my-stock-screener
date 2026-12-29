@@ -441,6 +441,99 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           </div>
         </>
       )}
+      {visibleMessage && <p role="status">{visibleMessage}</p>}
+      {selected && (
+        <>
+          <div className="holdings-toolbar">
+            <button
+              type="button"
+              className="primary-button"
+              disabled={sinopacReadOnly || blocked || !directory?.length || editing || creating || connecting}
+              onClick={() => {
+                setDraft(null);
+                setEditing(true);
+                setInitial(undefined);
+              }}
+            >
+              匯入持股
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={sinopacReadOnly || blocked || !directory?.length || editing || creating || connecting}
+              onClick={() => {
+                setDraft(null);
+                setEditing(true);
+                setInitial(selected?.holdings);
+              }}
+            >
+              修正持股
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              disabled={blocked || editing || connecting}
+              onClick={() => {
+                if (!selected || !confirm('刪除此帳戶、全部持股及該帳戶的庫存變更歷史？此操作無法復原。')) return;
+                setBusy(true);
+                const removed = selected.account.id;
+                const unlink = statementLinked
+                  ? holdingsContextApi(getStorageContextKey(), 'holdings.statement.unlink', { accountId: removed })
+                  : Promise.resolve();
+                void unlink
+                  .then(() => {
+                    if (selectedStatementKey) rememberStatementResult(selectedStatementKey, null);
+                    return store.removeAccount(removed);
+                  })
+                  .then(() => {
+                    visibility.update((current) => forgetAccount(current, removed));
+                    setEditing(false);
+                    setDraft(null);
+                  })
+                  .catch(() => setError('刪除未完成，請重新載入持股後重試。'))
+                  .finally(() => {
+                    setBusy(false);
+                    if (statementLinked) setStatementRefresh((n) => n + 1);
+                  });
+              }}
+            >
+              刪除帳戶
+            </button>
+            <a href="#holdings-account-settings" onClick={event => {
+              event.preventDefault(); globalThis.document.getElementById('holdings-account-settings')?.focus();
+            }}>本金與帳戶設定</a>
+          </div>
+        </>
+      )}
+      {editing && importAccount && directory && (draft || !sinopacReadOnly) && (
+        <ImportHoldings
+          key={importAccount.id}
+          account={importAccount}
+          directory={directory}
+          initial={initial}
+          previous={draft ? [] : selected?.holdings}
+          closes={Object.fromEntries(closingRows.filter(row => row.holding.accountId === importAccount.id
+            && row.quote && !row.quote.liveState).map(row => [row.holding.symbol, row.quote!.price]))}
+          availableCash={draft || !selected ? undefined : (shared && sharesCapital(selected.account.currency)
+            ? principalGroups.get('TWD')?.cash
+            : accountPrincipal(selected.account, rowsOf(selected.account.id), pendingAccounts,cashLedgers.get(selected.account.id),evaluated)?.cash)}
+          manualCash={!draft && !initial && selected?.account.kind !== 'crypto-exchange'
+            && !!(selected?.account.principal || selected && shared?.sharing.includes(selected))
+            && !statementLinked && !!selected && !cashLedgers.has(selected.account.id)}
+          onCancel={() => {
+            setEditing(false);
+            setDraft(null);
+          }}
+          onSave={async (account, holdings) => {
+            await store.replace(account, holdings);
+            setSessionView(account.id);
+            setDraft(null);
+            setEditing(false);
+            setError('');
+            setMessage({ context, accountId:account.id, text:'已取代此帳戶持股。' });
+          }}
+        />
+      )}
       {quotesBusy && shownAccounts.length > 0 && (
         <p role="status" className="holdings-muted">
           讀取報價中，保留上次數值…
@@ -582,7 +675,6 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           accounts={document.accounts.map(entry => entry.account)} cloud={access.storageMode === 'cloud'} />}
       {snapshot.error && <p role="alert">{snapshot.error}</p>}
       {error && <p role="alert">{error}</p>}
-      {visibleMessage && <p role="status">{visibleMessage}</p>}
       <div className="holdings-toolbar">
         <button
           className="primary-button"
@@ -847,66 +939,6 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         </p>
       )}
       {!directory && !directoryError && <p role="status">載入股票目錄中…</p>}
-      {selected && (
-        <>
-          <div className="holdings-toolbar">
-            <button
-              type="button"
-              className="primary-button"
-              disabled={sinopacReadOnly || blocked || !directory?.length || editing || creating || connecting}
-              onClick={() => {
-                setDraft(null);
-                setEditing(true);
-                setInitial(undefined);
-              }}
-            >
-              匯入持股
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              disabled={sinopacReadOnly || blocked || !directory?.length || editing || creating || connecting}
-              onClick={() => {
-                setDraft(null);
-                setEditing(true);
-                setInitial(selected?.holdings);
-              }}
-            >
-              修正持股
-            </button>
-            <button
-              type="button"
-              className="text-button"
-              disabled={blocked || editing || connecting}
-              onClick={() => {
-                if (!selected || !confirm('刪除此帳戶、全部持股及該帳戶的庫存變更歷史？此操作無法復原。')) return;
-                setBusy(true);
-                const removed = selected.account.id;
-                const unlink = statementLinked
-                  ? holdingsContextApi(getStorageContextKey(), 'holdings.statement.unlink', { accountId: removed })
-                  : Promise.resolve();
-                void unlink
-                  .then(() => {
-                    if (selectedStatementKey) rememberStatementResult(selectedStatementKey, null);
-                    return store.removeAccount(removed);
-                  })
-                  .then(() => {
-                    visibility.update((current) => forgetAccount(current, removed));
-                    setEditing(false);
-                    setDraft(null);
-                  })
-                  .catch(() => setError('刪除未完成，請重新載入持股後重試。'))
-                  .finally(() => {
-                    setBusy(false);
-                    if (statementLinked) setStatementRefresh((n) => n + 1);
-                  });
-              }}
-            >
-              刪除帳戶
-            </button>
-          </div>
-        </>
-      )}
       {connecting && draft && (
         <MexcPanel
           key={draft.id}
@@ -931,31 +963,11 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           disabled={snapshot.loading || !!snapshot.error || busy || editing || creating}
         />
       )}
-      {editing && importAccount && directory && (draft || !sinopacReadOnly) && (
-        <ImportHoldings
-          key={importAccount.id}
-          account={importAccount}
-          directory={directory}
-          initial={initial}
-          onCancel={() => {
-            setEditing(false);
-            setDraft(null);
-          }}
-          onSave={async (account, holdings) => {
-            await store.replace(account, holdings);
-            setSessionView(account.id);
-            setDraft(null);
-            setEditing(false);
-            setError('');
-            setMessage('已取代此帳戶持股。');
-          }}
-        />
-      )}
       {document.accounts.length > 0 && !selected && (
         <p className="holdings-muted">目前顯示全部帳號。要匯入、修正、刪除或調整隱藏規則，請先在「持股帳戶」選擇單一帳戶。</p>
       )}
       {selected && (
-        <section className="console-card" aria-label="帳戶設定">
+        <section id="holdings-account-settings" tabIndex={-1} className="console-card" aria-label="帳戶設定">
           <PrincipalSettings key={selected.account.id + ':' + (selected.account.principal ?? '')} account={selected.account}
             sharedFrom={shared?.sharing.includes(selected) ? shared.owner.account.name : undefined}
             alsoSet={sharesCapital(selected.account.currency) && selected.account.principal !== undefined

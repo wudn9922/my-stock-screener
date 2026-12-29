@@ -71,7 +71,7 @@ test('guest paste previews errors, supports correction/skip, shows P&L and leaks
   await expect(panel(page)).toContainText('重新開啟就會消失');
   await paste(page, '代號\t股數\t平均成本\n2330\t123.4567890123\t815.252525252525\n6488\t錯誤\t100\n9999\t2\t1');
   await expect(importer(page).getByRole('button', { name: '用這份資料取代此帳戶持股' })).toBeDisabled();
-  await importer(page).getByRole('textbox', { name: '第 2 列股數' }).fill('2000');
+  await importer(page).getByRole('textbox', { name: '第 3 列股數' }).fill('2000');
   await importer(page).getByRole('checkbox', { name: '略過此列' }).nth(2).check();
   await layout(page);
   await save(page);
@@ -142,7 +142,7 @@ test('manual column mapping is retained for this account and invalid rows stay e
   await importer(page).getByRole('combobox', { name: '均價欄位' }).selectOption('2');
   await importer(page).getByRole('button', { name: '預覽解析結果' }).click();
   await expect(importer(page).getByRole('alert')).toContainText('股數');
-  await importer(page).getByRole('textbox', { name: '第 1 列股數' }).fill('1000');
+  await importer(page).getByRole('textbox', { name: '第 2 列股數' }).fill('1000');
   await save(page);
   await panel(page).getByRole('button', { name: '匯入持股', exact: true }).click();
   await paste(page, input.replace('壞資料', '2000'));
@@ -161,9 +161,9 @@ test('fake KGI Excel requires missing costs to be supplied and converts lots to 
   await importer(page).getByRole('combobox', { name: '數量單位' }).selectOption('lots');
   await importer(page).getByRole('button', { name: '預覽解析結果' }).click();
   await expect(importer(page).getByRole('button', { name: '用這份資料取代此帳戶持股' })).toBeDisabled();
-  await expect(importer(page).getByRole('textbox', { name: '第 1 列股數' })).toHaveValue('1000');
-  await importer(page).getByRole('textbox', { name: '第 1 列均價' }).fill('800');
-  await importer(page).getByRole('textbox', { name: '第 2 列均價' }).fill('1000');
+  await expect(importer(page).getByRole('textbox', { name: '第 2 列股數' })).toHaveValue('1000');
+  await importer(page).getByRole('textbox', { name: '第 2 列均價' }).fill('800');
+  await importer(page).getByRole('textbox', { name: '第 3 列均價' }).fill('1000');
   await save(page);
   await expect(panel(page).getByRole('article')).toHaveCount(2);
   await layout(page);
@@ -174,8 +174,8 @@ test('Firstrade CSV rebuilds current shares and costs with an explicit skipped-r
   await create(page, 'firstrade');
   await importer(page).getByLabel('上傳 CSV／XLSX').setInputFiles(fixture('firstrade-transactions.csv'));
   await expect(importer(page)).toContainText('略過 1 筆非交易列');
-  await expect(importer(page).getByRole('textbox', { name: '第 1 列股數' })).toHaveValue('15');
-  await expect(importer(page).getByRole('textbox', { name: '第 1 列均價' })).toHaveValue('110.1');
+  await expect(importer(page).getByRole('textbox', { name: '第 4 列股數' })).toHaveValue('15');
+  await expect(importer(page).getByRole('textbox', { name: '第 4 列均價' })).toHaveValue('110.1');
   await expect(importer(page).getByRole('button', { name: '用這份資料取代此帳戶持股' })).toBeDisabled();
   await importer(page).getByRole('checkbox', { name: '已核對券商庫存與略過的非交易列' }).check();
   await save(page);
@@ -446,6 +446,8 @@ test('W3 principal setting validates, persists across import and correction, and
   await expect(principal).toContainText('總資金報酬率依帳戶總值與台股總資金計算');
   await panel(page).getByRole('button', { name: '匯入持股', exact: true }).click();
   await paste(page, '代號,股數,平均成本\n2330,500,800');
+  await expect(importer(page).getByRole('region', { name:'這次持股變化' })).toContainText('減碼 500 股');
+  await importer(page).getByRole('checkbox',{name:'這不是賣出，只修正庫存'}).check();
   await save(page);
   await expect(principal).toContainText('600,000.00');
   await panel(page).getByRole('button', { name: '修正持股', exact: true }).click();
@@ -720,7 +722,7 @@ test('Taiwan dividend cashflow converts imported lots once and stays local', asy
   });
   await create(page);
   await paste(page, '代號\t張數\t平均成本\n2330\t1\t812.34567\n6488\t1\t100\n2454\t1\t100');
-  await expect(importer(page).getByRole('textbox', { name: '第 1 列股數' })).toHaveValue('1000');
+  await expect(importer(page).getByRole('textbox', { name: '第 2 列股數' })).toHaveValue('1000');
   await save(page);
   const summary = panel(page).locator('summary').filter({ hasText: '台股股息現金流' });
   await summary.click();
@@ -1302,4 +1304,37 @@ test('one Taiwan amount is shared by every Taiwan account', async ({ page }) => 
   await picker.selectOption({ label: '乙台股 · TWD' });
   await expect(panel(page)).toContainText('已填在「甲台股」，這裡不用再填');
   await expect(panel(page).getByRole('button', { name: '儲存總資金', exact: true })).toHaveCount(0);
+});
+
+test('manual import shows proceeds separately from realized gain and protects an unsettled sale', async ({ page },info) => {
+  await page.setViewportSize({ width:390,height:844 });
+  await page.clock.setFixedTime(new Date('2026-12-29T15:00:00+08:00'));
+  await mockDeviceAccount(page);
+  await open(page);
+  await create(page);
+  await paste(page,'代號,股數,平均成本\n2330,1000,1900\n6488,2000,210');
+  await save(page);
+  const settings = panel(page).getByRole('region', { name:'帳戶設定' });
+  await panel(page).getByRole('link', { name:'本金與帳戶設定' }).click();
+  await expect(settings).toBeFocused();
+  await settings.getByRole('textbox', {name:'台股總資金（TWD）'}).fill('3000000');
+  await settings.getByRole('button', {name:'儲存總資金'}).click();
+  await expect(panel(page).getByRole('region', {name:'帳戶本金摘要'})).toContainText('680,000.00');
+  await expect(panel(page).getByRole('region', {name:'持股總計'})).not.toContainText('匯率日期');
+  await panel(page).getByRole('button', {name:'匯入持股',exact:true}).click();
+  await expect(importer(page)).toBeInViewport();
+  await paste(page,'代號,股數,平均成本\n2330,1000,1900');
+  const changes = importer(page).getByRole('region', { name:'這次持股變化' });
+  await expect(changes).toContainText(/6488\s+.*?移除 2 張/);
+  await changes.getByRole('textbox', {name:'6488.TWO 賣出價'}).fill('229');
+  await expect(changes).toContainText('賣出收入 458,000.00');
+  await expect(changes).toContainText('已實現損益 38,000.00');
+  await expect(importer(page).getByRole('button', {name:'用這份資料取代此帳戶持股'})).toBeDisabled();
+  await expect(panel(page).getByRole('article')).toHaveCount(2);
+  await changes.scrollIntoViewIfNeeded();
+  await page.screenshot({ path:info.outputPath('watchlist-layout-b43-holdings-import-390.png') });
+  await changes.getByRole('checkbox',{name:'這不是賣出，只修正庫存'}).check();
+  await save(page);
+  await expect(panel(page).getByRole('article')).toHaveCount(1);
+  await expect(panel(page)).toContainText('已取代此帳戶持股。');
 });

@@ -263,3 +263,14 @@
 .swing-check dt { color: var(--text-3); font-size: 11px; }
 .swing-check dd { margin: 0; font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .swing-check dd small { display: block; font-size: 12px; }
+
+.holdings-import,
+#holdings-account-settings {
+  scroll-margin-top: 5rem;
+}
+.holdings-changes ul {
+  display: grid;
+  gap: .75rem;
+  padding-inline-start: 1.25rem;
+}
+.holdings-changes li p { margin: .25rem 0; }
