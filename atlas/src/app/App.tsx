@@ -2137,8 +2137,8 @@ export function App({
                   )}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="indicator-name" data-indicator-volume-label={volumeLabelMark} data-short={volumeLabelShort} title={symbol === '^TWII' ? TWII_SOURCE_VOLUME_NOTE : undefined}>{chartVolumeLabel}</span>
-                      <span className="indicator-value" data-volume-value />
+                      <span className="legacy-volume-pair"><span className="indicator-name" data-indicator-volume-label={volumeLabelMark} data-short={volumeLabelShort} title={symbol === '^TWII' ? TWII_SOURCE_VOLUME_NOTE : undefined}>{chartVolumeLabel}</span>
+                        <span className="indicator-value" data-volume-value /></span>{' '}
                       <span className="indicator-average">
                         <span data-average-label>MA20</span>
                         <span data-volume-average />

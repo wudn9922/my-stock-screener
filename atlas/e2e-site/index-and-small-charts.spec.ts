@@ -20,11 +20,20 @@ for (const symbol of ['^TWII', '^TWOII', '^GSPC']) {
     await expect(page.getByTestId('chart')).toHaveAttribute('data-compact-volume-pane', '');
     const axis = page.locator('.chart-host tr').first().locator('td').last();
     await expect.poll(async () => (await axis.boundingBox())!.width).toBeLessThanOrEqual(58); // was 76, 68 for ^GSPC
-    expect((await legend.boundingBox())!.height).toBeLessThan(34); // two 14px rows
+    const measured = await legend.evaluate(el => ({ height: el.getBoundingClientRect().height,
+      fields: [...el.querySelectorAll('.inspection-prices,.inspection-change,.indicator-chip,.legacy-volume-chip,.inspection-more')]
+        .map(node => ({ label:node.textContent, width:Math.round(node.getBoundingClientRect().width),
+          row:Math.round(node.getBoundingClientRect().top - el.getBoundingClientRect().top) })) }));
+    expect(measured.height, JSON.stringify(measured.fields)).toBeLessThan(34); // two 14px rows
     if (symbol === '^TWII') {
       const label = legend.locator('[data-indicator-volume-label]');
       await expect(label).toHaveText('成交量（參考）');
       await expect(label).toHaveAttribute('data-short', '成交量（參考）');
+      const amount = legend.locator('[data-volume-value]');
+      await expect(amount).toBeVisible();
+      // If a long set of values cannot fit, each additional average must still be accessible.
+      for (const study of await legend.locator('[data-inspection-folded] .indicator-name').all())
+        await expect(legend.locator('.inspection-more')).toHaveAttribute('aria-label', new RegExp((await study.textContent())!.trim()));
     }
     // The phone wording is only a wording: text and title keep every decimal.
     await expect(header.locator('.inspection-prices')).toHaveText(/O [\d,]+\.\d\d .*C [\d,]+\.\d\d/);

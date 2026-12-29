@@ -2766,6 +2766,7 @@
   min-width: auto; max-width: none;
   font: inherit; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: inherit;
 }
+.chart-plot-frame > .chart-overlay .legacy-volume-pair { display: contents; }
 .chart-plot-frame > .chart-overlay .indicator-average { margin-left: 4px; }
 .chart-plot-frame > .chart-overlay :is(.indicator-value, .indicator-average, .mexc-inspect-volume) { color: var(--text-2); }
 .chart-plot-frame > .chart-overlay .mexc-inspect-ma { display: contents; }
@@ -2809,7 +2810,10 @@
     & .ohlc-header:not([hidden]) { margin-right: 1px; }
     & .inspection-token { margin-right: 1px; }
     & :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip) { margin-right: 1px; gap: 1px; }
-    & .indicator-average { margin-left: 0; gap: 1px; }
+    /* Wrap before the average if needed, not before an indivisible volume+average group. */
+    & .legacy-volume-chip { display: inline; white-space: normal; }
+    & .legacy-volume-pair { display: inline-flex; gap: 1px; white-space: nowrap; vertical-align: top; }
+    & .indicator-average { margin-left: 0; gap: 1px; vertical-align: top; }
     & [data-short]::after { letter-spacing: -.4px; }
   }
   /* Only when all four prices are whole numbers (see renderInspectionHeader). */
