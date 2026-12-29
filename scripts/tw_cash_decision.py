@@ -115,14 +115,14 @@ def action(symbol, amount, kind, before=None, ref=None, prev=None,
                       kind=kind, reference_kind=reference_kind, tick=tick)
 
 
-def twse_book(day, previous, when, announced, reference, ordinary):
+def twse_book(day, previous, when, announced, reference, ordinary, *, delayed_slot=False):
     """Use TWSE's two independent free feeds. No TWT49U subscription.
 
     Only a true traded prior-session close is accepted (never auction substitutes).
     This initial adapter leaves simultaneous rights pending even where the core
     could do the math: the auction benchmark is not the full ex-rights reference.
     """
-    _check_clock(day, previous, when)
+    _check_clock(day, previous, when, delayed_slot=delayed_slot)
     plans = notices(announced, "TWSE", day)
     mapping = {}
     last_trade = []
@@ -163,12 +163,12 @@ def twse_book(day, previous, when, announced, reference, ordinary):
     return SessionBook("TWSE", day, when, False, tuple(events), frozenset(unchanged))
 
 
-def tpex_book(day, previous, when, announced, reference, prior_closes):
+def tpex_book(day, previous, when, announced, reference, prior_closes, *, delayed_slot=False):
     """Explicit ex-date/amount from 11634 + 11633, independently validate the
     stock's last actual traded close in original pre-ex share units. Empty TPEx
     event lists on a normal session do NOT establish market-wide coverage.
     """
-    _check_clock(day, previous, when)
+    _check_clock(day, previous, when, delayed_slot=delayed_slot)
     plans = notices(announced, "TPEX", day)
     mapping = {}
     for row in reference:
@@ -201,11 +201,13 @@ def tpex_book(day, previous, when, announced, reference, prior_closes):
     return SessionBook("TPEX", day, when, False, tuple(events))
 
 
-def _check_clock(day, previous, when):
+def _check_clock(day, previous, when, *, delayed_slot=False):
     if not isinstance(when, datetime) or when.utcoffset() is None or previous >= day:
         raise ValueError("invalid decision date or timestamp")
     local = when.astimezone(TZ)
-    # Do not let a delayed morning producer claim historical preopen completeness.
-    # Late disclosure can be ingested separately with its true knowledge time.
-    if local.date() != day or not time(8, 30) <= local.time() < time(9):
-        raise ValueError("outside the current pre-open collection window")
+    # Only the normal morning slot can opt into a late, same-session receipt.
+    # Never backdate to 08:35. Existing validation of the effective date and
+    # actual preceding traded close still applies, including during the session.
+    limit = time(13, 30) if delayed_slot else time(9)
+    if local.date() != day or not time(8, 30) <= local.time() < limit:
+        raise ValueError("outside the allowed morning collection window")

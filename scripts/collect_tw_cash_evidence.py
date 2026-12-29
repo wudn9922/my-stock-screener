@@ -150,7 +150,7 @@ def upcoming_notices(venue, day, rows):
     return tuple(sorted(out))
 
 
-def collect(day, prev, ordinary, archive, *, reader=fetch, clock=lambda: datetime.now(timezone.utc)):
+def collect(day, prev, ordinary, archive, *, reader=fetch, clock=lambda: datetime.now(timezone.utc), delayed_slot=False):
     records = []
     # At most one request for each of these four authorized sources per existing slot.
     for venue, urls in SOURCES.items():
@@ -167,11 +167,11 @@ def collect(day, prev, ordinary, archive, *, reader=fetch, clock=lambda: datetim
             if failures:
                 raise ValueError("missing component")
             if venue == "TWSE":
-                book = twse_book(day, prev, at, plan, refs, ordinary)
+                book = twse_book(day, prev, at, plan, refs, ordinary, delayed_slot=delayed_slot)
             else:
                 candidates = notices(plan, venue, day)
                 prior = prior_trades(archive, [c + ".TWO" for c in candidates], prev)
-                book = tpex_book(day, prev, at, plan, refs, prior)
+                book = tpex_book(day, prev, at, plan, refs, prior, delayed_slot=delayed_slot)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             if not failures:
                 failures.append("validation:" + type(exc).__name__)
@@ -317,9 +317,11 @@ def main():
     parser.add_argument("--archive", type=Path, default=Path(".cache/kline-archive"))
     args = parser.parse_args()
     now = datetime.now(timezone.utc).astimezone(TZ)
-    if not time(8, 30) <= now.time() < time(9):
-        print("TW cash evidence: queued outside pre-open, no pre-open observations asserted")
+    if not time(8, 30) <= now.time() < time(13, 30):
+        print("TW cash evidence: outside morning / regular session; no receipt asserted")
         return
+    if now.time() >= time(9):
+        print("TW cash evidence: scheduled pre-open collection arrived late; use only actual knowledge timestamps")
     report = args.root / "docs/report"
     calendar = json.loads((report / "market-calendar.json").read_text(encoding="utf-8"))
     prev = previous_market_session(calendar, now.date())
@@ -327,7 +329,7 @@ def main():
         print("TW cash evidence: no verified trading session; no requests or publication")
         return
     ordinary = listed_universe(json.loads((args.root / "atlas/public/symbols/taiwan.json").read_text(encoding="utf-8")))
-    records = collect(now.date(), prev, ordinary, args.archive)
+    records = collect(now.date(), prev, ordinary, args.archive, delayed_slot=True)
     changed = install_receipts(report / "cash-decision", now.date(), records)
     for book, errors in records:
         print(f"TW cash evidence: {book.venue} events={len(book.events)} corroborated-no-action={len(book.unchanged)}"
