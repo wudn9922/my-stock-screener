@@ -169,6 +169,16 @@ def local_ledger(directory=DIR):
     return out
 
 
+@lru_cache(maxsize=1)
+def published_ledger():
+    """An unreadable evidence file must not stop a whole market's report: fall back to price-only, loudly."""
+    try:
+        return local_ledger()
+    except (ArithmeticError, AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+        print(f"::warning::Cash-dividend evidence unreadable ({type(error).__name__}: {error}); using unadjusted prices")
+        return Ledger()
+
+
 def subject(symbol, market):
     return isinstance(symbol, str) and str(market).upper() == "TW" and bool(STOCK.fullmatch(symbol))
 
@@ -202,7 +212,7 @@ def span(frame):
 def signal_frame(frame, symbol, market, ledger=None):
     if not subject(symbol, market) or frame.empty:
         return frame, ()
-    ledger = local_ledger() if ledger is None else ledger
+    ledger = published_ledger() if ledger is None else ledger
     fs, cuts = ledger.as_traded(symbol, *span(frame))
     return scaled(frame, fs, forward=True), tuple(pd.Timestamp(d) for d in cuts)
 
@@ -210,7 +220,7 @@ def signal_frame(frame, symbol, market, ledger=None):
 def metric_frame(frame, symbol, market, ledger=None):
     if not subject(symbol, market) or frame.empty:
         return frame, None
-    ledger = local_ledger() if ledger is None else ledger
+    ledger = published_ledger() if ledger is None else ledger
     fs, pending = ledger.for_close(symbol, *span(frame))
     info = None if not (fs or pending) else {
         "method": "verified-cash-only", "scope": "positive-evidence-only",

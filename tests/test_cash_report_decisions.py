@@ -4,6 +4,7 @@ from decimal import Decimal as D
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -116,6 +117,17 @@ class CashReportTests(unittest.TestCase):
         self.assertEqual(new["cashDecision"]["relativeStrength"],"price-vs-price")
         self.assertEqual(values(other,cash.Ledger()), values(other,ledger))
         self.assertEqual(values("^TWII",cash.Ledger()),values("^TWII",ledger))
+
+    def test_unreadable_evidence_falls_back_to_price_only_instead_of_stopping_the_market(self):
+        raw = frame()
+        for error in (ValueError("cash history date mismatch"), KeyError("venue"), OSError("unreadable")):
+            cash.published_ledger.cache_clear()
+            self.addCleanup(cash.published_ledger.cache_clear)
+            with patch.object(cash, "local_ledger", side_effect=error) as read, patch("builtins.print") as log:
+                self.assertIs(cash.signal_frame(raw, "2330.TW", "tw")[0], raw)
+                self.assertEqual(cash.metric_frame(raw, "2317.TW", "TW"), (raw, None))
+            read.assert_called_once_with()
+            self.assertIn("::warning::", log.call_args.args[0])
 
     def test_expired_compact_does_not_erase_immutable_history(self):
         raw = frame(85)
