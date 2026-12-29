@@ -221,7 +221,7 @@ test('verified zero groups and synced lists yield the My Lists link; a failed lo
   await expect(panel(page).getByText(/這個分組還沒有股票/)).toHaveCount(0);
 });
 
-test('on a phone both list and signal content start below the selected underline', async ({ page }) => {
+test('on a phone both list and signal content start below the selected underline', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await setup(page); await mockSignals(page, []);
   await page.goto('./?page=watchlist');
@@ -240,4 +240,6 @@ test('on a phone both list and signal content start below the selected underline
     expect(active!.y + active!.height).toBeLessThanOrEqual(bar!.y + bar!.height);
     expect(next!.y - (bar!.y + bar!.height)).toBeGreaterThanOrEqual(8);
   }
+  await expect(panel(page).getByRole('status')).toContainText('這個分組還沒有股票');
+  await page.screenshot({ path: testInfo.outputPath('watchlist-layout-b43-signals-390.png'), animations: 'disabled' });
 });
