@@ -145,7 +145,7 @@ SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
 ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
-PROVEN_KINDS = ("filed-revenue-scope", "tw-filed-revenue-quarter", "q4-recast-cycle", "filed-duplicate-period", "filed-fiscal-comparison", "filed-debt-total", "foreign-statement-attribution", "sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
+PROVEN_KINDS = ("interest-review", "filed-revenue-scope", "tw-filed-revenue-quarter", "q4-recast-cycle", "filed-duplicate-period", "filed-fiscal-comparison", "filed-debt-total", "foreign-statement-attribution", "sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -757,6 +757,9 @@ def keep_filed_loss_signs(document, seen, previous=None):
         # rejected. Do not wait for the issuer to rotate through SEC again.
         from filed_review_arbitration import vendor_holds
         vendor_holds(document)
+    if document:
+        from interest_expense import protect as protect_interest
+        protect_interest(document, previous)
     return document
 
 
@@ -778,7 +781,7 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
         if item["end"] not in ends.get(frequency, ()) and item.get("kind") != ROW_KIND:
             continue
         identity = (item.get("kind"), frequency, item["end"], item.get("field"), item.get("new"))
-        if item.get("kind") in ("filed-revenue-scope", "filed-debt-total", "filed-duplicate-period", "filed-fiscal-comparison"):
+        if item.get("kind") in ("interest-review", "filed-revenue-scope", "filed-debt-total", "filed-duplicate-period", "filed-fiscal-comparison"):
             identity += (item.get("old"), item.get("accn"))
         if item.get("kind") in ("q4-filing-basis", "q4-recast-cycle"):
             identity += (item.get("old"), item.get("accn"), item.get("nineMonthAccn"), item.get("restatedAccn"))

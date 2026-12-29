@@ -188,6 +188,9 @@ def hits_of(dataset, type_name, origin):
     name = canon(origin)
     found = []
     for field, rank, names, types, must, excludes in RULES[dataset]:
+        # A provider code cannot turn a net finance or cash payment line into gross expense.
+        if field == INTEREST_FIELD and rank == 1 and name not in ("", "利息費用", "InterestExpense"):
+            continue
         # FinMind uses the GrossProfit code for other financial statement formats, too.
         # An explicit conflicting origin label is not an income-statement gross profit.
         if field == "grossProfit" and name and (("毛利" not in name and "毛損" not in name and name.lower() != "grossprofit")
@@ -983,12 +986,19 @@ def mops_quarter_updates(out_dir, listing, official_rows, financial, now, log=pr
     return updates, held_rows
 
 
+def guard_interest(document, previous=None):
+    import interest_expense
+    interest_expense.protect(document, previous)
+    interest_expense.review(document, None, datetime.now(timezone.utc).date().isoformat())
+
+
 def merge_interest(document, amounts, differences, *, previous=None):
     """Update only the interest column and its field provenance on existing periods."""
     if (document.get("market") != "TW" or document.get("currency") != "TWD"
             or any("financial-sector-format" in record.get("quality", {}).get("issues", [])
                    for record in (document, previous or {}))):
         return False
+    before = copy.deepcopy(document) if previous is None else None
     changed = False
     for kind, incoming in amounts.items():
         section = document.get(kind) or {}
@@ -1044,6 +1054,10 @@ def merge_interest(document, amounts, differences, *, previous=None):
             section["values"][INTEREST_FIELD] = values
             section["fieldSrc"] = sources
             changed = True
+    if changed:
+        guard_interest(document, previous)
+        if document == before:
+            return False
     return changed
 
 
@@ -1116,7 +1130,7 @@ def write_history(out_dir, symbol, parsed, modes, official, now, include_interes
         return "unchanged"
     protected = {(item.get("period"), item.get("end"), item.get("field"))
                  for item in previous.get("sourceCorrections") or () if isinstance(item, dict)}
-    document = dict(previous)
+    document = copy.deepcopy(previous)
     for kind, items in (("annual", annual), ("quarterly", quarterly)):
         for item in items:
             year, quarter = fin.fiscal_quarter(item["end"], 12)
@@ -1128,6 +1142,7 @@ def write_history(out_dir, symbol, parsed, modes, official, now, include_interes
         section = merge_historical_section(previous.get(kind), items, kind, protected)
         if section is not None:
             document[kind] = section
+    guard_interest(document, previous)
     if document == previous:
         return "unchanged"
     write_atomic(path, document)
@@ -1255,8 +1270,9 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, intere
     if sections:
         for name, value in sections["other"].items():
             document.setdefault(name, value)
-    if interest is not None:
-        merge_interest(document, interest, differences if differences is not None else Counter(), previous=previous)
+    if interest is None or not merge_interest(document, interest, differences if differences is not None else Counter(),
+                                              previous=previous):
+        guard_interest(document, previous)
     audited_eps.preserve(previous, document, symbol)
     if previous is not None:
         audit = list(previous.get('sourceCorrections', []))
