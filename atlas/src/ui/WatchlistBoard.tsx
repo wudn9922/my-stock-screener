@@ -1,9 +1,9 @@
 import { stockDisplayName } from './format';
-import {metric,orderRows,useColumns,MetricCell} from './MarketColumns';
+import {metric,orderRows,useColumns,MetricCell,ttmPeNumber,type TtmPe} from './MarketColumns';
 import {useCompactLayout} from './useCompactLayout';
 import {loadUniverse} from '../report/universe';
 import type {GroupItem} from '../report/schema';
-import {getPeFigures,screenerPeValue} from '../fundamentals/peFigures';
+import {getPeFigures} from '../fundamentals/peFigures';
 import { listSnapshot } from '../watchlists/listSnapshot';
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { OpenChartOptions } from '../app/Site';
@@ -42,7 +42,7 @@ export type BoardTab = 'list' | 'trending' | 'signals';
 interface BoardRow {
   symbol: string;
   name: string;
-  item?:GroupItem; pe?:number|null; mode?:string; shares?:boolean;
+  item?:GroupItem; pe?:TtmPe; mode?:string; shares?:boolean;
 }
 
 const FIRST_ROWS = 20;
@@ -250,7 +250,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
         {row.mode && <>
           <MetricCell item={row.item} column="volume" shares={row.shares}/>
           {row.mode!=='fundamental' && <><MetricCell item={row.item} column="ratio"/><MetricCell item={row.item} column="ma"/></>}
-          {row.mode!=='technical' && <span className="market-number">{row.pe?.toFixed(2)??'—'}</span>}
+          {row.mode!=='technical' && <MetricCell column="pe" pe={row.pe} />}
         </>}
       </a>
     </li>
@@ -366,7 +366,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const compact=useCompactLayout();
   const [mode,setMode]=useState('default');
   const columns=useColumns();
-  const [facts,setFacts]=useState(new Map<string,{item:GroupItem,pe:number|null}>());
+  const [facts,setFacts]=useState(new Map<string,{item:GroupItem,pe:TtmPe}>());
   const symbols=compact||charts||details?'':rows.map(r=>r.symbol).join(',');
   useEffect(()=>{
     if(!symbols)return;
@@ -375,14 +375,14 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       if(!active||data.status!=='ok')return;
       const wanted=new Set(symbols.split(','));
       const items=Object.values(data.universe.markets).flatMap(m=>m?.items??[]).filter(i=>wanted.has(i.symbol));
-      const entries=await Promise.all(items.map(async item=>[item.symbol,{item,pe:screenerPeValue(await getPeFigures(item.symbol,item.close))}] as const));
+      const entries=await Promise.all(items.map(async item=>[item.symbol,{item,pe:await getPeFigures(item.symbol,item.close)}] as const));
       if(active)setFacts(new Map(entries));
     });
     return ()=>{active=false};
   },[symbols]);
   const shares=rows.some(r=>getMarketProfile(r.symbol).market==='US');
   const ordered=compact?rows:orderRows(rows.map(r=>({...r,mode,shares,...facts.get(r.symbol)})),columns.sort,(r,k)=>
-    k==='price'?liveQuotes().latest(r.symbol)?.quote?.price??r.item?.close:metric(r.item,k,r.pe));
+    k==='price'?liveQuotes().latest(r.symbol)?.quote?.price??r.item?.close:metric(r.item,k,ttmPeNumber(r.pe)));
   const shown = expanded ? ordered : ordered.slice(0, FIRST_ROWS);
   const extendedLoginNote = access.status === 'signed-out' && !calendarPending && extendedMode && shown.some(row => supportsBoardExtended(row.symbol))
     ? `${extendedMode === 'pre' ? '盤前' : '盤後'}價需登入才會即時更新` : null;

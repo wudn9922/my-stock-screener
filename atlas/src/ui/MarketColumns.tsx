@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { PeFigures } from '../fundamentals/peFigures';
 import type { GroupItem } from '../report/schema';
 import { maDistance, maValue, compactShareCount, formatPercent, formatRatio } from './format';
 import { MONTH_RETURN, MONTH_RETURN_PERIOD } from '../pages/screenerLabels';
@@ -82,12 +83,22 @@ export function useColumns() {
     ));
   return { sort, headers, reset: () => set(null) };
 }
-export function MetricCell({ item, column, shares = false, className }: { item?: GroupItem; column: Key; shares?: boolean; className?: string }) {
+export type TtmPe = Pick<PeFigures, 'peTtm' | 'peTtmLoss' | 'peTtmMissing'>;
+export function ttmPeNumber(pe?: TtmPe): number | null {
+  return pe && !pe.peTtmMissing && !pe.peTtmLoss && pe.peTtm !== null && Number.isFinite(pe.peTtm) && pe.peTtm > 0
+    ? pe.peTtm : null;
+}
+export function ttmPeText(pe?: TtmPe, tablePrecision = false): string {
+  if (pe && !pe.peTtmMissing && pe.peTtmLoss) return '虧損';
+  const value = ttmPeNumber(pe);
+  return tablePrecision && value !== null ? value.toFixed(2) : formatRatio(value);
+}
+export function MetricCell({ item, column, shares = false, className, pe }: { item?: GroupItem; column: Key; shares?: boolean; className?: string; pe?: TtmPe }) {
   const value = metric(item, column);
   return (
     <span className={className ? `market-number ${className}` : 'market-number'}
       title={column === 'volume' && shares && value != null ? `${Math.trunc(value).toLocaleString('zh-TW')} 股` : undefined}>
-      {value == null
+      {column === 'pe' ? ttmPeText(pe, true) : value == null
         ? '—'
         : column === 'volume'
           ? shares ? compactShareCount(value) : Math.trunc(value / 1000).toLocaleString('zh-TW')
