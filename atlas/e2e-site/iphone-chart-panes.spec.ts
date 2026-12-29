@@ -357,7 +357,7 @@ test('iPhone index-to-stock switch restores stock volume units; Taiwan 5m label 
   await fixtures(page);
   await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
-  await expect(page.locator('[data-indicator-volume-label]')).toHaveText('來源量（口徑待確認）');
+  await expect(page.locator('[data-indicator-volume-label]')).toHaveText('成交量（參考）');
   // Keep the chart document mounted. A full navigation wouldn't expose the stale label.
   await page.getByRole('button', { name: /^切換股票（目前/ }).tap();
   const input = page.getByRole('dialog', { name: '搜尋股票' }).getByRole('combobox');

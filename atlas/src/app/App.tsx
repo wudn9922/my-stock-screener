@@ -107,7 +107,7 @@ import { legacyVolumeEnabled } from '../storage/schema';
 import { pendingIndexCandleDay, usStockCandleGap } from '../market-data/indexCandleDay';
 import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionDate } from '../market-data/MarketProfile';
 import { fullSessionVolume, sameTimeVolume, type SameTimeVolume } from '../market-data/SameTimeVolume';
-import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
+import { intradayIndexVolume, todayVolumeMissing, TWII_SOURCE_VOLUME_NOTE, TWII_VOLUME_LABEL, withIntradayIndexVolume } from '../market-data/IntradayVolume';
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
 import { isForecastSymbol, isTwForecastSymbol } from '../market-data/volumeForecastFeed';
 import { useStockVolumeForecast } from '../ui/useStockVolumeForecast';
@@ -404,11 +404,11 @@ export function App({
   if (!visitedViews.has(stockView)) setVisitedViews(new Set([...visitedViews, stockView]));
   // A Taiwan bar and its average can use different units, which are shown on each value.
   const chartVolumeUnit = marketVolumeUnit(symbol);
-  const chartVolumeLabel = symbol === '^TWII' ? '來源量（口徑待確認）' : '成交量';
+  const chartVolumeLabel = symbol === '^TWII' ? TWII_VOLUME_LABEL : '成交量';
   // Phones print a plain 成交量 as 量; ^TWII's caveated label keeps its
-  // full text (and the note in each value's title) and also prints 量.
+  // full text on both widths; its source note remains available on the label and value.
   const volumeLabelMark = chartVolumeLabel === '成交量' ? 'short' : true;
-  const volumeLabelShort = symbol === '^TWII' ? '量' : undefined;
+  const volumeLabelShort = symbol === '^TWII' ? TWII_VOLUME_LABEL : undefined;
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
@@ -2111,6 +2111,7 @@ export function App({
                         data-indicator-id={i.id}
                       >
                         <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' ? volumeLabelMark : undefined}
+                          title={i.type === 'Volume' && symbol === '^TWII' ? TWII_SOURCE_VOLUME_NOTE : undefined}
                           data-short={i.type === 'Volume' ? volumeLabelShort : repeatedPeriod ? undefined : phoneAverageName(i.type, i.period)} style={{ color: i.color }}>
                           {i.type === 'Volume'
                             ? chartVolumeLabel
@@ -2136,7 +2137,7 @@ export function App({
                   )}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="indicator-name" data-indicator-volume-label={volumeLabelMark} data-short={volumeLabelShort}>{chartVolumeLabel}</span>
+                      <span className="indicator-name" data-indicator-volume-label={volumeLabelMark} data-short={volumeLabelShort} title={symbol === '^TWII' ? TWII_SOURCE_VOLUME_NOTE : undefined}>{chartVolumeLabel}</span>
                       <span className="indicator-value" data-volume-value />
                       <span className="indicator-average">
                         <span data-average-label>MA20</span>

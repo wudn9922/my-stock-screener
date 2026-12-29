@@ -2810,7 +2810,7 @@
 .chart-overlay .inspection-more { flex: none; padding: 0 2px; min-height: 0; border: 0; font: inherit; color: var(--accent); background: none; }
 .chart-overlay .indicator-chips[data-short-labels] [data-indicator-volume-label] { font-size: 0; }
 .chart-overlay .indicator-chips[data-short-labels] [data-indicator-volume-label]::after { content: '量'; font-size: 11px; }
-.chart-overlay[data-index-day] .indicator-chips[data-short-labels] [data-indicator-volume-label]::after { content: '來源量'; }
+.chart-overlay[data-index-day] .indicator-chips[data-short-labels] [data-indicator-volume-label='true']::after { content: attr(data-short); }
 .inspection-field-detail {
   position: absolute; z-index: 5; left: 4px; bottom: 32px;
   max-width: calc(100% - var(--chart-inspect-right, 0px) - 8px);

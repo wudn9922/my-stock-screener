@@ -42,7 +42,7 @@ test('a small index chart reads the held candle: the cursor stays, drags and goe
   const canvas = chart.locator('.mini-chart-canvas tr:first-child td:nth-child(2) canvas').last();
   const plot = (await canvas.boundingBox())!;
   const at = (x: number, y: number) => ({ x: Math.round(plot.x + plot.width * x), y: Math.round(plot.y + plot.height * y) });
-  const complete = /^\S+ O [\d,]+ H [\d,]+ L [\d,]+ C [\d,]+ [+-]?[\d,.]+ \([+-]?[\d.]+%\) MA23 [\d,]+ MA29 [\d,]+ MA62 [\d,]+ 來源量 [\d.]+萬/;
+  const complete = /^\S+ O [\d,]+ H [\d,]+ L [\d,]+ C [\d,]+ [+-]?[\d,.]+ \([+-]?[\d.]+%\) MA23 [\d,]+ MA29 [\d,]+ MA62 [\d,]+ 成交量（參考） [\d.]+萬/;
   if (!isMobile) {
     const spot = at(.6, .5);
     await page.mouse.move(spot.x, spot.y);

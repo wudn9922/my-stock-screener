@@ -162,7 +162,7 @@ test('C8: the Taiwan index legend distinguishes source units from TPEx shares', 
   }));
   await page.route('**/functions/v1/market-chart?**', route => route.fulfill({ status: 503 }));
   for (const [symbol, label, text] of [
-    ['^TWII', '來源量（口徑待確認）', '4,723,000 單位'],
+    ['^TWII', '成交量（參考）', '4,723,000 單位'],
     ['^TWOII', '成交量', '991,841 張'],
   ] as const) {
     await page.goto('./?page=chart&symbol=' + encodeURIComponent(symbol) + '&tf=1D');
@@ -170,6 +170,7 @@ test('C8: the Taiwan index legend distinguishes source units from TPEx shares', 
     await expect(page.getByTestId('source-label')).toContainText('顯示至 2026-12-16 收盤');
     const legend = page.locator('[data-legacy-volume]');
     await expect(legend.locator('.indicator-name')).toHaveText(label);
+    if (symbol === '^TWII') await expect(legend.locator('.indicator-name')).toHaveAttribute('title', /未轉成股或張/);
     await expect(legend.locator('[data-volume-value]')).toHaveText(text);
     if (symbol === '^TWOII') {
       await expect(legend.locator('[data-volume-average]')).toHaveText('—');

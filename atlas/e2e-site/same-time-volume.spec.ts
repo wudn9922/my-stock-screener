@@ -184,7 +184,7 @@ test('a live ^TWII bar reconstructs the 5m quantity without certifying its sourc
   const legend = page.locator('[data-legacy-volume]');
   await expect(legend.locator('[data-volume-value]')).toHaveText('1,800,000 單位');
   await expect(legend.locator('[data-volume-value]')).toHaveAttribute('title', /5 分 K 累計.*未轉成股或張/);
-  await expect(legend.locator('.indicator-name')).toHaveText('來源量（口徑待確認）');
+  await expect(legend.locator('.indicator-name')).toHaveText('成交量（參考）');
   await expect(page.getByTestId('index-volume-missing')).toHaveCount(0);
   const comparison = page.getByTestId('same-time-volume');
   await expect(comparison).toBeVisible();
@@ -197,7 +197,7 @@ test('matching ^TWII daily and 5m history in lots is not proof of shares', async
   await chart(page, '^TWII', twii(120, 100), 0, undefined, NOW, 5_400);
   const legend = page.locator('[data-legacy-volume]');
   await expect(legend.locator('[data-volume-value]')).toHaveText('2,160 單位');
-  await expect(legend.locator('.indicator-name')).toHaveText('來源量（口徑待確認）');
+  await expect(legend.locator('.indicator-name')).toHaveText('成交量（參考）');
   const comparison = page.getByTestId('same-time-volume');
   await expect(comparison).toHaveText('量比(同時間)1.20×');
   await expect(comparison).toHaveAttribute('title', /累計 2,160 單位，.*同時段 1,800 單位/);
@@ -207,7 +207,7 @@ test('matching ^TWII daily and 5m history in lots is not proof of shares', async
 test('an unreconstructed ^TWII daily source quantity and its tooltip do not guess shares or lots', async ({ page }) => {
   await chart(page, '^TWII', twii(100_000), 4_723_000);
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('4,723,000 單位');
-  await expect(page.locator('[data-legacy-volume] .indicator-name')).toHaveText('來源量（口徑待確認）');
+  await expect(page.locator('[data-legacy-volume] .indicator-name')).toHaveText('成交量（參考）');
   await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /累計 1,800,000 單位，.*同時段 [\d,]+ 單位/);
   await expect(page.getByTestId('same-time-volume')).not.toHaveAttribute('title', /[\d,]+ [股張]/);
 });
