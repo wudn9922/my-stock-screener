@@ -3,6 +3,8 @@ import { test } from '../e2e-support/test';
 import { touchSequence } from '../e2e-support/candle-touch';
 import { indexCharts } from '../e2e-support/index-chart-fixture';
 import { settleLayout } from './layout';
+import { archives } from './archive-fixture';
+import { buildReport, dailyBars, mockSite } from './mocks';
 
 const frames = (page: Page) => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
@@ -90,4 +92,102 @@ test('a small index chart reads the held candle: the cursor stays, drags and goe
   await send('touchEnd', [], [finger]);
   await expect(readout, 'a tap puts it away').toBeEmpty();
   await close();
+});
+
+type PaintedTick = { label: string; left: number; right: number };
+declare global { interface Window { __axisTicks43?: (canvas: HTMLCanvasElement) => PaintedTick[] } }
+
+async function recordTimeAxis(page: Page) {
+  await page.addInitScript(() => {
+    const frames = new WeakMap<HTMLCanvasElement, PaintedTick[]>();
+    const timeAxis = (ctx: CanvasRenderingContext2D) => ctx.canvas.matches(
+      '.chart-host tr:last-child td:nth-child(2) canvas:first-child, .mini-chart-canvas tr:last-child td:nth-child(2) canvas:first-child');
+    const proto = CanvasRenderingContext2D.prototype, fill = proto.fillRect, text = proto.fillText;
+    proto.fillRect = function(x, y, w, h) {
+      if (timeAxis(this) && x === 0 && y === 0 && w >= this.canvas.clientWidth && h >= this.canvas.clientHeight)
+        frames.set(this.canvas, []);
+      fill.call(this, x, y, w, h);
+    };
+    proto.fillText = function(label, x, y, maxWidth) {
+      if (timeAxis(this) && this.textAlign === 'center' && label) {
+        const half = this.measureText(label).width / 2;
+        if (!frames.has(this.canvas)) frames.set(this.canvas, []);
+        frames.get(this.canvas)!.push({ label, left: x - half, right: x + half });
+      }
+      if (maxWidth === undefined) text.call(this, label, x, y); else text.call(this, label, x, y, maxWidth);
+    };
+    window.__axisTicks43 = canvas => frames.get(canvas) ?? [];
+  });
+}
+
+test('Taiwan index time axes name the first trading session of November and the new year', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2027-01-15T08:04:00Z'));
+  await mockSite(page);
+  // Shift by 14 weeks to keep weekdays. Model a closure on Mon 11/02 after
+  // the weekend, plus the 01/01 holiday, without inserting fake candles. Use
+  // a three-month fixture so November and the year both fit the 390px axis;
+  // on the full six-month range the native library intentionally skips some months.
+  await archives(page, ['^TWII', '^TWOII'], symbol => dailyBars(symbol, 64)
+    .map(bar => ({ ...bar, time: bar.time + 98 * 86400 }))
+    .filter(bar => !['2026-11-02', '2027-01-01'].includes(new Date(bar.time * 1000).toISOString().slice(0, 10))));
+  await recordTimeAxis(page);
+  await page.goto('./?page=markets&market=tw');
+  for (const name of ['台灣加權指數', '台灣櫃買指數(OTC)']) {
+    const chart = page.getByRole('article', { name, exact: true }).locator('.mini-chart');
+    await chart.scrollIntoViewIfNeeded();
+    await expect(chart).toHaveAttribute('data-status', 'ready');
+    await settleLayout(page);
+    const axis = chart.locator('.mini-chart-canvas tr:last-child td:nth-child(2) canvas').first();
+    const labels = () => axis.evaluate(el => window.__axisTicks43?.(el as HTMLCanvasElement).map(tick => tick.label) ?? []);
+    await expect.poll(labels).toEqual(expect.arrayContaining(['11月', '2027']));
+    expect(await labels()).not.toContain('11/3');
+  }
+});
+
+test('NVDA daily right-edge tick never prints a clipped year at phone and desktop widths', async ({ page, isMobile }) => {
+  await page.setViewportSize(isMobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date('2026-12-29T23:04:00Z'));
+  await mockSite(page);
+  await archives(page, ['NVDA'], symbol => {
+    const rows = dailyBars(symbol).map(bar => ({ ...bar, time: bar.time + 77 * 86400 }));
+    const last = rows.at(-1)!; // Thursday before Christmas in the fixed fixture.
+    return [...rows, ...[4, 5].map(days => ({ ...last, time: last.time + days * 86400 }))];
+  });
+  await recordTimeAxis(page);
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+  await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await settleLayout(page);
+  const axis = page.locator('.chart-host tr:last-child td:nth-child(2) canvas').first();
+  const measured = () => axis.evaluate(el => ({
+    ticks: window.__axisTicks43?.(el as HTMLCanvasElement) ?? [], width: el.clientWidth,
+  }));
+  await expect.poll(async () => (await measured()).ticks.length).toBeGreaterThan(0);
+  await expect.poll(async () => {
+    const { ticks, width } = await measured();
+    return ticks.filter(tick => tick.left < width && tick.right > width + 0.1).map(tick => tick.label);
+  }).toEqual([]);
+});
+
+test('index MA chips are neutral only when their displayed percent rounds to zero', async ({ page }) => {
+  const report = buildReport(3);
+  const tw = (report.markets as { key: string; indices: { close: number; maList: number[]; maValues: Record<number, number> }[] }[])
+    .find(market => market.key === 'tw')!;
+  const index = tw.indices[0]!;
+  index.maList = [23, 29, 61];
+  index.maValues = {
+    23: index.close / (1 - 0.0004),
+    29: index.close / (1 + 0.0004),
+    61: index.close / (1 + 0.001),
+  };
+  await mockSite(page, { report });
+  await page.goto('./?page=markets&market=tw');
+  const card = page.getByRole('article', { name: '台灣加權指數', exact: true });
+  const chip = (period: number) => card.locator('.ma-chip').filter({ has: page.locator('.ma-chip-label').filter({ hasText: new RegExp('MA' + period + '$') }) }).locator('em');
+  await expect(chip(23)).toHaveText('0.0%');
+  await expect(chip(23)).toHaveClass('flat');
+  await expect(chip(29)).toHaveText('0.0%');
+  await expect(chip(29)).toHaveClass('flat');
+  await expect(chip(61)).toHaveText('+0.1%');
+  await expect(chip(61)).toHaveClass('up');
 });

@@ -151,6 +151,11 @@ test('idle search shows personal suggestions before a collapsed IPO section; typ
   await expect(page.getByRole('listbox', { name: '搜尋結果' }).getByRole('option').filter({ hasText: '台積電' })).toBeVisible();
   const favorites = page.getByRole('listbox', { name: '自選股票' });
   await expect(favorites.getByRole('option')).toHaveCount(5);
+  await expect(favorites.locator('.lucide-star')).toHaveCount(5);
+  await expect(favorites.getByText('每日看盤', { exact: true })).toHaveCount(5);
+  await expect(favorites.locator('.lucide-clock')).toHaveCount(0);
+  await expect(page.getByRole('listbox', { name: '搜尋結果' }).getByRole('option')
+    .filter({ hasText: '台積電' }).locator('.lucide-clock')).toBeVisible();
   const disclosure = page.getByRole('button', { name: '近期 IPO', exact: true });
   await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByRole('option').filter({ hasText: 'IPO 申報' })).toHaveCount(0);

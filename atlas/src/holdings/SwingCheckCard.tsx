@@ -7,6 +7,7 @@ import { loadSymbolCatalog } from '../market-data/SymbolCatalog';
 import { latestCompletedSession } from '../risk/entrySources';
 import { priceText } from '../risk/EntryPlanCard';
 import { formatAmount, type Holding, type HoldingQuote } from './model';
+import { cashTimeline, loadSwingCash, type CashBook } from './swingCashEvidence';
 import { Signed } from './Signed';
 import { sortSwing, swingCheck, swingLevels, swingStateLabels } from './swingCheck';
 
@@ -17,12 +18,16 @@ const MAX_LOADING = 4;
 function useSwingBars(symbols: string, open: boolean) {
   const [nowMs, setNowMs] = useState<number | null>(null); // null until the trading calendar has been tried
   const [taiwanStocks, setTaiwanStocks] = useState<ReadonlySet<string>>(new Set());
+  // Undefined is the single initial lookup, null is a completed, unavailable source.
+  const [cash, setCash] = useState<CashBook | null | undefined>(undefined);
+  const hasTw = symbols.split(',').some(s => /^\d{4,6}[A-Z]?\.(?:TW|TWO)$/.test(s));
   const [book, setBook] = useState<Record<string, BarResult | null>>({});
   useEffect(() => {
     if (!open) return;
     let active = true;
     const tick = () => {
       const now = Date.now();
+      if (hasTw) void loadSwingCash(now).then(doc => { if (active) setCash(doc); });
       void marketCalendar.ensure(now).then(() => { if (active) setNowMs(now); });
     };
     tick();
@@ -31,7 +36,7 @@ function useSwingBars(symbols: string, open: boolean) {
     }).catch(() => { /* Without a stock classification the stop is shown unrounded. */ });
     const id = window.setInterval(tick, LIVE_INTERVAL_MS);
     return () => { active = false; window.clearInterval(id); };
-  }, [open]);
+  }, [open, hasTw]);
   const list = useMemo(() => symbols ? symbols.split(',') : [], [symbols]);
   // Read again once a session finishes.
   const sessions = nowMs === null ? null : list.map(symbol => latestCompletedSession(symbol, nowMs)?.day ?? '').join(',');
@@ -51,9 +56,10 @@ function useSwingBars(symbols: string, open: boolean) {
   }, [open, list, sessions]);
   return useMemo(() => new Map(nowMs === null ? [] : list.flatMap(symbol => {
     const result = book[symbol];
+    if (cash === undefined && /^\d{4,6}[A-Z]?\.(?:TW|TWO)$/.test(symbol)) return [];
     return result === undefined ? [] : [[symbol, swingLevels(symbol, result, latestCompletedSession(symbol, nowMs), nowMs,
-      taiwanStocks.has(symbol) ? 'tw-stock' : 'unverified')] as const];
-  })), [list, book, nowMs, taiwanStocks]);
+      taiwanStocks.has(symbol) ? 'tw-stock' : 'unverified', cashTimeline(cash ?? null, symbol))] as const];
+  })), [list, book, nowMs, taiwanStocks, cash]);
 }
 
 export function SwingCheckCard({ rows }: { rows: readonly SwingRow[] }) {
@@ -65,7 +71,7 @@ export function SwingCheckCard({ rows }: { rows: readonly SwingRow[] }) {
   })) : [];
   return <details className="console-card swing-check" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>波段持股檢查</summary>
-    <p className="holdings-muted">依固定規則回看 20 個交易日的收盤，參考停損只上移不下移；跌破可能早於你買進。不是投資建議，損益未扣費稅。</p>
+    <p className="holdings-muted">依固定規則回看 20 個交易日的收盤，同一股利基準下參考停損只上移不下移；跌破可能早於你買進。不是投資建議，損益未扣費稅。</p>
     <ul aria-label="波段持股檢查結果">{checked.map(({ holding, name, account, check }) => {
       const warn = check?.ok && (check.state === 'broken' || check.state === 'near') ? ' swing-warn' : '';
       return <li key={holding.id}>
@@ -77,7 +83,7 @@ export function SwingCheckCard({ rows }: { rows: readonly SwingRow[] }) {
           <dl>
             <div><dt>現價</dt><dd>{priceText(check.price)}{check.priceDay && <small>{check.priceDay.slice(5).replace('-', '/')} 收盤</small>}</dd></div>
             <div><dt>停損價</dt><dd>{priceText(check.stop)}<small>{Number(check.distancePct) < 0 ? '已低於 ' : '距離 '}{formatAmount(check.distancePct.replace('-', ''))}%</small></dd></div>
-            <div><dt>停損時損益（{holding.costCurrency}）</dt><dd><Signed value={check.profit} /><small><Signed value={check.profitPct} percent /></small></dd></div>
+            <div><dt>{check.originalStopForProfit ? '原停損價試算損益' : '停損時損益'}（{holding.costCurrency}）</dt><dd><Signed value={check.profit} /><small><Signed value={check.profitPct} percent /></small></dd></div>
           </dl>
           <small>{check.reason}</small>
           {check.notes.map(note => <small key={note} className={warn.trim() || undefined}>{note}</small>)}

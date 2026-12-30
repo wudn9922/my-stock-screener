@@ -379,6 +379,30 @@ class BreakoutEngine:
             )
 
             prior_metadata = (state or {}).get("metadata")
+            analysis_meta = getattr(analysis, "metadata", None)
+            cash_info = (analysis_meta.get("cashDecision", {}).get(str(ma_period))
+                         if isinstance(analysis_meta, dict) else None)
+            if cash_info is not None:
+                old = prior_metadata if isinstance(prior_metadata, dict) else {}
+                old_basis = old.get("cashDecision") or {}
+                metadata["cashDecision"] = cash_info
+                # Reclassify the last actually observed raw price and today's
+                # price against the same new MA. A mere corporate-action basis
+                # switch must not masquerade as a crossing in either direction.
+                # An observed real move from above to below can still notify.
+                prior_tag = old_basis.get("tag", "")
+                # A held-down crossing on an unresolved ex-date is not a
+                # queued order for the next session. Re-read the last real
+                # observed price before evaluating a fresh crossing, even if
+                # the reference is still unavailable on the following date.
+                pending_transition = old_basis.get("todayPending") and (
+                    old.get("session_date") != decision.session_date or not cash_info["todayPending"])
+                if state is not None and (prior_tag != cash_info["tag"] or pending_transition):
+                    stamp, historical = old.get("session_date"), safe_float(state.get("last_price"))
+                    ratio = (1.0 if stamp == decision.session_date else
+                             safe_float(cash_info["previousToCurrent"]) if stamp == cash_info["previousSession"] else None)
+                    previous_side = (determine_initial_side(historical * ratio, ma_value)
+                                     if historical and ratio else "unknown")
             prior_claims = prior_metadata.get("mobileDeliverySessions") if isinstance(prior_metadata, dict) else None
             mobile_claims = {direction: prior_claims[direction] for direction in ("breakout_up", "breakout_down")
                              if isinstance(prior_claims, dict) and isinstance(prior_claims.get(direction), str)}
@@ -475,6 +499,15 @@ class BreakoutEngine:
                     current_side
                 )
             )
+
+            if direction == "breakout_down" and cash_info and cash_info["todayPending"]:
+                # Record the observed price and keep the last meaningful side.
+                # Never make a delivery claim or query volume for a pending dividend.
+                save_baseline(**common_state_values, previous_side=previous_side)
+                results.append(BreakoutResult(ticker=ticker, group_id=group_id, ma_period=ma_period,
+                                              previous_side=previous_side, current_side=current_side,
+                                              action="skipped", message="除息未確認，不發跌破提醒"))
+                continue
 
             # 沒有發生跨越，只更新檢查資料。
             if direction is None:

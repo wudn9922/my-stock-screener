@@ -30,6 +30,7 @@ export function IndicatorPanel({
   indicators,
   foreignFlow,
   peHistory,
+  dividends,
   maReturnOverlay,
 }: {
   store: AppStore;
@@ -38,11 +39,14 @@ export function IndicatorPanel({
   indicators: IndicatorInstance[];
   peHistory?: { enabled: boolean; supportedTimeframe: boolean; onToggle: () => void };
   foreignFlow?: { enabled: boolean; onToggle: () => void };
+  /** `count` is undefined while loading and null when the source has no answer. */
+  dividends?: { enabled: boolean; count?: number | null; login?: boolean; onToggle: () => void };
   maReturnOverlay?: { excursionEnabled: boolean; wickEnabled: boolean; onToggle: (kind: 'close' | 'wick') => void; min: number; onMin: (value: number) => void };
 }) {
   const periodId = useId();
   const typeId = useId();
   const maReturnHelpId = useId();
+  const dividendHelpId = useId();
   const [period, setPeriod] = useState('24');
   const [indicatorType, setIndicatorType] = useState<IndicatorType>('SMA');
   const [editing, setEditing] = useState<string | null>(null);
@@ -247,6 +251,21 @@ export function IndicatorPanel({
             歷史本益比（副圖）
           </label>
           {!peHistory.supportedTimeframe && <p className="muted small">歷史本益比請切至日 K、週 K 或月 K 查看。</p>}
+        </div>
+      )}
+      {dividends && (
+        <div>
+          <label className="foreign-flow-control">
+            <input type="checkbox" checked={dividends.enabled} disabled={!dividends.enabled && !dividends.count}
+              aria-describedby={dividendHelpId} onChange={dividends.onToggle} />
+            還原股利（K 線與均線）
+          </label>
+          <p id={dividendHelpId} className="muted small">
+            {dividends.count ? '把配息加回走勢，除息日不會出現跳空。只改變這張圖的顯示，畫線會先隱藏；提醒、成本與損益都不受影響。'
+              : dividends.count === 0 ? '這檔沒有配息紀錄。'
+              : dividends.login ? '登入後可用。'
+              : dividends.count === null ? '目前無法取得配息資料。' : '讀取配息資料…'}
+          </p>
         </div>
       )}
       {maReturnOverlay && (
