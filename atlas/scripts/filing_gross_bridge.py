@@ -1,0 +1,311 @@
+"""Review revenue/cost/gross discrepancies without assuming a universal gross-profit formula.
+
+Amounts below are *looked up*, not solved for. A residual is a scan/identity test only.
+Companyfacts is the already-downloaded, non-dimensional SEC projection. Keep accession,
+currency, period, taxonomy and consolidation together. Multiple possible bases -> no edit.
+"""
+from collections import defaultdict
+from dataclasses import dataclass
+
+import filed_review_arbitration as arb
+import filing_gross_profit as gp
+from sec_legacy_total_sales import ACC, date_value, frequency
+from sec_gross_reconcile import FORMS, write_value
+
+
+TOTALS = (*gp.TOTALS, "RegulatedAndUnregulatedOperatingRevenue")
+COSTS = ("CostOfRevenue", "CostOfGoodsAndServicesSold", "CostOfSales")
+PARTS = ("CostOfGoodsSold", "CostOfServices")
+DA_COST = "CostOfRevenueExcludingDepreciationDepletionAndAmortization"
+ADJUSTMENTS = {
+    "ExciseAndSalesTaxes": "separate-excise-tax",
+    "ExciseTaxes": "separate-excise-tax",
+    "CostOfGoodsAndServicesSoldExcludingDepreciationDepletionAndAmortization": "cost-excludes-depreciation",
+}
+TAGS = (*TOTALS, *COSTS, *PARTS, DA_COST, *ADJUSTMENTS, "GrossProfit", "OperatingIncomeLoss", "NetIncomeLoss", "ProfitLoss")
+TRIO = gp.FIELDS
+
+# Historical face statements missing from the rolling MOPS cache. Store only exact
+# observed/printed columns and an independently matching pretax anchor, not formulas.
+# The following year's audited comparative table independently repeats the three lines.
+TW_FACES = {
+    ("5523.TWO", "annual", "2015-12-31"): {
+        "observed": (3_214_000, 5_167_000, 2_496_000), "printed": (3_214_000, 533_000, 2_681_000),
+        "pretax": -81_802_000, "filing": "https://www.fong-chien.com.tw/data/a03/2016052313165253983.pdf#page=81",
+        "comparative": "https://www.fong-chien.com.tw/data/a01/2017041111343966476.pdf#page=12",
+    },
+}
+
+
+def mismatch(vals):
+    r, c, g = vals
+    return all(gp.number(v) for v in vals) and r != 0 and 100 * abs(r - c - g) > 2 * abs(r)
+
+
+def observed(sec, i):
+    return tuple(gp.cell(sec.get("values", {}), f, i) for f in TRIO)
+
+
+def candidates(doc):
+    for kind in ("annual", "quarterly"):
+        sec = doc.get(kind) or {}
+        for i, end in enumerate(sec.get("end", ())):
+            vals = observed(sec, i)
+            if mismatch(vals):
+                yield kind, sec, i, end, vals
+
+
+def index(payload, cik, currency, ends, today):
+    rows, gross_periods = defaultdict(lambda: defaultdict(dict)), defaultdict(set)
+    if not cik or str((payload or {}).get("cik") or "").lstrip("0") != str(cik).lstrip("0"):
+        return rows, gross_periods
+    for tax in ("us-gaap", "ifrs-full"):
+        raw = payload.get("facts", {}).get(tax, {})
+        for tag in TAGS:
+            for item in raw.get(tag, {}).get("units", {}).get(currency, ()):
+                start, end, acc, filed, val = (item.get(k) for k in ("start", "end", "accn", "filed", "val"))
+                if (not gp.number(val) or not ACC.fullmatch(acc or "") or not date_value(start) or not date_value(end)
+                        or not date_value(filed) or not start <= end <= filed <= today
+                        or item.get("form", "").removesuffix("/A") not in FORMS
+                        or any(item.get(k) for k in ("segment", "axis", "dimensions", "dimh", "coreg"))):
+                    continue
+                if tag == "GrossProfit":
+                    gross_periods[tax, acc, val].add((start, end))
+                if end in ends and (kind := frequency(start, end)):
+                    rows[kind, end][tax, acc, start].setdefault(tag, set()).add(val)
+    return rows, gross_periods
+
+
+@dataclass(frozen=True)
+class Proof:
+    reason: str
+    source: str = ""
+    accession: str = ""
+    tags: tuple = ()
+    filed: tuple = ()
+    changes: tuple = ()
+    context: tuple = ()
+
+
+def filed_choices(row, tags):
+    return {(tag, amount) for tag in tags for amount in row.get(tag, ())}
+
+
+def decide_sec(doc, kind, sec, i, end, old, cik, rows, other):
+    r, c, g = old
+    dates = gp.cell(sec, "secFilingBasis", i) or {}
+    adopted = dates.get("accn")
+    original_only = dates.get("asReported") and not adopted
+    expected_tax = {"us-gaap": "us-gaap", "ifrs": "ifrs-full"}.get(doc.get("standard"))
+    if not expected_tax and not doc.get("foreignReporter"):
+        expected_tax = "us-gaap"
+    keep, proposals, unresolved = [], [], False
+    for (tax, acc, start), row in sorted(rows.items()):
+        if expected_tax and tax != expected_tax or adopted and adopted != acc:
+            continue
+        url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}/{acc}-index.htm"
+        # Different consolidated revenue conventions, e.g. tax-inclusive vs tax-exclusive,
+        # are not competing estimates. Never replace the adopted revenue here.
+        sales = sorted(tag for tag, val in filed_choices(row, TOTALS) if val == r)
+        if not sales:
+            continue
+        rt = sales[0]
+        gt, gross = gp.unique(row, ("GrossProfit",))
+        costs = filed_choices(row, COSTS)
+        broad = gp.unique(row, COSTS)
+        # CostOfGoodsSold can be the *entire* file's reported cost. Treat a matching filed
+        # trio as legitimate even when it violates the arithmetic identity. A genuine
+        # product subtotal with another positive costs-of-services line is not a total.
+        possible = costs or filed_choices(row, PARTS)
+        held_tag = next((t for t, v in sorted(possible) if v == c), None)
+        if held_tag and g == gross:
+            why = next((why for tag, why in ADJUSTMENTS.items()
+                        if why == "separate-excise-tax" and r-c-g in row.get(tag, ())), "filed-presentation")
+            keep.append(Proof(why, url, acc, (rt, held_tag, gt), old, context=(tax, start, end)))
+            continue
+        if g == gross and any(c in row.get(t, ()) for t in (DA_COST, *[t for t, reason in ADJUSTMENTS.items()
+                                                                     if reason == "cost-excludes-depreciation"])):
+            keep.append(Proof("cost-excludes-depreciation", url, acc, context=(tax, start, end)))
+            continue
+        ct, cost = broad
+        if cost is None or gross is None:
+            # An incomplete/ambiguous broad cost or an absent directly filed gross cannot establish a new amount.
+            if len({v for _, v in costs}) > 1 or len(row.get("GrossProfit", ())) > 1:
+                unresolved = True
+            continue
+        # Cross-vintage/cross-scope evidence must not override an as-reported selection.
+        if original_only:
+            unresolved = True
+            continue
+        if r - cost != gross:
+            unresolved = True
+            continue
+        tags, filed = (rt, ct, gt), (r, cost, gross)
+        values = sec.get("values", {})
+        # Require an independent face line from the chosen statement; no borrowing
+        # costs/gross from a business which was subsequently sold or restated.
+        anchors = [(gp.cell(values, name, i), row.get(t, ())) for name, t in
+                   (("operatingIncome", "OperatingIncomeLoss"), ("netIncome", "NetIncomeLoss"))]
+        anchored = any(gp.number(v) and v in amounts for v, amounts in anchors)
+        contradiction = any(gp.number(v) and amounts and v not in amounts for v, amounts in anchors)
+        if not anchored or contradiction:
+            unresolved = True
+            continue
+        if gross == g and cost != c:
+            parts = [gp.unique(row, (t,))[1] for t in PARTS]
+            if None not in parts and all(p > 0 for p in parts) and c in parts and sum(parts) == cost:
+                proposals.append(Proof("filed-cost-component", url, acc, tags, filed,
+                                       (("costOfRevenue", cost),), (tax, start, end)))
+            else:
+                unresolved = True
+        elif cost == c and gross != g:
+            witnesses = other.get((tax, acc, g), set())
+            # An unrelated coincidence in a distant year isn't a misplaced quarter.
+            # Accept a genuinely different period in the *same comparative table*
+            # or a year-to-date column ending on this reporting date.
+            comparisons = sorted((a, b) for a, b in witnesses if (a, b) != (start, end)
+                                 and (b == end or frequency(a, b) == kind)
+                                 and abs((date_value(b) - date_value(end)).days) <= 380)
+            if comparisons:
+                proposals.append(Proof("filed-gross-other-period", url, acc, tags, filed,
+                                       (("grossProfit", gross),), (tax, start, end, *comparisons[0])))
+            else:
+                unresolved = True
+        else:
+            unresolved = True
+    if keep:
+        return next((p for p in keep if p.reason != "filed-presentation"), keep[0])
+    if proposals and not unresolved and len({(p.context[:3], p.changes) for p in proposals}) == 1:
+        return proposals[-1]
+    return Proof("unconfirmed-filing-basis" if rows else "no-same-period-filing")
+
+
+def mops_proof(symbol, kind, end, vals, section, i, table_values, pages):
+    face = TW_FACES.get((symbol, kind, end))
+    if (face and vals == face["observed"]
+            and gp.cell(section.get("values", {}), "pretaxIncome", i) == face["pretax"]
+            and (not table_values or tuple(table_values) == face["printed"])):
+        changes = tuple((f, new) for f, old, new in zip(TRIO, vals, face["printed"], strict=True) if old != new)
+        return Proof("filed-face-and-later-comparative", face["filing"], f"{symbol}/{end}/C",
+                     ("4000", "5000", "5900"), face["printed"], changes,
+                     ("TWD", "consolidated", end, "7900", face["pretax"], face["comparative"]))
+    if not table_values:
+        return Proof("no-direct-mops-quarter-or-year")
+    yy, mm, _ = end.split("-")
+    quarter = 4 if kind == "annual" else 1
+    code, _, suffix = symbol.partition(".")
+    ident = f"{yy}Q{quarter}:{'sii' if suffix == 'TW' else 'otc'}"
+    table = (pages.get(ident) or {}).get(code) or {}
+    url = (f"https://mopsov.twse.com.tw/server-java/t164sb01?step=1&CO_ID={code}"
+           f"&SYEAR={yy}&SSEASON={quarter}&REPORT_ID=C")
+    triples = tuple(table_values)
+    tags = tuple(table[f][1] for f in TRIO)
+    context = ("TWD", ident, end)   # t163sb04 is a TWD-thousands consolidated YTD table
+    if vals == triples:
+        return Proof("filed-presentation", url, ident, tags, triples, context=context)
+    r, c, g = triples
+    anchors = []
+    for f in ("operatingIncome", "pretaxIncome"):
+        entry = table.get(f)
+        if isinstance(entry, list) and len(entry) == 2 and gp.number(entry[0]):
+            recorded = gp.cell(section.get("values", {}), f, i)
+            if gp.number(recorded):
+                anchors.append(entry[0] * 1000 == recorded)
+    differences = [(f, new) for f, old, new in zip(TRIO, vals, triples, strict=True) if old != new]
+    if (len(differences) == 1 and differences[0][0] != "revenue" and anchors and all(anchors)
+            and r-c == g and (mm == "12" if kind == "annual" else mm == "03")):
+        return Proof("mops-filed-face-line", url, ident, tags, triples, tuple(differences), context)
+    return Proof("unconfirmed-filing-basis", url, ident)
+
+
+def restore(doc):
+    # A previous receipt is valid only for the exact rejected row on its original basis.
+    # Never overwrite a later independent filing, third value or field-level hold.
+    ledger = (doc.get("quality") or {}).get("revisions", ())
+    if not any(r.get("grossBridge") for r in ledger):
+        return False
+    latest = {(r.get("period"), r.get("end"), r.get("field")): r for r in ledger}
+    pins = arb.pinned_values(doc)
+    changed = False
+    for (kind, end, field), r in latest.items():
+        if not r.get("grossBridge") or r.get("kind") != gp.KIND or field not in TRIO:
+            continue
+        s = doc.get(kind) or {}
+        if (end not in s.get("end", ()) or r.get("currency") != doc.get("currency")
+                or r.get("standard") != doc.get("standard") or not r.get("source")
+                or (kind, end, field) in pins):
+            continue
+        i = s["end"].index(end)
+        actual = gp.cell(s, "secEnd", i) or end
+        basis = gp.cell(s, "secFilingBasis", i) or {}
+        if (basis.get("accn") and basis["accn"] != r.get("accession")
+                and field in (basis.get("reportedFields") or ()) and field not in (basis.get("retainedFields") or ())):
+            continue
+        before, after = r.get("beforeRow") or (), r.get("afterRow") or ()
+        if (actual != r.get("asOf") or len(before) != 3 or len(after) != 3
+                or gp.cell(s, "grossReview", i) or gp.cell(s, "grossInput", i)
+                or arb.independently_filed(s, i, field, actual, r)):
+            continue
+        vals = observed(s, i)
+        idx = TRIO.index(field)
+        if (vals[idx] != r.get("old") or after[idx] != r.get("new")
+                or any(v not in (a, b) for v, a, b in zip(vals, before, after, strict=True))
+                or any(gp.cell(s.get("values", {}), f, i) != v for f, v in r.get("anchors", {}).items())):
+            continue
+        write_value(s, i, field, after[idx], "mops" if doc["market"] == "TW" else "sec")
+        changed = True
+    return changed
+
+
+def apply(doc, cik, archive, pages, day, mops_reader):
+    """Use the final, post-import row, after the pre-existing gross/duplicate/adopted-basis gates."""
+    if doc.get("grossProfitNotApplicable"):
+        return [], False
+    changed = restore(doc)
+    cases = list(candidates(doc))
+    if not cases:
+        return [], changed
+    # Exclude inapplicable and actively quarantined rows, never resurrect a blank.
+    pins = arb.pinned_values(doc)
+    revisions = (doc.get("quality") or {}).get("revisions", ())
+    rejected = {(r.get("period"), r.get("end"), r.get("field"), r.get("old"))
+                for r in revisions if r.get("field") in TRIO and gp.number(r.get("old")) and r.get("new") != r["old"]}
+    currency = doc.get("currency")
+    results = []
+    is_tw = doc.get("market") == "TW"
+    if not is_tw:
+        raw = archive.company_facts(cik) if archive and cik else None
+        rows, other = index(raw, cik, currency, {gp.cell(s, "secEnd", i) or e for _, s, i, e, _ in cases}, day)
+    for kind, s, i, end, vals in cases:
+        actual = gp.cell(s, "secEnd", i) or end
+        period = (kind, end)
+        if gp.suspect(vals[0], vals[2]) or gp.cell(s, "grossReview", i) or gp.cell(s, "grossInput", i):
+            proof = Proof("existing-review-or-hold")
+        elif is_tw:
+            td = mops_reader(pages, doc["symbol"], kind, end) if currency == "TWD" else None
+            proof = (mops_proof(doc["symbol"], kind, end, vals, s, i, td, pages)
+                     if currency == "TWD" else Proof("unconfirmed-currency"))
+        else:
+            proof = decide_sec(doc, kind, s, i, actual, vals, cik, rows.get((kind, actual), {}), other)
+        if proof.changes and any((*period, f) in pins or (*period, f, new) in rejected for f, new in proof.changes):
+            proof = Proof("existing-filed-value-or-rejection")
+        for f, new in proof.changes:
+            old = gp.cell(s["values"], f, i)
+            write_value(s, i, f, new, "mops" if is_tw else "sec")
+            receipt = {"kind": gp.KIND, "grossBridge": True, "period": kind, "end": end, "asOf": actual,
+                       "field": f, "old": old, "new": new, "currency": currency, "standard": doc.get("standard"),
+                       "reason": proof.reason, "accession": proof.accession, "source": proof.source,
+                       "beforeRow": list(vals), "afterRow": [dict(proof.changes).get(k, v) for k, v in zip(TRIO, vals, strict=True)],
+                       "anchors": {k: gp.cell(s["values"], k, i) for k in ("pretaxIncome", "netIncome", "operatingIncome")
+                                   if gp.number(gp.cell(s["values"], k, i))},
+                       "inputs": dict(zip(proof.tags, proof.filed, strict=True)), "context": list(proof.context)}
+            ledger = doc.setdefault("quality", {}).setdefault("revisions", [])
+            if not any(all(prior.get(k) == v for k, v in receipt.items()) for prior in ledger):
+                ledger.append({**receipt, "seen": day})
+            changed = True
+        results.append({"symbol": doc["symbol"], "market": "TW" if is_tw else "foreign" if doc.get("foreignReporter") else "US",
+                        "period": kind, "end": end, "revenue": vals[0], "cost": vals[1], "gross": vals[2],
+                        "field": "|".join(f for f, _ in proof.changes), "after": "|".join(str(v) for _, v in proof.changes),
+                        "category": "bridge-corrected" if proof.changes else "bridge-retained", "reason": proof.reason,
+                        "source": proof.source, "tags": "|".join(proof.tags), "filedInputs": "|".join(map(str, proof.filed))})
+    return results, changed

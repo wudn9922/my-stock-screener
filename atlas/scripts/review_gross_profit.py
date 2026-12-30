@@ -14,6 +14,7 @@ import subprocess
 
 from build_valuation_us import write_atomic
 import filing_gross_profit as gp
+import filing_gross_bridge as bridge
 import filed_review_arbitration as arb
 import sec_client
 import sec_gross_reconcile as strict
@@ -416,8 +417,10 @@ def main(argv=None):
                         # value the final review just changed, not unresolved peer cells.
                         from review_duplicate_periods import unresolved
                         changed = unresolved(doc, []) or changed
-                    if prior is not None:
-                        strict.assert_publishable(doc, prior.get(path.stem))
+                more, touched = bridge.apply(doc, cik, archive, mops, seen, official_mops)
+                report, changed = report + more, changed or touched
+                if doc["market"] == "US" and prior is not None:
+                    strict.assert_publishable(doc, prior.get(path.stem))
             except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
                 # Publication waits for this step: one unusual file keeps its figures, the other companies go on.
                 if prior is not None and doc.get("market") == "US":
