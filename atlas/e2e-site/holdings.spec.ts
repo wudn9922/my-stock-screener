@@ -1310,7 +1310,7 @@ test('manual import saves sale proceeds and realized gain atomically', async ({ 
   await page.setViewportSize({ width:390,height:844 });
   await page.clock.setFixedTime(new Date('2026-12-29T15:00:00+08:00'));
   await mockDeviceAccount(page);
-  await mockMarketLogin(page);
+  // mockDeviceAccount already provides LINE identity and keeps device persistence enabled.
   await open(page, () => page.route('https://edge.test/functions/v1/market-chart**', route => {
     const params=new URL(route.request().url()).searchParams;
     const symbol=params.get('symbol');
@@ -1359,8 +1359,14 @@ test('manual import saves sale proceeds and realized gain atomically', async ({ 
   await expect(summary).toContainText('9.27%');
   await expect(summary).toContainText('已實現損益（手動記錄）+38,000.00');
   await expect(panel(page)).toContainText('賣款與持股已同時儲存。');
+  const stored = await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null') as {
+    accounts: Array<{account:{cashAdjustments: Array<{amount:string}>};holdings:Array<{symbol:string}>}>
+  } | null, accountPreference('holdings:v1'));
+  expect(stored?.accounts[0]?.account.cashAdjustments.map(row=>row.amount)).toEqual(['458000','-420000']);
+  expect(stored?.accounts[0]?.holdings.map(row=>row.symbol)).toEqual(['2330.TW']);
   await page.reload();
   await selectHoldings(page);
+  await panel(page).getByRole('combobox',{name:'持股帳戶'}).selectOption({label:'PRIVATE-LOCAL-ONLY · TWD'});
   await expect(summary).toContainText('3,278,000.00');
   await expect(summary).toContainText('9.27%');
 });
