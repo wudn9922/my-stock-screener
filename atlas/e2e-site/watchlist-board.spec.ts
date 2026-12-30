@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { settleLayout } from './layout';
 import { archives, openListActions } from './archive-fixture';
 import { test } from '../e2e-support/test';
@@ -833,15 +832,8 @@ test('batch43 guest LINE 熱門 at 390px has a single login prompt above the but
   const headingBox = (await heading.boundingBox())!, loginBox = (await login.boundingBox())!;
   expect(loginBox.y).toBeGreaterThanOrEqual(headingBox.y + headingBox.height);
   expect(Math.abs(headingBox.x + headingBox.width / 2 - loginBox.x - loginBox.width / 2)).toBeLessThanOrEqual(2);
-  const png = await page.screenshot({
+  await page.screenshot({
     path: info.outputPath('pr1213-quote-guest-after.png'), scale: 'css',
     clip: { x: 0, y: 0, width: 390, height: 420 },
   });
-  // Temporary transfer of the deterministic mock screenshot; removed after the repository PNG is updated.
-  // No real account, private portfolio, or secret is present in this signed-out fixture.
-  if (process.env.CI && info.project.name === 'mobile375-chromium') {
-    const encoded = png.toString('base64'), chunks = encoded.match(/.{1,1800}/g)!;
-    console.log('B43_PR1213_PNG_META ' + png.length + ' ' + chunks.length + ' ' + createHash('sha256').update(png).digest('hex'));
-    chunks.forEach((chunk, index) => console.log('B43_PR1213_PNG_PART ' + index + ' ' + chunk));
-  }
 });
