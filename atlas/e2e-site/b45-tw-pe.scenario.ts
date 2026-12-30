@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { expect } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { archives } from './archive-fixture';
@@ -44,13 +45,24 @@ test('390px 詳細選股卡：近四季獲利、年度虧損與近四季虧損',
       const cardBox = (await row.boundingBox())!, lastLine = (await annual.boundingBox())!;
       // The fourth line must be inside the unchanged detailed card, not on its border.
       expect(cardBox.height).toBe(96);
-      expect(lastLine.y + lastLine.height).toBeLessThanOrEqual(cardBox.y + cardBox.height - 2);
+      const tracks = await annual.locator('..').evaluate(node => ({
+        grid: getComputedStyle(node).gridTemplateRows,
+        boxes: [...node.children].filter(el => !el.classList.contains('sr-only')).map(el => ({
+          text: el.textContent, height: el.getBoundingClientRect().height, bottom: el.getBoundingClientRect().bottom,
+        })),
+      }));
+      expect(lastLine.y + lastLine.height, JSON.stringify(tracks)).toBeLessThanOrEqual(cardBox.y + cardBox.height - 2);
     }
     await expect(title).toBeVisible();
     if (info.project.name === 'mobile-chromium') {
       await row.scrollIntoViewIfNeeded();
       const box = (await row.boundingBox())!;
-      await page.screenshot({ clip: { x: 0, y: Math.max(0, box.y - 3), width: 390, height: box.height + 6 }, path: info.outputPath('screener-health-b45-' + symbol + '-390.png'), animations: 'disabled', scale: 'css' });
+      const png = await page.screenshot({ clip: { x: 0, y: Math.max(0, box.y - 3), width: 390, height: box.height + 6 }, path: info.outputPath('screener-health-b45-' + symbol + '-390.png'), animations: 'disabled', scale: 'css' });
+      if (symbol === '6152.TW' && process.env.GITHUB_HEAD_REF === 'fix/atlas-b45-consistent-taiwan-pe') {
+        const digest = createHash('sha256').update(png).digest('hex');
+        const chunks = png.toString('base64').match(/.{1,1500}/g)!;
+        chunks.forEach((chunk, i) => console.log('B45PE|grid|' + symbol + '|' + digest + '|' + i + '/' + chunks.length + '|' + chunk));
+      }
     }
   }
   expect(reads).toHaveLength(0);
