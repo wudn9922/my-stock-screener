@@ -207,7 +207,7 @@ test('shows the Binance rolling 24-hour snapshot only while valid and keeps the 
   }
 });
 
-const phase = 'before';
+const phase = 'after';
 async function capture(page: Page, info: TestInfo, screen: string) {
   if (info.project.name !== 'mobile-chromium') return;
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -266,14 +266,35 @@ test('world comparison starts with the published indices and shows their return 
   await expect(legend.locator('button[aria-pressed="true"]')).toHaveCount(6);
   await legend.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
   await capture(page, info, 'indices');
+  const pressed = legend.locator('button[aria-pressed="true"] .legend-name');
+  expect((await pressed.allTextContents()).sort()).toEqual([
+    '台灣加權指數', '美國標普500', '美國那斯達克', '美國費城半導體', '日經225', '韓國綜合',
+  ].sort());
+  const sp = legend.getByRole('button', { name: '美國標普500', exact: true });
+  const otc = legend.getByRole('button', { name: '台灣櫃買指數(OTC)', exact: true });
+  await sp.click();
+  await otc.click();
+  await page.reload();
+  await expect(sp).toHaveAttribute('aria-pressed', 'false');
+  await expect(otc).toHaveAttribute('aria-pressed', 'true');
+  await expect(legend.locator('.world-legend-range').first()).toHaveText(/起點 \d{4}\/\d{2}\/\d{2} · 至 2026\/12\/29/);
+  await expect(page.locator('.world-table-card tbody')).not.toContainText(/\d{4}-\d{2}-\d{2}/);
 });
 
 test('Japan observation and daily report are independently dated', async ({ page }, info) => {
   await fixture(page);
+  let jpRequests = 0;
+  page.on('request', request => { if (new URL(request.url()).pathname.endsWith('/jp-rates.json')) jpRequests++; });
   await page.goto('./?page=world&view=jp-bonds');
   await expect(page.getByText(/日本 10 年期殖利率觀測日/)).toContainText('2026/12/25');
   await expect(page.locator('.world-page .page-head')).toContainText('2026/12/30');
+  await expect(page.locator('.world-page .page-head')).toContainText('日債資料日 2026/12/25 · 每日報告日 2026/12/30');
+  await expect(page.getByText(/快照產生於/)).toContainText('台北時間');
+  expect(jpRequests).toBe(1);
   await capture(page, info, 'jp-bonds');
+  await page.getByRole('button', { name: '匯率', exact: true }).click();
+  await expect(page.locator('.world-page .page-head')).not.toContainText('日債資料日');
+  await expect(page.locator('.world-page .page-head')).toContainText('每日報告日 2026/12/30');
 });
 
 test('world commodities count matches the assets available in continuous viewing', async ({ page }, info) => {
@@ -283,7 +304,49 @@ test('world commodities count matches the assets available in continuous viewing
   await expect(list.getByRole('button')).toHaveCount(6);
   await expect(list.getByRole('button').first()).toContainText('資料日');
   await expect(page.locator('.world-crypto .world-asset-row')).toContainText('BTC/USDT');
+  await expect(page.getByRole('button', { name: '連續看全部圖表（7）' })).toBeVisible();
+  await expect(list.getByRole('button').first()).toContainText(/資料日 \d{4}\/\d{2}\/\d{2}/);
   await capture(page, info, 'commodities');
   await page.getByRole('button', { name: /連續看全部圖表/ }).click();
   await expect(page.locator('.world-candle-card')).toHaveCount(7);
+  const source = page.locator('.world-candle-card .research-provenance').first();
+  await source.locator('summary').click();
+  await expect(source).not.toContainText(/\d{4}-\d{2}-\d{2}/);
+});
+
+test('an empty saved selection stays empty; missing report symbols never become legend rows', async ({ page }) => {
+  await fixture(page);
+  await page.addInitScript(() => {
+    const key = 'atlas.world.indices.visible.v1';
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(['^NOT_IN_REPORT']));
+  });
+  await page.goto('./?page=world&view=indices');
+  const legend = page.getByRole('list', { name: '圖例（點選顯示或隱藏）' });
+  await expect(legend.getByRole('button', { name: '台灣加權指數' })).toBeEnabled();
+  await expect(legend.locator('button[aria-pressed="true"]')).toHaveCount(0);
+  await expect(legend).not.toContainText('NOT_IN_REPORT');
+  await legend.getByRole('button', { name: '台灣加權指數' }).click();
+  await expect(legend.locator('button[aria-pressed="true"]')).toHaveCount(1);
+  await page.evaluate(() => localStorage.setItem('atlas.world.indices.visible.v1', '[]'));
+  await page.reload();
+  await expect(legend.getByRole('button', { name: '台灣加權指數' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(legend.locator('button[aria-pressed="true"]')).toHaveCount(0);
+});
+
+test('malformed or unavailable storage does not prevent index comparisons', async ({ page }) => {
+  await fixture(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('atlas.world.indices.visible.v1', '{');
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'atlas.world.indices.visible.v1') throw new DOMException('blocked', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+  });
+  await page.goto('./?page=world&view=indices');
+  const sp = page.getByRole('button', { name: '美國標普500', exact: true });
+  await expect(sp).toHaveAttribute('aria-pressed', 'true');
+  await expect(sp).toHaveAttribute('data-status', 'ready');
+  await sp.click();
+  await expect(sp).toHaveAttribute('aria-pressed', 'false');
 });

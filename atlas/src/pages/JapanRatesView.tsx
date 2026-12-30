@@ -11,7 +11,7 @@ import { TimeChart, type ChartLine } from '../ui/rates/TimeChart';
 import { Segmented, fmtYield, slashDate, taipeiSnapshotTime } from '../ui/rates/shared';
 import '../ui/rates.css';
 
-export default function JapanRatesView() {
+export default function JapanRatesView({ onDate }: { onDate?: (day: string | null) => void }) {
   const [loaded, setLoaded] = useState<CachedResult<JapanRates> | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [range, setRange] = useState<'1y' | '5y' | 'all'>('5y');
@@ -21,6 +21,11 @@ export default function JapanRatesView() {
     return () => { live = false; };
   }, [attempt]);
   const data = loaded?.status === 'ok' ? loaded.data : null;
+  const observationDay = data?.tenYear.date;
+  useEffect(() => {
+    onDate?.(observationDay ?? null);
+    return () => { onDate?.(null); };
+  }, [observationDay, onDate]);
   const lines = useMemo((): ChartLine[] => {
     if (!data) return [];
     const block = range === '1y' ? data.daily : data.weekly;
@@ -46,8 +51,8 @@ export default function JapanRatesView() {
       {data ? <> · 日銀政策目標生效日 {slashDate(data.policy.date)}</> : ' · 使用者提供附檔'}
     </p>
     {data && <p className="rates-meta">
-      {Number.isFinite(snapshotTime) && <>快照產生於 <time dateTime={data.generatedAt}>{taipeiSnapshotTime.format(snapshotTime)}</time>（台灣時間）。</>}
-      <a href="https://www.mof.go.jp/faq/jgbs/04hf.htm" target="_blank" rel="noreferrer">財務省通常在下一營業日台灣 08:30 左右公布</a>；
+      {Number.isFinite(snapshotTime) && <>快照產生於 <time dateTime={data.generatedAt}>{taipeiSnapshotTime.format(snapshotTime)}</time>（台北時間）。</>}
+      <a href="https://www.mof.go.jp/faq/jgbs/04hf.htm" target="_blank" rel="noreferrer">財務省通常在下一營業日台北時間 08:30 左右公布</a>；
       Atlas 按資料排程更新，不是即時報價。
     </p>}
     <RatesKeyNumbers items={[
@@ -55,7 +60,7 @@ export default function JapanRatesView() {
       { key: '10yboj', label: '10Y−BOJ', value: fmtYield(spread), change: spreadChange, badge: spread < 0 ? '倒掛' : null },
       { key: 'boj', label: '日銀政策利率', value: fmtYield(policy), change: policyThen ? (policy - policyThen.value) * 100 : null, title: '日銀目前公布單一利率目標，未提供上下限區間' },
     ]} />
-    {data?.monthlyFit && japanMonthlyFitNotice(data.monthlyFit) && <p className="rates-meta">{japanMonthlyFitNotice(data.monthlyFit)}</p>}
+    {data?.monthlyFit && japanMonthlyFitNotice(data.monthlyFit) && <p className="rates-meta">{japanMonthlyFitNotice(data.monthlyFit)?.replaceAll('-', '/')}</p>}
     <div className="rates-grid">
       <YieldBandCard country="JP" policy={policy} value={value} date={asOf} />
       <section className="card rates-card rates-wide" aria-label="日本國債利差">

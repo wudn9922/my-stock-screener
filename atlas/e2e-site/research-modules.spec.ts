@@ -138,8 +138,8 @@ for (const [label, time, late] of [
     page.goto("./?page=world&view=fx", { waitUntil: "domcontentloaded" }),
   ]);
   const yen = page.getByRole("region", { name: "匯率清單" }).getByRole("button", { name: /USD\/JPY/ });
-  await expect(yen).toContainText("資料日 2026-10-22");
-  await expect(yen).toContainText("來源尚未提供 2026-10-23 收盤價");
+  await expect(yen).toContainText("資料日 2026/10/22");
+  await expect(yen).toContainText("來源尚未提供 2026/10/23 收盤價");
   await expect(yen).not.toContainText("沿用有效報價");
   if (late) await expect(yen).toContainText("日線資料落後");
   else await expect(yen).not.toContainText("日線資料落後");
@@ -181,14 +181,14 @@ test("USD/CNY keeps held Yahoo candles separate from the ECB reference line", as
   const yen = rows.getByRole("button", { name: /USD\/JPY/ });
   const reference = page.getByRole("article", { name: "美元／人民幣 ECB 參考匯率" });
   const line = reference.getByRole("img", { name: "ECB 美元／人民幣參考匯率折線" });
-  await expect(yuan).toContainText("參考價資料日 2026-12-24");
+  await expect(yuan).toContainText("參考價資料日 2026/12/24");
   await expect(yuan).toContainText("ECB 每日參考價");
   await expect(yuan).toContainText("6.6791");
-  await expect(yuan).not.toContainText("2026-10-22");
+  await expect(yuan).not.toContainText("2026/10/22");
   await expect(yen).not.toContainText("疑似停滯");
   await expect(reference).toContainText("非市場收盤價");
   await expect(reference).toContainText("6.6791");
-  await expect(reference).toContainText("參考匯率資料日 2026-12-24");
+  await expect(reference).toContainText("參考匯率資料日 2026/12/24");
   await expect(line).toHaveAttribute("data-chart-series", "ecb-usdcny:right");
   await expect(line.locator("canvas").first()).toBeVisible();
   // The line needs room to move, and the text stays inside the card's padding.

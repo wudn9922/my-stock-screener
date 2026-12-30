@@ -53,9 +53,11 @@ export function Status({ error, retry }: { error?: string; retry?: () => void })
 export function Provenance({
   data,
   maxAgeDays = 10,
+  formatDates = text => text,
 }: {
   data: ResearchMeta;
   maxAgeDays?: number;
+  formatDates?: (text: string) => string;
 }) {
   const age = data.asOf
     ? (Date.now() - Date.parse(data.asOf)) / 86400000
@@ -63,7 +65,7 @@ export function Provenance({
   return (
     <details className="source-note research-provenance research-note">
       <summary>
-        資料來源 · {data.asOf ?? "資料日未確認"}
+        資料來源 · {formatDates(data.asOf ?? "資料日未確認")}
         {(data.status !== "ok" || (age !== null && age > maxAgeDays)) && (
           <span>
             {" "}
@@ -78,14 +80,14 @@ export function Provenance({
         <a href={data.sourceUrl} target="_blank" rel="noreferrer">
           {data.source}
         </a>{" "}
-        · 資料日 {data.asOf ?? "未確認"}
+        · 資料日 {formatDates(data.asOf ?? "未確認")}
         <br />
-        擷取 {data.fetchedAt ?? "原快取未提供"} · 發布{" "}
-        {data.publishedAt ?? "來源未提供"}
+        擷取 {formatDates(data.fetchedAt ?? "原快取未提供")} · 發布{" "}
+        {formatDates(data.publishedAt ?? "來源未提供")}
         {data.missingReason && (
           <>
             <br />
-            {data.missingReason}
+            {formatDates(data.missingReason)}
           </>
         )}
       </p>
