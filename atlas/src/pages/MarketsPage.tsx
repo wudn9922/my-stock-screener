@@ -64,7 +64,9 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
   const index = { ...reported, close, changePct, maList };
   // Keep the report's trend/score independent. The numerical distance measures
   // the displayed price against the same published moving average.
-  const position = singleMaPosition(index);
+  // The dated MA position describes the report close, just like the multi-MA score.
+  // The separate distance chips still compare the displayed price to the report's MAs.
+  const position = singleMaPosition({ ...reported, maList });
   const distanceHint = indicatorDate
     ? '乖離依卡片顯示價格重算；均線值、趨勢與評分來自日報。' : undefined;
   // index_trend.py neutralizes a line touched in at least 3 of the last 5 bars.
@@ -118,7 +120,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
           )}
         </span>
         <span className="index-score" title={position ? undefined : '日報的均線評分：高於均線加 1 分，低於均線減 1 分；貼近或反覆碰到均線不計分。'}>
-          {position ? <b>{position}</b> : <>
+          {position ? <><b>{position}</b><small>（{scoreDate}）</small></> : <>
             {index.scoreLabel && <b>{index.scoreLabel}</b>}
             {index.score !== null && index.scoreMax ? ` ${index.score > 0 ? '+' : ''}${index.score}/${index.scoreMax}` : ''}
             {(index.scoreLabel || (index.score !== null && !!index.scoreMax)) && <small>（{scoreDate}）</small>}

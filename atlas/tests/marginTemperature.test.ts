@@ -59,11 +59,25 @@ describe('融資溫度新增欄位', () => {
   });
   it('過熱且有新欄位：顯示連續週數、段數與相對大盤分位', () => {
     const html = bodyOf(hotPayload);
-    expect(html).toContain('過熱提醒');
+    expect(html).toContain('▲ 過熱提醒（熱度 96.8%，近 3 年前 10%）');
+    expect(html).toContain('資料日期 2026/10/30');
     expect(html).toContain('已連續 46 週（2007 年以來第 10 段）');
     expect(html).toContain('相對大盤分位');
     expect(html).toContain('P62 · 融資增速未明顯高於大盤');
     expect(html).toContain('不是市場總市值');
+  });
+  it('過冷的狀態以高點降幅說明，和熱度數字分開', () => {
+    const cold = { ...latest, pct: 76.1, mdd: -32.5, cold: true };
+    const html = bodyOf({ ...payload, latest: cold, rows: [first, cold] });
+    expect(html).toContain('▼ 過冷提醒（融資比 52 週高點少 32.5%）');
+    expect(html).toContain('76.1%');
+    expect(html).not.toContain('▲ 過熱提醒');
+  });
+  it('兩個門檻同時達標時各自說明，不混用兩個數字', () => {
+    const dual = { ...hotLatest, mdd: -32.5, cold: true };
+    const html = bodyOf({ ...hotPayload, latest: dual, rows: [dual] });
+    expect(html).toContain('▲ 過熱提醒（熱度 96.8%，近 3 年前 10%）');
+    expect(html).toContain('▼ 過冷提醒（融資比 52 週高點少 32.5%）');
   });
   it('相對分位達 90 時顯示融資增速高於大盤', () => {
     const rel = { ...hotLatest, ratioPct: 93.9, relHot: true };
@@ -86,7 +100,9 @@ describe('融資溫度新增欄位', () => {
   it('未過熱：不顯示連續週數，仍顯示相對大盤分位', () => {
     const calm = { ...latest, ratioPct: 40.6, relHot: false, hotWeeks: 0 };
     const html = bodyOf({ ...payload, ...extra, latest: calm, rows: [{ ...first, ratioPct: 41, relHot: false, hotWeeks: 0 }, calm] });
-    expect(html).toContain('中性');
+    expect(html).toContain('● 中性');
+    expect(html).not.toContain('▲ 過熱提醒');
+    expect(html).not.toContain('▼ 過冷提醒');
     expect(html).not.toContain('已連續');
     expect(html).toContain('P40 · 融資增速未明顯高於大盤');
   });

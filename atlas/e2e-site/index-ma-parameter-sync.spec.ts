@@ -1,9 +1,10 @@
 import { captureBatch45, fixedBatch45Phone } from './batch45-market-card-fixture';
+import { misOnlyChart, parseMisRow } from '../../supabase/functions/market-chart/twse-mis';
 import { inspectCandle } from '../e2e-support/inspect-candle';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
-import { accessEnvelope, installLineAccount, OWNER_USER_ID } from './account-fixture';
+import { accessEnvelope, installLineAccount, mockMarketLogin, OWNER_USER_ID } from './account-fixture';
 import { archives } from './archive-fixture';
 import { closePanel, openPanel } from '../e2e/site-helpers';
 import { isCompactConsole, openConsoleSection } from './console-nav';
@@ -234,6 +235,31 @@ test('a single-MA market card shows the reported position', async ({ page }, inf
   await mockSite(page, { report });
   await page.goto('./?page=markets&market=jp');
   const card = page.getByRole('article', { name: index.name, exact: true });
-  await expect(card.locator('.index-score')).toContainText('均線 MA24：在上方');
+  await expect(card.locator('.index-score')).toHaveText('均線 MA24：在上方（12/30 收盤）');
   await captureBatch45(card, page, info, 'single-ma');
+});
+
+
+test('市場卡片用日報收盤判斷單一均線，較新價格只影響乖離', async ({ page }) => {
+  const now = Date.parse('2026-12-30T09:20:00Z');
+  await page.clock.setFixedTime(new Date(now));
+  await mockMarketLogin(page);
+  const report = buildReport(1);
+  const tw = (report.markets as { key: string; indices: Record<string, unknown>[] }[]).find(row => row.key === 'tw')!;
+  const index = tw.indices.find(row => row.symbol === '^TWII')!;
+  Object.assign(index, { asOf: '2026-12-29', close: 38_773.48, maList: [24], maValues: { 24: 39_000 },
+    score: -1, scoreMax: 1, scoreLabel: '看空' });
+  await mockSite(page, { report });
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    if (!new URL(route.request().url()).searchParams.get('quotes')?.split(',').includes('^TWII')) return route.fallback();
+    const row = parseMisRow({ c: 't00', ex: 'tse', n: '加權指數', z: '39075.91', o: '38800', h: '39100',
+      l: '38700', y: '38773.48', v: '-', d: '20261230', t: '13:30:00' }, '^TWII', now)!;
+    return route.fulfill({ json: { asOf: now / 1000, results: { '^TWII': misOnlyChart(row) }, errors: {} } });
+  });
+  await page.goto('./?page=markets&market=tw');
+  const card = page.getByRole('article', { name: '台灣加權指數', exact: true });
+  await expect(card.locator('.index-card-quote b')).toHaveText('39,075.91');
+  await expect(card.getByTestId('index-observation')).toContainText('收盤 12/30');
+  await expect(card.locator('.ma-chip')).toContainText('+0.2%');
+  await expect(card.locator('.index-score')).toHaveText('均線 MA24：在下方（12/29 收盤）');
 });

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Locator, Page, TestInfo } from '@playwright/test';
 import { settleLayout } from './layout';
 
-const stage = 'before';
+const stage = 'after';
 
 export async function fixedBatch45Phone(page: Page, info: TestInfo) {
   await page.clock.setFixedTime(new Date('2026-12-30T12:31:00Z'));

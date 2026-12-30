@@ -207,5 +207,10 @@ test('a finished breadth signal and a still-held signal show their plan on marke
   const active = page.getByRole('article', { name: '道瓊工業指數抓低點訊號' });
   await expect(finished.getByText('已停利', { exact: true })).toBeVisible();
   await expect(active.getByText('持有中', { exact: true })).toBeVisible();
+  await expect(finished).toContainText('訊號 2026/10/27 · 持有 24 個交易日後出場');
+  await expect(finished).toContainText('出場 2026/10/30');
+  await expect(finished).not.toContainText('預估到期');
+  await expect(finished).not.toContainText('24／60');
+  await expect(active).toContainText('訊號 2026/10/27 · 持有 3／60 個交易日 · 預估到期 2027/01/21');
   await captureBatch45(finished, page, info, 'breadth-exit');
 });

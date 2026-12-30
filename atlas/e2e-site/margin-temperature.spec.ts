@@ -34,7 +34,7 @@ test('Taiwan margin temperature displays exact latest values, history and phone-
   await expect(card.locator('.mt-gauge-head b').getByText('85.2%', { exact: true })).toBeVisible();
   await expect(card.locator('.mt-gauge-head b').getByText('-17.5%', { exact: true })).toBeVisible();
   await expect(card.locator('.mt-status-tags')).toContainText('中性');
-  await expect(card).toContainText('資料日期 2026-11-12');
+  await expect(card).toContainText('資料日期 2026/11/12');
   await expect(card).toContainText('本週暫計');
   await expect(card).toContainText('僅描述融資水位偏熱／偏冷，非買賣訊號。');
   await expect(card.locator('.mt-gauge-track')).toHaveCount(2);
@@ -104,8 +104,9 @@ test('margin temperature retains a selected date across ranges and resets exclud
     const reading = selectionRows[originalIndex]!;
     await expect(slider).toHaveAttribute('max', String(max));
     await expect(slider).toHaveValue(String(index));
-    await expect(slider).toHaveAttribute('aria-valuetext', reading.date);
-    await expect(detail).toHaveText(`${reading.date} · 加權指數 ${reading.close.toLocaleString('zh-TW')} · 熱度 ${reading.pct.toFixed(1)}% · 冷度 ${reading.mdd.toFixed(1)}% · ${reading.cold ? '過冷提醒' : '中性'}`);
+    const displayedDate = reading.date.replaceAll('-', '/');
+    await expect(slider).toHaveAttribute('aria-valuetext', displayedDate);
+    await expect(detail).toHaveText(`${displayedDate} · 加權指數 ${reading.close.toLocaleString('zh-TW')} · 熱度 ${reading.pct.toFixed(1)}% · 冷度 ${reading.mdd.toFixed(1)}% · ${reading.cold ? '過冷提醒' : '中性'}`);
     if (explicit) {
       await expect(marker).toHaveAttribute('x1', String(x));
       await expect(marker).toHaveAttribute('x2', String(x));
@@ -163,7 +164,10 @@ test('the margin temperature card distinguishes a cold balance from the heat per
   }));
   await page.goto('./?page=markets&market=tw');
   const card = page.getByTestId('margin-temperature-card');
-  await expect(card.locator('.mt-status-tags')).toContainText('過冷提醒');
+  await expect(card.locator('.mt-status-tags')).toHaveText('▼ 過冷提醒（融資比 52 週高點少 32.5%）');
+  await expect(card.locator('time')).toHaveText('資料日期 2026/12/29');
+  await expect(card.locator('time')).toHaveAttribute('datetime', '2026-12-29');
+  expect(await card.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await expect(card.locator('.mt-gauge-head b')).toHaveText(['76.1%', '-32.5%']);
   await captureBatch45(card, page, info, 'margin-cold');
 });
