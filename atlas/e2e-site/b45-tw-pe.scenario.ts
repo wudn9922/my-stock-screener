@@ -17,7 +17,8 @@ const items = {
 test('390px 詳細選股卡：近四季獲利、年度虧損與近四季虧損', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.clock.setFixedTime(new Date('2026-12-30T12:30:00Z'));
-  const report = buildReport();
+  const report = buildReport(3);
+  report.reportDate = '2026-12-30';
   const group = (report.groups as { key: string; items: Record<string, unknown>[] }[]).find(g => g.key === 'tw_all')!;
   const template = group.items[0]!;
   group.items = rows.map(({ symbol, name, close }) => ({ ...template, symbol, name, close, asOf: '2026-12-30',
