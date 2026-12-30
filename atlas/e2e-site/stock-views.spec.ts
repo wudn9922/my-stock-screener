@@ -297,7 +297,8 @@ test('C4: a directly opened financials page has a regular quote and one row of s
     const head = await page.locator('.fin-head').boundingBox();
     const quote = await price.boundingBox();
     const tabs = await page.getByRole('navigation', { name: '個股頁面' }).boundingBox();
-    const parts = await page.getByRole('navigation', { name: '財務項目' }).boundingBox();
+    // The whole sub-page row with its padding; the rest of the header keeps its former height.
+    const parts = await page.locator('.fin-head .stock-subtabs-row').boundingBox();
     expect(parts!.height).toBeLessThanOrEqual(64);
     expect(head!.height - parts!.height).toBeLessThanOrEqual(149);
     const lines = await quality.evaluate(button => {

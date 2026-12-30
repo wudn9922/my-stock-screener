@@ -127,7 +127,13 @@
 }
 /* One card at a time: reserve its height while the file loads. */
 .chip-report-slot[data-reserve] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-block-size: 21rem;
+}
+/* On a phone the change chips can take one more row. */
+@container (max-width: 480px) {
+  .chip-report-slot[data-reserve] { min-block-size: 24rem; }
 }
 
 .insider-none { margin: 0; font-size: 15px; line-height: 1.6; }
