@@ -81,7 +81,7 @@ export function forgetDestination(memory: RouteMemory, nav: Exclude<NavPage, 'ch
 export function scrollSection(route: Route): string {
   switch (route.page) {
     case 'markets': return route.market;
-    case 'screener': return route.market ? `${route.group ?? ''}:${route.market}` : route.group ?? '';
+    case 'screener': return route.view ? `${route.view}:${route.market ?? ''}` : route.market ? `${route.group ?? ''}:${route.market}` : route.group ?? '';
     case 'world': return route.view ?? '';
     case 'rankings':
     case 'themes': return route.market ?? '';

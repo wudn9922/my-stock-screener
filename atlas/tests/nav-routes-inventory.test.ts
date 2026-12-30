@@ -37,6 +37,8 @@ const cases: Case[] = [
   { input: '?page=themes&market=tw&v=map&theme=foundry', route: { page: 'themes', market: 'tw', v: 'map', theme: 'foundry' }, canonical: '?page=themes&market=tw&v=map&theme=foundry', rewrite: false },
   { input: '?page=themes&view=map', route: { page: 'themes', v: 'map' }, canonical: '?page=themes&v=map', rewrite: true },
   { input: '?page=screener', route: { page: 'screener' }, canonical: '?page=screener', rewrite: false },
+  { input: '?page=screener&view=near', route: { page: 'screener', view: 'near' }, canonical: '?page=screener&view=near', rewrite: false },
+  { input: '?page=screener&view=near&market=us', route: { page: 'screener', view: 'near', market: 'us' }, canonical: '?page=screener&view=near&market=us', rewrite: false },
   { input: '?page=screener&group=us_g1', route: { page: 'screener', group: 'us_g1' }, canonical: '?page=screener&group=us_g1', rewrite: false },
   { input: '?page=screener&group=line-trending-us&f=vol:100000', route: { page: 'screener', group: 'line-trending-us', f: 'vol:100000' }, canonical: '?page=screener&group=line-trending-us&f=vol%3A100000', rewrite: true },
   { input: '?page=chart', route: { page: 'chart' }, canonical: '?page=chart', rewrite: false },

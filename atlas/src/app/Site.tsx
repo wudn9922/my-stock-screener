@@ -352,7 +352,7 @@ export function Site() {
       case 'warrants': return <WarrantsPage {...pageProps} symbol={shown.symbol} />;
       case 'world': return <WorldPage {...pageProps} view={shown.view} />;
       case 'themes': return <ThemesPage {...pageProps} theme={shown.theme} market={shown.market} view={shown.v} />;
-      case 'screener': return <ScreenerPage {...pageProps} group={shown.group} market={shown.market} f={shown.f} />;
+      case 'screener': return <ScreenerPage {...pageProps} group={shown.group} market={shown.market} f={shown.f} view={shown.view} />;
       case 'watchlist': return <ConsolePage {...pageProps} section="lists" list={shown.list} />;
       case 'console':
         return <ConsolePage {...pageProps} section="settings" view={shown.page === 'console' ? shown.view : undefined} />;
@@ -382,6 +382,8 @@ export function Site() {
           <span className="brand-sub">股市報告</span>
         </a>
         <h1 className="site-page-title">{pageTitleOf(route)}</h1>
+        {/* Phones and tablets: a page's own switch (選股) sits beside the title and takes no row from its list. */}
+        <div id="site-title-nav" />
         {!mobile && (
           <div className="site-search">
             <SymbolSearch mode="dropdown" includeTaiwanFunds localSymbols={localSymbols} onSelect={onSearchSelect} />
