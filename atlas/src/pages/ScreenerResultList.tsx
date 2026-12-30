@@ -103,7 +103,7 @@ export function ScreenerResultList({columns,
       ) : insiderBlocked ? (
         <PageState kind={market === 'US' && insiderBuys === undefined ? 'loading' : 'error'}
           title={insiderSourceStatus ?? ''}
-          message="內部人集體買進條件尚未驗證，不會顯示未經篩選的結果。"
+          message="內部人買進條件尚未驗證，不會顯示未經篩選的結果。"
           onRetry={insiderBuys === null ? () => setInsiderAttempt(attempt => attempt + 1) : undefined} />
       ) : patternsBlocked ? (
         <PageState kind={chartPatterns === undefined ? 'loading' : 'error'} title={patternsBlocked}

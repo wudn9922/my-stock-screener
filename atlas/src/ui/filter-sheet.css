@@ -1024,7 +1024,12 @@
     padding: 0 16px;
     justify-content: space-between;
     gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
+  .fs-categories button { flex-shrink: 0; white-space: nowrap; }
+  /* Four categories with their counts only fit a phone without the icons. */
+  .fs-categories:has(button:nth-child(4)) svg { display: none; }
   .fs-selection {
     padding: 8px 16px;
   }

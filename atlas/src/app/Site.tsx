@@ -1,4 +1,4 @@
-import { MarketsPage, WorldPage, ThemesPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
+import { MarketsPage, WorldPage, ThemesPage, RankingsPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { takeConsoleListScroll } from './consoleListScroll';
 import { Plus, Search, Settings, X } from 'lucide-react';
@@ -348,6 +348,7 @@ export function Site() {
   const keptContent = (shown: Route): ReactNode => {
     switch (shown.page) {
       case 'markets': return <MarketsPage {...pageProps} market={shown.market} />;
+      case 'rankings': return <RankingsPage {...pageProps} market={shown.market} />;
       case 'warrants': return <WarrantsPage {...pageProps} symbol={shown.symbol} />;
       case 'world': return <WorldPage {...pageProps} view={shown.view} />;
       case 'themes': return <ThemesPage {...pageProps} theme={shown.theme} market={shown.market} view={shown.v} />;
@@ -396,7 +397,7 @@ export function Site() {
             <Search size={21} aria-hidden="true" />
           </button>}
           {reportDate && (route.page !== 'world' || route.view === 'indices') && (
-            <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
+            <span className="report-date" hidden={route.page === 'themes' || route.page === 'rankings' || route.page === 'warrants'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
               報告日 {formatDateTime(reportDate, false)}
             </span>
           )}

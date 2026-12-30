@@ -1,0 +1,120 @@
+// @vitest-environment node
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { applyFilters, parseFilters, serializeFilters } from '../src/pages/screenerFilters';
+import { parseForeignRanking, rankForeign, loadForeignRanking } from '../src/report/foreignRanking';
+import { isInsiderManager, parseInsiderBuys } from '../src/report/insiderBuys';
+import { holderName, insiderRoles, rankInsiders } from '../src/report/insiderRanking';
+import { groupItemSchema, type GroupItem } from '../src/report/schema';
+
+const item = (symbol: string, marketCap: number | null, metrics: Record<string, number>): GroupItem => ({
+  ...groupItemSchema.parse({ symbol, name: symbol, status: 'matched', close: 10, changePct: 0, metrics: { turnover20: 1e9, ...metrics } }),
+  profile: { sector: null, industry: null, marketCap },
+});
+
+/** The file as the real writer that Pages assembly runs makes it. */
+function written(stocks: Record<string, (number | null)[]>) {
+  const axis = Array.from({ length: 64 }, (_, day) => new Date(Date.UTC(2026, 6, 1 + day)).toISOString().slice(0, 10));
+  const folder = mkdtempSync(join(tmpdir(), 'rankings-'));
+  try {
+    writeFileSync(join(folder, 'tw-chips.json'), JSON.stringify({
+      axes: { foreign: { twse: axis, tpex: axis.slice(-30) } },
+      stocks: Object.fromEntries(Object.entries(stocks).map(([symbol, series]) => [symbol, { foreign: { series } }])),
+    }));
+    // No trades on record: every change is ranked as published (tests/test_generated_branch.py covers the days that are not trading).
+    mkdirSync(join(folder, 'research'));
+    writeFileSync(join(folder, 'research/none.json'), '[]');
+    writeFileSync(join(folder, 'research/institutions.json'), JSON.stringify({ storage: { markets: Object.fromEntries(
+      ['TW', 'TWO'].map(market => [market, { path: 'none.json', shapes: {}, records: {} }])) } }));
+    execFileSync('python3', ['-c', 'import pathlib, sys; from rankings import write_rankings; write_rankings(pathlib.Path(sys.argv[1]))', folder],
+      { env: { ...process.env, PYTHONPATH: resolve(import.meta.dirname, '../../scripts'), PYTHONDONTWRITEBYTECODE: '1' } });
+    return parseForeignRanking(JSON.parse(readFileSync(join(folder, 'tw-foreign-ranking.json'), 'utf8')));
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+const ramp = (from: number, step: number, length = 64) => Array.from({ length }, (_, at) => Number((from + step * at).toFixed(2)));
+
+describe('foreign ranking', () => {
+  const file = written({
+    '9933.TW': ramp(20, 0.1), '2330.TW': ramp(70, 0.01), '2317.TW': ramp(40, -0.05), '6488.TWO': ramp(10, 0.2, 30),
+    '1101.TW': ramp(5, 1), '9999.TW': ramp(5, 1), '3008.TW': [...ramp(10, 1, 63), null],
+  })!;
+  const items = [
+    item('9933.TW', 50e9, { r21: 5 }), item('2330.TW', 30e12, { r21: 1 }), item('2317.TW', 3e12, {}), item('6488.TWO', null, {}),
+    item('1101.TW', 1e9, { turnover20: 1e6 }), item('3008.TW', 1e9, {}),
+  ];
+  const rank = (options: Partial<Parameters<typeof rankForeign>[2]> = {}) =>
+    rankForeign(file, items, { direction: 'buy', horizon: 21, unit: 'points', ...options });
+
+  it('reads what the assembly script writes and ranks by points, leaving out thin and stale stocks', () => {
+    expect(file.days.twse.from[2]).toBe('2026-07-01');
+    expect(file.days.tpex.from[2]).toBeNull();
+    expect(rank().map(row => [row.symbol, row.points, row.sessions])).toEqual([['6488.TWO', 4.2, 21], ['9933.TW', 2.1, 21], ['2330.TW', 0.21, 21]]);
+    expect(rank()[1]).toMatchObject({ pct: 26.3, value: 0.021 * 50e9, priceChange: 5 });
+    expect(rank()[1]!.trend).toHaveLength(22);
+    expect(rank({ direction: 'sell' }).map(row => [row.symbol, row.points, row.sessions])).toEqual([['2317.TW', -1.05, 21]]);
+  });
+
+  it('needs a full window for three months and a market value for money', () => {
+    expect(rank({ horizon: 63 }).map(row => row.symbol)).toEqual(['9933.TW', '2330.TW']);
+    expect(rank({ unit: 'value' }).map(row => row.symbol)).toEqual(['2330.TW', '9933.TW']);
+  });
+
+  it('tells a file that is not published yet from a broken one', async () => {
+    const answer = (body: unknown, status = 200) => (async () => Response.json(body, { status })) as unknown as typeof fetch;
+    expect(await loadForeignRanking(answer(null, 404))).toEqual({ status: 'missing' });
+    expect(await loadForeignRanking(answer({ version: 2 }))).toEqual({ status: 'error' });
+    expect(await loadForeignRanking(answer(file))).toEqual({ status: 'ok', file });
+  });
+});
+
+describe('US insider ranking and filter', () => {
+  const day = '2026-12-18';
+  const person = (name: string, title: string, amount: number) => ({ name, title, amount, lastDate: day });
+  const stock = (...insiders: ReturnType<typeof person>[]) => ({
+    insiderCount: insiders.length, totalAmount: insiders.reduce((sum, owner) => sum + owner.amount, 0), lastDate: day, clusterBuy: false, insiders });
+  const file = parseInsiderBuys({ version: 1, source: 'SEC Form 4', asOf: day, stocks: {
+    MTDR: stock(person('A', 'President & CEO', 100_000), person('B', '董事', 30_000), person('C', 'EVP, Chief Financial Officer', 50_000), person('D', '董事', 1_000)),
+    NNI: stock(person('E', 'Executive Chairman of Board', 9_000_000)),
+    DAL: stock(person('BERKSHIRE HATHAWAY INC', '持股逾一成股東', 8_000_000), person('BUFFETT WARREN E', '持股逾一成股東', 8_000_000)),
+    UTI: stock(person('Doe Jane / COLISEUM CAPITAL PARTNERS, L.P.', '董事', 7_000_000)),
+    LONA: stock(person('F', '董事', 900_000_000)),
+    THIN: stock(person('G', 'CEO', 500_000), person('H', 'CFO', 500_000)),
+  } })!;
+  const items = ['MTDR', 'NNI', 'DAL', 'UTI', 'LONA', 'THIN', 'AAPL'].map(symbol => item(symbol, 1e9, symbol === 'THIN' ? { turnover20: 5e5 } : { r21: 2 }));
+
+  it('counts directors and officers buying for themselves, and lists funds and large holders apart', () => {
+    expect(rankInsiders(file, items, 'people').rows).toEqual([expect.objectContaining({
+      symbol: 'MTDR', count: 3, amount: 180_000, who: ['執行長', '財務長', '董事'], priceChange: 2, share: 0.00018 })]);
+    const amount = rankInsiders(file, items, 'amount');
+    expect(amount.rows.map(row => row.symbol)).toEqual(['NNI', 'MTDR']);
+    expect(amount.implausible).toBe(1);
+    expect(rankInsiders(file, items, 'holders').rows.map(row => [row.symbol, row.count, row.amount, row.who])).toEqual([
+      ['DAL', 1, 8_000_000, ['BERKSHIRE HATHAWAY INC']], ['UTI', 1, 7_000_000, ['COLISEUM CAPITAL PARTNERS, L.P.']]]);
+  });
+
+  it('puts filed titles into plain roles', () => {
+    expect(insiderRoles('Chairman, President & CEO')).toEqual(['董事長', '執行長']);
+    expect(insiderRoles('Vice Chairman')).toEqual(['主管']);
+    expect(insiderRoles('Executive Vice President')).toEqual(['主管']);
+    expect(insiderRoles('President and CTO')).toEqual(['總裁']);
+    expect(insiderRoles('President - Foot Locker Intl')).toEqual(['主管']);
+    expect(insiderRoles('See Remarks')).toEqual(['主管']);
+    expect(insiderRoles('董事 / 其他內部人')).toEqual(['董事']);
+    expect(holderName('BAKER JULIAN / BAKER BROS. ADVISORS LP')).toBe('BAKER BROS. ADVISORS LP');
+    expect(isInsiderManager({ name: 'A', title: '持股逾一成股東 / Chairman and CEO' })).toBe(true);
+    expect(isInsiderManager({ name: 'A', title: '持股逾一成股東 / 其他內部人 / SEE REMARKS' })).toBe(false);
+  });
+
+  it('filters US stocks by one director or officer purchase with ib:2', () => {
+    const state = parseFilters('ib:2');
+    expect(serializeFilters(state)).toBe('ib:2');
+    expect(serializeFilters(parseFilters('ib:3'))).toBe('');
+    expect(applyFilters(items, state, { market: 'US', insiderBuys: file }).map(row => row.symbol)).toEqual(['MTDR', 'NNI', 'LONA', 'THIN']);
+    expect(applyFilters(items, state, { market: 'TW', insiderBuys: file })).toEqual([]);
+  });
+});
