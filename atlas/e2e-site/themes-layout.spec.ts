@@ -59,7 +59,26 @@ for (const width of [390, 1440]) test(`batch 44 TW theme names and date at ${wid
   await batch44TaiwanThemes(page);
   const grid = page.getByRole('list', { name: '題材熱力圖' });
   await expect(grid.locator('.theme-tile')).toHaveCount(8);
-  for (const name of batch44Names) await expect(grid.getByRole('button', { name: new RegExp(`^${name}，`) })).toBeVisible();
+  const date = page.getByTestId('tw-theme-data-date');
+  await expect(date).toHaveText('台股題材資料日 2026/12/29 · 基準 加權指數');
+  await expect(date.locator('time')).toHaveAttribute('datetime', '2026-12-29');
+  await expect(page.getByTestId('us-theme-data-date')).toHaveCount(0);
   await expectNoSideScroll(page);
-  await batch44G3Picture(page, info, `g3-themes-before-${width}`);
+  for (const name of batch44Names) {
+    const title = grid.getByRole('button', { name: new RegExp(`^${name}，`) }).locator('.tile-name');
+    await expect(title).toHaveText(name);
+    const contentLines = await title.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size;
+    });
+    expect(contentLines, name).toBe(1);
+    const titleBox = (await title.boundingBox())!;
+    const rankBox = (await title.locator('xpath=../..').locator('.tile-rank').boundingBox())!;
+    expect(rankBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+  }
+  await batch44G3Picture(page, info, `g3-themes-after-${width}`);
+  await page.clock.setFixedTime(new Date('2027-01-06T09:00:00Z'));
+  await page.reload();
+  await expect(date).toHaveText('台股題材資料日 2026/12/29（已 8 天未更新） · 基準 加權指數');
 });

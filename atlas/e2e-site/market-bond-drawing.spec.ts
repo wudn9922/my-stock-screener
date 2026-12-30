@@ -335,7 +335,16 @@ test('batch 44 treasury spread paints legible time-axis endpoints', async ({ pag
     await spread.evaluate(node => node.scrollIntoView({ block: 'center' }));
     await settleLayout(page);
     const ticks = () => axis.evaluate(node => window.__batch44SpreadTicks?.(node as HTMLCanvasElement) ?? []);
-    await expect.poll(async () => (await ticks()).length).toBeGreaterThan(0);
-    await batch44G3Picture(page, info, `g3-spread-before-${width}`);
+    await expect.poll(async () => (await ticks()).map(tick => tick.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^2022/), expect.stringMatching(/^2025/)]));
+    for (const tick of await ticks()) {
+      // Canvas alignment rounds to a half CSS pixel.
+      expect(tick.left, `${tick.label} left at ${width}px`).toBeGreaterThanOrEqual(-1);
+      expect(tick.right, `${tick.label} right at ${width}px`).toBeLessThanOrEqual(tick.width + 1);
+    }
+    const band = page.getByRole('region', { name: '美國10年債合理區間' });
+    await expect(band.locator('.yield-band-values b')).toHaveText(['3.52%', '5.11%', '6.71%']);
+    await expect(band.locator('.yield-band-track')).toBeVisible();
+    expect(await band.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await batch44G3Picture(page, info, `g3-spread-after-${width}`);
   }
 });

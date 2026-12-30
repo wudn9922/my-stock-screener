@@ -127,9 +127,11 @@ function Tile({
       <span className="tile-top">
         <b className="tile-name" title={theme.name}>{theme.name.split(/([(（][A-Za-z0-9 -]+[)）])/u).map((part, i) =>
           i % 2 === 1 ? <span key={i} className="theme-unbroken">{part}</span> : part)}</b>
-        {rank !== undefined && <span className="tile-rank" title={`排序：${PERIOD_LABELS[period]}${mode === 'return' ? '報酬' : '相對報酬'}`}>{PERIOD_LABELS[period]}{mode === 'return' ? '報酬' : '相對'} #{rank}</span>}
       </span>
-      <span className="tile-value">{formatPercent(value, 1)}</span>
+      <span className="tile-score">
+        {rank !== undefined && <span className="tile-rank" title={`排序：${PERIOD_LABELS[period]}${mode === 'return' ? '報酬' : '相對報酬'}`}>#{rank}</span>}
+        <span className="tile-value">{formatPercent(value, 1)}</span>
+      </span>
       <Sparkline values={values} tone={tone.side} />
       <span className="tile-sub">
         {thin ? (
@@ -544,9 +546,9 @@ export default function ThemesPage({
       <div className="page-head">
         <div>
           <h2 className="page-title">{view === 'map' ? '產業熱力圖' : '題材輪動'}</h2>
-          {view !== 'map' && market === 'us' && state.status === 'ok' && (
-            <p className="page-sub" data-testid="us-theme-data-date">
-              美股題材資料日 <time dateTime={state.data.asOf ?? undefined}>{formatDateTime(state.data.asOf, false)}</time>
+          {view !== 'map' && state.status === 'ok' && (
+            <p className="page-sub" data-testid={`${market}-theme-data-date`}>
+              {meta.name}題材資料日 <time dateTime={state.data.asOf ?? undefined}>{formatDateTime(state.data.asOf, false)}</time>
               {age !== null && age > 6 ? `（已 ${age} 天未更新）` : ''} · 基準 {state.data.benchmark.label}
             </p>
           )}
@@ -559,9 +561,7 @@ export default function ThemesPage({
             {view === 'map'
               ? `${meta.name}產業分類 · 資料範圍見熱力圖計算說明`
               : state.status === 'ok'
-              ? market === 'us'
-                ? `${meta.name} ${state.data.themes.length} 個題材`
-                : `${meta.name} ${state.data.themes.length} 個題材 · 資料日 ${formatDateTime(state.data.asOf, false)}${age !== null && age > 6 ? `（已 ${age} 天未更新）` : ''} · 基準 ${state.data.benchmark.label}`
+              ? `${meta.name} ${state.data.themes.length} 個題材`
               : `${meta.name}產業題材 · 看資金現在流向哪裡`}
           </p></PageFooterNote>
         </div>
