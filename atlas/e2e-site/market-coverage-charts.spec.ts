@@ -7,7 +7,7 @@ import { accessEnvelope, installLineAccount, mockDeviceAccount, mockEmptyCloudDr
 import { formatMarketVolume } from '../src/ui/format';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 
-test('world index archive restores guest period returns without replacing the daily report quote', async ({ page }) => {
+test('world index archive restores guest period returns without replacing the daily report quote', async ({ page }, info) => {
   await page.clock.setFixedTime(new Date('2026-12-04T07:00:00Z'));
   const report = buildReport(1);
   const indices = report.worldIndices as Array<Record<string, unknown>>;
@@ -33,7 +33,8 @@ test('world index archive restores guest period returns without replacing the da
   });
   await page.goto('./?page=world&view=indices');
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225).toContainText('資料至 2026-12-02');
+  await expect(n225.getByRole('rowheader')).toContainText('週月年報酬算到 2026-12-02');
+  await expect(n225.getByRole('rowheader').locator('time')).toHaveAttribute('datetime', '2026-12-02');
   await expect(n225.locator('.world-chart-link')).toHaveAttribute('title', /日報 2026-12-03.*道氏波段.*30、5 根日 K.*756 根/);
   await expect(n225.locator('td').first().getByText('日報 2026-12-03')).toBeVisible();
   const table = page.getByRole('region', { name: '世界指數表現' });
@@ -65,6 +66,14 @@ test('world index archive restores guest period returns without replacing the da
   await expect(page).toHaveURL(/\?page=world&view=indices$/);
   expect(archivePaths.filter(path => path.includes('N225')).sort()).toEqual(['global/%5EN225/2025.csv', 'global/%5EN225/2026.csv', 'index/global/%255EN225.json']);
   expect(requested).not.toContain('^N225');
+  if (info.project.name === 'mobile-chromium') {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expect(n225.locator('td').first()).toContainText('日報 2026-12-03');
+    await table.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
+    const png = await page.screenshot({ path: info.outputPath('world-layout-b44-indices-390.png'), scale: 'css', animations: 'disabled' });
+    await info.attach('group2-global-indices-390.png', { body: png, contentType: 'image/png' });
+  }
 });
 
 
@@ -94,7 +103,7 @@ test('world index uses a newer archived close and one-day return with the actual
     await expect(page.getByRole('row', { name: /日經225/ })).toHaveCount(0);
   } finally { release(); }
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225).toContainText('資料至 2026-12-11');
+  await expect(n225.getByRole('rowheader')).not.toContainText(/資料至|週月年報酬算到/);
   await expect(n225.locator('td').nth(0)).toHaveText(/105\.00\s*日 K 2026-12-11$/);
   await expect(n225.locator('td').nth(1)).toHaveText('+5.00%');
   await expect(n225.locator('td').nth(2)).toHaveText('+5.00%');
