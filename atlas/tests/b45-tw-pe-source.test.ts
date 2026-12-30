@@ -37,7 +37,7 @@ it('builds one current-share EPS for screener, stock header, market table and a 
   try {
     await writeFile(join(dir, symbol + '.json'), JSON.stringify(financial));
     const records = { [symbol]: quote }, official = mopsQuarters(mops);
-    const build = (input: typeof records, mode: 'fresh' | 'retained') =>
+    const build = (input: Record<string, ValuationRecord>, mode: 'fresh' | 'retained') =>
       enrichTaiwanValuation(input, dir, day, undefined, undefined, mode, official);
     const items = await build(records, 'fresh');
     expect(items[symbol]).toMatchObject({ exchangePeTtm: 8.67, epsTtm: 6.69, epsTtmCalculated: 6.9194,

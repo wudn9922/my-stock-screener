@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { expect } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { archives } from './archive-fixture';
@@ -46,12 +45,7 @@ test('390px 詳細選股卡：近四季獲利、年度虧損與近四季虧損',
     if (info.project.name === 'mobile-chromium') {
       await row.scrollIntoViewIfNeeded();
       const box = (await row.boundingBox())!;
-      const png = await page.screenshot({ clip: { x: 0, y: Math.max(0, box.y - 3), width: 390, height: box.height + 6 }, path: info.outputPath('screener-health-b45-' + symbol + '-390.png'), animations: 'disabled', scale: 'css' });
-      if (process.env.GITHUB_HEAD_REF === 'fix/atlas-b45-consistent-taiwan-pe') {
-        const digest = createHash('sha256').update(png).digest('hex');
-        const chunks = png.toString('base64').match(/.{1,1500}/g)!;
-        chunks.forEach((chunk, i) => console.log('B45PE|after|' + symbol + '|' + digest + '|' + i + '/' + chunks.length + '|' + chunk));
-      }
+      await page.screenshot({ clip: { x: 0, y: Math.max(0, box.y - 3), width: 390, height: box.height + 6 }, path: info.outputPath('screener-health-b45-' + symbol + '-390.png'), animations: 'disabled', scale: 'css' });
     }
   }
   expect(reads).toHaveLength(0);
