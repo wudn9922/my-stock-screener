@@ -293,7 +293,7 @@ def mops_proof(doc, kind, end, vals, section, i, table_values, pages):
     return Proof("unconfirmed-filing-basis", url, ident)
 
 
-def restore(doc):
+def restore(doc, cik, archive, pages, day, mops_reader):
     # A previous receipt is valid only for the exact rejected row on its original basis.
     # Never overwrite a later independent filing, third value or field-level hold.
     ledger = (doc.get("quality") or {}).get("revisions", ())
@@ -302,6 +302,7 @@ def restore(doc):
     latest = {(r.get("period"), r.get("end"), r.get("field")): r for r in ledger}
     pins = arb.pinned_values(doc)
     changed = False
+    filings = None
     for (kind, end, field), r in latest.items():
         if not r.get("grossBridge") or r.get("kind") != gp.KIND or field not in TRIO:
             continue
@@ -329,6 +330,24 @@ def restore(doc):
                 or any(v not in (a, b) for v, a, b in zip(vals, before, after, strict=True))
                 or any(gp.cell(s.get("values", {}), f, i) != v for f, v in r.get("anchors", {}).items())):
             continue
+        if doc["market"] == "TW":
+            # A later published company statement outweighs the historical receipt,
+            # even if a rotating feed has not retained per-field provenance.
+            current_face = mops_reader(pages, doc["symbol"], kind, end)
+            if current_face and tuple(current_face) != tuple(after):
+                continue
+        elif archive and cik:
+            if filings is None:
+                relevant = {x["asOf"] for x in latest.values() if x.get("grossBridge") and x.get("asOf")}
+                filings, _ = index(archive.company_facts(cik), cik, doc.get("currency"), relevant, day)
+            adopted = basis.get("accn")
+            tax = {"ifrs": "ifrs-full", "us-gaap": "us-gaap"}.get(doc.get("standard"))
+            if any((not adopted or adopted == acc) and (not tax or tax == taxonomy)
+                   and (before[0] in {n for _, n in filed_choices(row, TOTALS)})
+                   and (before[1] in {n for _, n in filed_choices(row, COSTS)})
+                   and before[2] in row.get("GrossProfit", ())
+                   for (taxonomy, acc, _), row in filings.get((kind, actual), {}).items()):
+                continue
         write_value(s, i, field, after[idx], "mops" if doc["market"] == "TW" else "sec")
         changed = True
     return changed
@@ -338,7 +357,7 @@ def apply(doc, cik, archive, pages, day, mops_reader):
     """Use the final, post-import row, after the pre-existing gross/duplicate/adopted-basis gates."""
     if doc.get("grossProfitNotApplicable"):
         return [], False
-    changed = restore(doc)
+    changed = restore(doc, cik, archive, pages, day, mops_reader)
     cases = list(candidates(doc))
     if not cases:
         return [], changed

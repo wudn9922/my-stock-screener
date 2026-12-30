@@ -67,6 +67,30 @@ class FiledBridgeTest(unittest.TestCase):
         self.assertFalse(run(d, None)[1])
         self.assertEqual(d["annual"]["values"]["costOfRevenue"], [24])
 
+    def test_new_filed_presentation_overrules_prior_receipt_without_fresh_column_metadata(self):
+        d = document()
+        self.assertTrue(run(d, costs())[1])
+        d["annual"]["values"]["costOfRevenue"][0] = 20
+        # A new accession now prints the old amount as a total in this same
+        # company/currency/period. It must not be overwritten just to balance.
+        p = payload(42, Revenues=[fact(100, acc=B)], CostOfRevenue=[fact(20, acc=B)],
+                    GrossProfit=[fact(40, acc=B)], OperatingIncomeLoss=[fact(21, acc=B)])
+        audit, changed = run(d, p)
+        self.assertFalse(changed)
+        self.assertEqual(audit[0]["reason"], "filed-presentation")
+        self.assertEqual(d["annual"]["values"]["costOfRevenue"], [20])
+
+        d = doc("5523.TWO", (3214000, 5167000, 2496000), "2015-12-31", market="TW")
+        d["annual"]["values"]["pretaxIncome"] = [-81802000]
+        self.assertTrue(run(d)[1])
+        d["annual"]["values"].update(costOfRevenue=[5167000], grossProfit=[2496000])
+        pages = {"2015Q4:otc": {"5523": {"revenue": [3214, "營業收入"], "grossProfit": [2496, "營業毛利"],
+                                        "costOfRevenue": [5167, "營業成本"]}}}
+        audit, changed = run(d, pages=pages)
+        self.assertFalse(changed)
+        self.assertEqual(audit[0]["reason"], "filed-presentation")
+        self.assertEqual(bridge.observed(d["annual"], 0), (3214000, 5167000, 2496000))
+
     def test_wrong_quarter_gross_requires_both_values_printed_in_one_filing(self):
         d = document((100, 60, 15), kind="quarterly", end="2025-06-30")
         def q(v, start="2025-04-01", end="2025-06-30", **kw):
