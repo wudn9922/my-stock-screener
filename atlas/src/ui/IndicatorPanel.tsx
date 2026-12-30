@@ -286,7 +286,7 @@ export function IndicatorPanel({
                 else if (Number.isFinite(n) && n >= 0) maReturnOverlay.onMin(n);
               }} onBlur={e => { e.currentTarget.value = String(maReturnOverlay.min); }} />
           </label>}
-          <p id={maReturnHelpId} className="muted small ma-return-help">菱形是區段極值，圓點是假突破／假跌破；點 K 棒看明細。</p>
+          <p id={maReturnHelpId} className="muted small ma-return-help">菱形是區段極值，圓點是假突破／假跌破；點 K 棒看明細，不影響提醒。</p>
         </div>
       )}
       {canReset && (
