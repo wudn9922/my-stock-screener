@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test';
 import { test } from '../e2e-support/test';
-import { mockSite } from './mocks';
+import { mockSite, screenerFixtures } from './mocks';
 
 const near = { pattern: 'w', status: 'forming', note: '兩底等高，前段跌 53%', low: 42, near: true };
 const patterns = { version: 1, markets: {
@@ -13,7 +13,10 @@ const patterns = { version: 1, markets: {
 } };
 
 test('the near-breakout list opens from 選股, sorts, switches market and steps through its charts', async ({ page, isMobile }) => {
-  await mockSite(page, { fundamentals: true });
+  // A long US company name must be cut, never push the prices out of the panel.
+  const universe = screenerFixtures.universe();
+  universe.markets.US!.rows[0]![1] = 'Apple Computer International Holdings Incorporated Sponsored ADR';
+  await mockSite(page, { fundamentals: true, universe });
   let available = false;
   await page.route('**/report/chart-patterns.json', route => available ? route.fulfill({ json: patterns }) : route.fulfill({ status: 503 }));
   await page.goto('./?page=screener');
@@ -33,20 +36,22 @@ test('the near-breakout list opens from 選股, sorts, switches market and steps
   await expect(taiwan.getByRole('link').first()).toContainText('2303');
   await page.getByRole('group', { name: '排序' }).getByRole('button', { name: '最接近' }).click();
 
+  const usRowFits = () => us.getByRole('link').evaluate(row =>
+    row.scrollWidth <= row.clientWidth && row.getBoundingClientRect().right <= document.documentElement.clientWidth);
   const switcher = page.getByRole('group', { name: '市場' });
   if (await switcher.isVisible()) {
     await expect(us).toHaveCount(0);
     await switcher.getByRole('button', { name: '美股 1' }).click();
     await expect(page).toHaveURL(/view=near&market=us$/);
     await expect(us.getByRole('link')).toContainText('已到價');
+    expect(await usRowFits()).toBe(true);
     await switcher.getByRole('button', { name: '台股 2' }).click();
   } else {
     expect(isMobile).toBeFalsy();
     await expect(us.getByRole('link')).toContainText('已到價');
+    expect(await usRowFits()).toBe(true);
   }
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
-  // A long US company name must be cut, never push the prices out of the panel.
-  expect(await page.locator('.near-markets').evaluate(list => list.scrollWidth - list.clientWidth)).toBeLessThanOrEqual(0);
 
   await taiwan.getByRole('link').first().click();
   await expect(page).toHaveURL(/symbol=1301\.TW/);

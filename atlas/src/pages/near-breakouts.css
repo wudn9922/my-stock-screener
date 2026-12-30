@@ -5,8 +5,8 @@
   box-shadow: none;
 }
 .near-breakouts {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .near-head {
