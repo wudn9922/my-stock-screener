@@ -23,8 +23,8 @@ function headline(f: VolumeForecast, symbol: string) {
     : f.currentCumVolume !== null ? `累計 ${quantity(f.currentCumVolume, symbol)}` : '收盤量暫不估算');
 }
 
-/** Rows the 價量 page keeps in view; the others wait behind 「更多數字」. */
-const LEAD_ROWS = /^(預估全日量|實際收盤量|今日實際累計量|收盤量較基準日|估量較基準日|20 日同期量比)$/;
+/** Rows the 價量 page keeps in view; the others wait behind 「更多數字」. The headline already gives the change. */
+const LEAD_ROWS = /^(預估全日量|實際收盤量|今日實際累計量|20 日同期量比)$/;
 
 /** `page`: the 價量 page drops rows without a value; the chart's tooltip keeps them as 「—」. */
 function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast: VolumeForecast; page?: boolean }) {

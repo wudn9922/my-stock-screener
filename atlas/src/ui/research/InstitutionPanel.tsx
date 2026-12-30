@@ -47,7 +47,6 @@ function InstitutionData({ symbol }: { symbol: string }) {
   return (
     <>
       <Provenance data={data} />
-      {data.marketPriceSource && <Provenance data={data.marketPriceSource} />}
       <div className="research-controls">
         <label>
           法人
@@ -97,6 +96,7 @@ function InstitutionData({ symbol }: { symbol: string }) {
         pointReading={pointReading}
         bars
       />
+      {data.marketPriceSource && <Provenance data={data.marketPriceSource} label="收盤價來源" />}
       <details>
         <summary>每日明細與法人分類</summary>
         <div className="research-table">

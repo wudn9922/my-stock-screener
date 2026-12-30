@@ -5,6 +5,7 @@ import { formatDateTime } from '../format';
 import { monthDay } from '../../report/twChips';
 import { useInsiderBuys } from '../useInsiderBuys';
 import { FinancialNote } from './FinancialNote';
+import '../figures.css';
 import '../chips.css';
 
 const amount = (value: number) => `US$${value.toLocaleString('en-US', { maximumFractionDigits: 0 })}`;

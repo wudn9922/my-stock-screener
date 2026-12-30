@@ -287,11 +287,9 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
   await page.getByTestId("stock-tab-analysis").click();
   await page.getByTestId("stock-tab-research").click();
   await page.getByTestId("stock-tab-notices").click();
-  const sec = page.getByRole("region", { name: "公告", exact: true })
-    .locator("details.data-research")
-    .filter({ has: page.locator(":scope > summary", { hasText: "SEC 8-K" }) });
-  await sec.locator(":scope > summary").click();
-  await expect(sec).toHaveAttribute('open', '');
+  // One stock's filings show at once, without a second card to open.
+  const sec = page.getByRole("region", { name: "公告", exact: true });
+  await expect(sec.getByRole("heading", { name: "SEC 8-K 重大事件", exact: true })).toBeVisible();
   const coverage = sec.locator('details.research-note').filter({
     has: page.locator(':scope > summary', { hasText: /^查詢覆蓋與申報類型$/ }),
   });
@@ -417,12 +415,13 @@ test("chart research panel leaves candles mounted and settings intact", async ({
   await expect(volume).not.toBeVisible();
   const menu = page.getByRole("region", { name: "公告", exact: true });
   await expect(menu.locator("summary").filter({ hasText: "價量分析" })).toHaveCount(0);
-  const official = menu.locator(".stock-official-notices > details > summary");
-  await official.scrollIntoViewIfNeeded();
-  await expect(official).toBeVisible();
-  await expect(official).toContainText("SEC 8-K");
+  await expect(menu.getByRole("heading", { name: "SEC 8-K 重大事件", exact: true })).toBeVisible();
+  // The last filing (or the line saying there is none) stays reachable above the dock.
+  const last = menu.locator(".research-empty, .research-timeline > li").last();
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeVisible();
   await settleLayout(page);
-  const bounds = await menu.evaluate((element) => ({
+  const bounds = await last.evaluate((element) => ({
     bottom: element.getBoundingClientRect().bottom,
     navigation: document.querySelector(".site-tabbar")?.getBoundingClientRect(),
   }));

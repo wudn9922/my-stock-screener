@@ -45,6 +45,7 @@ import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
 import { CHART_PERIODS, addedUpNote, adrEpsNote, buildView, explainView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
+import '../ui/figures.css';
 import '../ui/financials.css';
 import { loadStatementGaps, statementGapsFor, type StatementGapsFile } from '../report/statementGaps';
 import { dataHealth, financialHistoryEntry } from '../report/dataHealth';
@@ -387,7 +388,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
       <>
         {showQuarterly && quarterlyView && <QuarterStrip history={displayHistory} quarterly={quarterlyView} gaps={gaps} />}
         {basisToggle}
-        <div className="fin-folds">
+        <div className="fin-folds fin-folds-wide">
           <KeyMetrics history={displayHistory} view={view} />
           <SummaryChips history={displayHistory} annual={annualView} current={view} />
         </div>

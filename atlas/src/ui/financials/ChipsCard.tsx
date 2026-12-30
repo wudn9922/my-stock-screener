@@ -17,6 +17,7 @@ import {
   type TwChipsLoadResult,
 } from '../../report/twChips';
 import { formatDateTime, toneClass } from '../format';
+import '../figures.css';
 import '../chips.css';
 import { LargeHolders } from '../research/LargeHolders';
 
