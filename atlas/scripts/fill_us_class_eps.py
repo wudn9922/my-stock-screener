@@ -27,6 +27,7 @@ from build_valuation_us import read_json, write_atomic
 from refresh_sec_eps_gaps import eligible
 import sec_class_eps as classes
 import sec_client
+import recent_revenue_faces as revenue_faces
 
 DATA_URL = "https://www.sec.gov/files/dera/data/financial-statement-data-sets/{quarter}.zip"
 COVER_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/R1.htm"
@@ -111,7 +112,13 @@ def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.
             target = Path(folder) / "quarter.zip"
             try:
                 download(DATA_URL.format(quarter=name), user_agent, target, opener, clock)
-                found, newest = classes.read_quarter(target, ciks) if name != bootstrap else ({}, {})
+                # Keep only new issuer-specific totals alongside numbers already read. Never
+                # bootstrap or re-download a data set for revenue; class EPS has priority.
+                faces = {} if name in names[:6] and name != bootstrap else None
+                found, newest = classes.read_quarter(target, ciks, recent_revenue=faces) if name != bootstrap else ({}, {})
+                if faces:
+                    old = store.get(revenue_faces.CACHE) or {}
+                    store[revenue_faces.CACHE] = {k: v for k, v in {**old, name: faces}.items() if k in names[:6]}
                 sics = issuer_sics(target)
                 # No additional downloads, bootstrap flag or schedule. Eight recent FSDS
                 # quarters supplement a small fixed ledger of historical EDGAR filing headers.

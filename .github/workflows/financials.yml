@@ -208,6 +208,11 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'workflow_run' && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
         run: python atlas/scripts/fill_us_legacy_revenue.py --apply
 
+      # 只讀同一輪 SEC 整包檔，優先核對近三年有營收的公司；缺檔不補抓。
+      - name: Reconcile recent US quarterly revenue from filed evidence (offline)
+        if: ${{ !cancelled() && github.event_name == 'workflow_run' && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
+        run: python atlas/scripts/refresh_recent_revenue.py --apply
+
       - name: Verify gross profit after all US imports and rotations (offline)
         id: gross_review
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
