@@ -19,7 +19,7 @@ import {
 } from './financialsView';
 
 /**
- * Folded by default: the newest period (annual or quarterly, as selected) for revenue, gross profit, net income,
+ * The newest period (annual or quarterly, as selected) for revenue, gross profit, net income,
  * EPS and the three margins. Mini bars start at the last eight periods; their shared time controls leave
  * the newest-period headline and YoY unchanged. Pure formatting lives in financialsView.ts.
  */
@@ -39,7 +39,7 @@ export function KeyMetrics({ history, view }: { history: FinancialHistory; view:
     spark: view.metrics[tile.id].values.slice(viewport.start, viewport.end).map((value, index) => ({ index: viewport.start + index, value })),
   }));
   return (
-    <FoldCard className="fin-key" title="關鍵指標" summary={keyMetricsSummary(view, history.currency, summary)}>
+    <FoldCard className="fin-key" defaultOpen title="關鍵指標" summary={keyMetricsSummary(view, history.currency, summary)}>
       {period && (
         <div className="fin-key-head">
           <span className="fin-key-period">

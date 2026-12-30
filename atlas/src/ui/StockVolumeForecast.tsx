@@ -4,6 +4,7 @@ import type { VolumeForecast } from '../market-data/VolumeEstimator';
 import { specialDayLabel } from '../market-data/MarketSpecialDayCalendar';
 import { multiple, sampleSize, volumeComparison, volumeNotes } from '../../../supabase/functions/_shared/volumeForecastText';
 import { compactShareCount, formatDateTime, formatMarketVolumeDetail, formatPercent, marketVolumeUnit } from './format';
+import { ResearchNote } from './research/Common';
 import './stockVolumeForecast.css';
 
 type ForecastProps = { symbol: string; forecast: VolumeForecast | null };
@@ -22,7 +23,11 @@ function headline(f: VolumeForecast, symbol: string) {
     : f.currentCumVolume !== null ? `累計 ${quantity(f.currentCumVolume, symbol)}` : '收盤量暫不估算');
 }
 
-function Facts({ symbol, forecast: f }: { symbol: string; forecast: VolumeForecast }) {
+/** Rows the 價量 page keeps in view; the others wait behind 「更多數字」. */
+const LEAD_ROWS = /^(預估全日量|實際收盤量|今日實際累計量|收盤量較基準日|估量較基準日|20 日同期量比)$/;
+
+/** `page`: the 價量 page drops rows without a value; the chart's tooltip keeps them as 「—」. */
+function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast: VolumeForecast; page?: boolean }) {
   const marketClock = marketVolumeUnit(symbol) === '張' ? '台北' : '紐約';
   const source = f.source === 'fugle-regular-lots' ? '富果 · 台股正式盤整股（不含零股）'
     : f.source === 'yahoo-us-rth' ? 'Yahoo · 美股正式盤（非回測 SIP 資料，涵蓋範圍未驗證）' : null;
@@ -30,9 +35,34 @@ function Facts({ symbol, forecast: f }: { symbol: string; forecast: VolumeForeca
   const settled = f.status === 'post_close';
   const predicting = f.status === 'ok' || f.status === 'early_noise';
   const change = (predicting || settled) && f.vsRefChangePct !== null ? formatPercent(f.vsRefChangePct, 1) : null;
-  const row = (name: string, value: string, key?: string) => <div key={key ?? name}>
-    <dt>{name}</dt><dd>{value}</dd>
-  </div>;
+  const rows: [string, string][] = [
+    ...(!skip && !settled ? [['預估全日量', quantity(predicting ? f.estimatedFullDayVolume : null, symbol, true)] as [string, string]] : []),
+    [settled ? '實際收盤量' : '今日實際累計量', quantity(f.currentCumVolume, symbol, true)],
+    ...(skip ? [] : [
+      ['歷史累計進度 F(t)', percent(f.historicalProgressF)],
+      ['基準日', f.refDate ? formatDateTime(f.refDate, false) : '—'],
+      ['基準日正式盤總量', quantity(f.refFullDayVolume, symbol, true)],
+      [settled ? '收盤量較基準日' : '估量較基準日', change ? `${change}（${multiple(f.vsRefRatio)}）` : '—'],
+      ['20 日同期量比', multiple(f.rvol20SameTime) + sampleSize(f)],
+      ['基準日同期量比', multiple(f.vsRefSameTimeRatio)],
+      ['有效正常歷史', `${f.validHistoryDays} 日（最多 20 日）`],
+      ['已驗證成交格密度', f.activeBarRatio !== null && f.densityHistoryDays
+        ? `${percent(f.activeBarRatio)}（${f.densityHistoryDays} 日）` : percent(f.activeBarRatio)],
+    ] as [string, string][]),
+  ];
+  const facts = (shown: typeof rows) => shown.length > 0 && <dl className="forecast-facts">
+    {shown.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}
+  </dl>;
+  const known = rows.filter(([, value]) => !value.startsWith('—'));
+  const notes = <>
+    {!skip && f.isRefDateRolledBack && <p className="forecast-note">基準日已回溯{f.refRollbackReason ? `：${specialDayLabel(f.refRollbackReason)}` : ''}。</p>}
+    {!skip && f.activeBarRatio !== null && <p className="forecast-note">成交格密度＝有成交的已驗證時段／應有時段；缺漏不補零。</p>}
+  </>;
+  const caution = <>
+    {f.lowDensityWarning && !skip && <p className="forecast-note">{settled ? '歷史成交時段較稀疏。' : '成交時段較稀疏，估量僅供參考。'}</p>}
+    {f.infoBadge && <p className="forecast-note">{f.infoBadge}</p>}
+  </>;
+  const origin = source && <p className="forecast-source">{source}。僅加總已完成的正式盤 5 分 K，不混用日 K 成交量。</p>;
   return <>
     <p className="forecast-stamp"><time dateTime={f.date}>{formatDateTime(f.date, false)}</time>
       {f.timeKey ? ` · 累計至 ${f.timeKey}（${marketClock}）` : `（${marketClock}交易日）`}
@@ -43,26 +73,12 @@ function Facts({ symbol, forecast: f }: { symbol: string; forecast: VolumeForeca
       <p className="forecast-note">{f.status === 'early_noise' ? '早盤波動大，僅供參考。' : f.statusReason}</p>
     )}
     {settled && f.statusReason && <p className="forecast-note">{f.statusReason}</p>}
-    <dl className="forecast-facts">
-      {!skip && !settled && row('預估全日量', quantity(predicting ? f.estimatedFullDayVolume : null, symbol, true))}
-      {row(settled ? '實際收盤量' : '今日實際累計量', quantity(f.currentCumVolume, symbol, true))}
-      {!skip && <>
-        {row('歷史累計進度 F(t)', percent(f.historicalProgressF))}
-        {row('基準日', f.refDate ? formatDateTime(f.refDate, false) : '—')}
-        {row('基準日正式盤總量', quantity(f.refFullDayVolume, symbol, true))}
-        {row(settled ? '收盤量較基準日' : '估量較基準日', change ? `${change}（${multiple(f.vsRefRatio)}）` : '—')}
-        {row('20 日同期量比', multiple(f.rvol20SameTime) + sampleSize(f))}
-        {row('基準日同期量比', multiple(f.vsRefSameTimeRatio))}
-        {row('有效正常歷史', `${f.validHistoryDays} 日（最多 20 日）`)}
-        {row('已驗證成交格密度', f.activeBarRatio !== null && f.densityHistoryDays
-          ? `${percent(f.activeBarRatio)}（${f.densityHistoryDays} 日）` : percent(f.activeBarRatio))}
-      </>}
-    </dl>
-    {!skip && f.isRefDateRolledBack && <p className="forecast-note">基準日已回溯{f.refRollbackReason ? `：${specialDayLabel(f.refRollbackReason)}` : ''}。</p>}
-    {!skip && f.activeBarRatio !== null && <p className="forecast-note">成交格密度＝有成交的已驗證時段／應有時段；缺漏不補零。</p>}
-    {f.lowDensityWarning && !skip && <p className="forecast-note">{settled ? '歷史成交時段較稀疏。' : '成交時段較稀疏，估量僅供參考。'}</p>}
-    {f.infoBadge && <p className="forecast-note">{f.infoBadge}</p>}
-    {source && <p className="forecast-source">{source}。僅加總已完成的正式盤 5 分 K，不混用日 K 成交量。</p>}
+    {page ? <>
+      {facts(known.filter(([name]) => LEAD_ROWS.test(name)))}
+      {caution}
+      {!skip && <ResearchNote title="更多數字">{facts(known.filter(([name]) => !LEAD_ROWS.test(name)))}{notes}{origin}</ResearchNote>}
+      {skip && origin}
+    </> : <>{facts(rows)}{notes}{caution}{origin}</>}
   </>;
 }
 
@@ -71,7 +87,7 @@ export function StockVolumeForecastPanel({ symbol, forecast }: ForecastProps) {
   return <section className="same-time-volume stock-volume-panel" aria-label="盤中收盤成交量">
     <h3>盤中收盤成交量</h3>
     {forecast ? <><p className="forecast-summary">{headline(forecast, symbol)}</p>
-      <Facts symbol={symbol} forecast={forecast} /></>
+      <Facts symbol={symbol} forecast={forecast} page /></>
       : <p role="status">等待可驗證的正式盤 5 分 K…</p>}
   </section>;
 }

@@ -74,7 +74,7 @@ import { useChartFocus } from '../ui/useChartFocus';
 import { IconButton } from '../ui/IconButton';
 import { TimeframePicker } from '../ui/TimeframePicker';
 import { ChartDateJump } from '../ui/ChartDateJump';
-import { StockTabs, type StockView } from '../ui/StockTabs';
+import { ANALYSIS_VIEWS, StockSubTabs, StockTabs, stockTabOf, type StockTab, type StockView } from '../ui/StockTabs';
 import { StockVolatility } from '../ui/StockVolatility';
 import { MaRecommendation } from '../ui/MaRecommendation';
 import { maSelectorTicker } from '../report/maRecommendation';
@@ -154,6 +154,7 @@ import { symbolInAnyList } from '../lists/unifiedLists';
 import { watchlistStore } from '../watchlists/store';
 
 const ChartPePane = lazy(() => import('../ui/financials/ChartPePane'));
+const StockChipsView = lazy(() => import('../ui/StockChipsView'));
 const EntrySimulator = lazy(() => import('../risk/EntrySimulator').then(m => ({ default: m.EntrySimulator })));
 
 type Panel = 'indicators' | 'drawings' | 'backtest' | 'alerts' | 'settings';
@@ -403,11 +404,13 @@ export function App({
   const wickEnabled = maReturnContexts.has(maReturnKey + ':wick');
   const showMaReturnControl = !isIndexSymbol(symbol) && !asset;
   const showMaReturns = showMaReturnControl && (excursionEnabled || wickEnabled);
-  // Indices and simulated data have no 價量／研究 views; the chart stays the only view there.
+  // Indices and simulated data have no 籌碼／分析 views; the chart stays the only view there.
   const stockViews = !!onViewChange && !isIndex && providerId !== 'demo';
   // Indices and commodities ma-selector covers get the same 建議均線 card as stocks.
   const instrumentMa = isIndex && providerId !== 'demo' && maSelectorTicker(symbol) !== null;
-  const stockView: StockView = stockViews ? view : 'chart';
+  // Commodities, currencies and crypto have no shareholders and no company filings, so no 籌碼 or 公告.
+  const stockView: StockView = stockViews && !(asset && (view === 'chips' || view === 'notices')) ? view : 'chart';
+  const stockTabs: readonly StockTab[] | undefined = !stockViews ? ['chart', 'financials'] : asset ? ['chart', 'financials', 'analysis'] : undefined;
   const [volumeMenuOpen, setVolumeMenuOpen] = useState(false);
   // Views mount on first visit and then stay mounted (hidden), so their data loads once per symbol.
   const [visitedViews, setVisitedViews] = useState<ReadonlySet<StockView>>(() => new Set(['chart']));
@@ -1838,8 +1841,8 @@ export function App({
         <div className="ws-stock-view-row">
           <div className="ws-stock-controls stock-page-controls">
             <StockTabs
-              active={stockView}
-              tabs={stockViews ? undefined : ['chart', 'financials']}
+              active={stockTabOf(stockView)}
+              tabs={stockTabs}
               onSelect={(tab) => (tab === 'financials' ? onOpenFinancials(symbol, tf) : onViewChange?.(tab))}
             />
           </div>
@@ -1907,8 +1910,8 @@ export function App({
           <div className="ws-stock-controls stock-page-controls">
             {onOpenFinancials && (
               <StockTabs
-                active={stockView}
-                tabs={stockViews ? undefined : ['chart', 'financials']}
+                active={stockTabOf(stockView)}
+                tabs={stockTabs}
                 onSelect={(tab) => (tab === 'financials' ? onOpenFinancials(symbol, tf) : onViewChange?.(tab))}
               >
                 {!stockViews && <StockStatsMenu label="價量" onOpenChange={setVolumeMenuOpen} testId="volume-analysis-toggle" tabStyle>
@@ -1982,10 +1985,19 @@ export function App({
       {extendedOpen && market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <section id="extended-quote-details" className="ws-extended-details" role="region" aria-label="盤前盤後報價">
         <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active />
       </section>}
+      {symbolReady && stockTabOf(stockView) === 'analysis' && (
+        <div className="stock-subtabs-row" inert={inertBackground} aria-hidden={inertBackground}>
+          <StockSubTabs label="分析項目" items={asset ? ANALYSIS_VIEWS.filter(item => item.id !== 'notices') : ANALYSIS_VIEWS} active={stockView} onSelect={id => onViewChange?.(id)} />
+        </div>
+      )}
+      {symbolReady && stockViews && visitedViews.has('chips') && (
+        <section className="stock-view" aria-label="籌碼" hidden={stockView !== 'chips'} inert={inertBackground} aria-hidden={inertBackground}>
+          <Suspense fallback={<p>載入籌碼…</p>}><StockChipsView symbol={symbol} /></Suspense>
+        </section>
+      )}
       {symbolReady && stockViews && visitedViews.has('volume') && (
         <section className="stock-view" aria-label="價量" hidden={stockView !== 'volume'} inert={inertBackground} aria-hidden={inertBackground}>
           <div className="stock-view-card">
-            <h2>價量分析</h2>
             <PageActiveContext.Provider value={active && stockView === 'volume'}>
               <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" {...volumeResearch} /></Suspense>
             </PageActiveContext.Provider>
@@ -2003,17 +2015,14 @@ export function App({
           <div className="stock-view-card">
             <Suspense fallback={<p>載入相對大盤比較…</p>}><RelativeStrengthPanel key={symbol} symbol={symbol} name={companyName} options={comparison} onChange={onComparisonChange} /></Suspense>
           </div>
+        </section>
+      )}
+      {symbolReady && stockViews && visitedViews.has('notices') && (
+        <section className="stock-view" aria-label="公告" hidden={stockView !== 'notices'} inert={inertBackground} aria-hidden={inertBackground}>
           <div className="stock-view-card">
             <h2>{market.market === 'TW' ? '官方公告與處置' : 'SEC 重大事件'}</h2>
             <Suspense fallback={<p>載入官方公告…</p>}><StockResearch key={`official-${symbol}`} symbol={symbol} mode="official" /></Suspense>
           </div>
-          {onOpenFinancials && (
-            <p className="stock-view-hint">
-              財報、籌碼與法人資料在
-              <button type="button" className="text-button" onClick={() => onOpenFinancials(symbol, tf)}>財務</button>
-              分頁。
-            </p>
-          )}
         </section>
       )}
       <div className="chart-toolbar" inert={inertBackground} aria-hidden={inertBackground}>

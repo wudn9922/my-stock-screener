@@ -1,4 +1,4 @@
-/* K線｜財務｜價量｜研究 (chart header and financials header). Desktop pointers get a compact 30px target; touch
+/* K線｜財務｜籌碼｜分析 (chart header and financials header). Desktop pointers get a compact 30px target; touch
    and narrow screens keep at least 36px. */
 .stock-tabs {
   display: inline-flex;
@@ -51,7 +51,34 @@
   .stock-page-controls :is(.stock-tabs > button, .stock-tabs .stock-tab-trigger) { min-width: 40px; min-height: 36px; font-size: 12px; }
 }
 
-/* 價量／研究 views replace the chart area; the chart stays mounted (hidden) and returns unchanged. */
+/* Second row inside 財務, 籌碼 and 分析: equal tiles on a phone, natural width beside each other from tablets up. */
+.stock-subtabs-row { flex: none; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.stock-subtabs { display: flex; gap: 6px; min-width: 0; }
+.stock-subtabs > button {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 14px;
+}
+.stock-subtabs > button > b { max-width: 100%; color: var(--text); font-size: 15px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.stock-subtabs > button:hover { border-color: var(--border-strong); color: var(--text); }
+.stock-subtabs > button.active { border-color: var(--accent); background: var(--accent-soft); color: var(--text); font-weight: 700; }
+.stock-subtabs > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (min-width: 768px) {
+  .stock-subtabs > button { flex: 0 0 auto; min-width: 104px; padding-inline: 16px; }
+}
+
+/* 籌碼／分析 views replace the chart area; the chart stays mounted (hidden) and returns unchanged. */
 .app-shell.stock-view-open > .chart-toolbar,
 .app-shell.stock-view-open > .workspace {
   display: none;
@@ -72,11 +99,11 @@
   background: var(--bg);
 }
 .stock-volume-open .stock-view[aria-label="價量"] { flex: 1 0 auto; overflow: visible; }
-/* Tablet and desktop: 研究 scrolls with the page like 價量, so there is one scrollbar instead of two. */
+/* Tablet and desktop: the other views scroll with the page like 價量, so there is one scrollbar instead of two. */
 @media (min-width: 768px) {
-  .site.on-chart .chart-page-layout:has(> .app-shell > .stock-view[aria-label="研究"]:not([hidden])),
-  .site.on-chart .app-shell:has(> .stock-view[aria-label="研究"]:not([hidden])) { height: auto; overflow: visible; }
-  .stock-view[aria-label="研究"] { flex: 1 0 auto; overflow: visible; }
+  .site.on-chart .chart-page-layout:has(> .app-shell > .stock-view:not([aria-label="價量"]):not([hidden])),
+  .site.on-chart .app-shell:has(> .stock-view:not([aria-label="價量"]):not([hidden])) { height: auto; overflow: visible; }
+  .stock-view:not([aria-label="價量"]) { flex: 1 0 auto; overflow: visible; }
 }
 .stock-view[hidden] {
   display: none;
@@ -89,7 +116,7 @@
   background: var(--surface);
 }
 .stock-view-card .volume-analysis-results { max-height: none; overflow: visible; }
-/* Tablet and desktop: today's volume on the left, the ratios and the abnormal-volume check on the right. */
+/* Tablet and desktop: today's volume on the left, the abnormal-volume check and the ratios on the right. */
 @media (min-width: 768px) {
   .stock-view-card > div:has(> .volume-analysis-results) {
     display: grid;

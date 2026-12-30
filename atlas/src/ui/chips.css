@@ -1,19 +1,4 @@
-/* Chips section of the financials page (Taiwan stocks): foreign ownership ratio and total shareholder count. */
-.fin-chips-section {
-  margin-top: 20px;
-}
-.chip-section-head {
-  margin-bottom: 10px;
-}
-.chip-section-head h2 {
-  font-size: 17px;
-  font-weight: 700;
-}
-.chip-section-head p {
-  margin: 2px 0 0;
-  font-size: 12px;
-  color: var(--text-3);
-}
+/* 籌碼 view of a stock: foreign ownership, institutions and shareholders (Taiwan); insider purchases (US). */
 .chip-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
@@ -140,22 +125,23 @@
 .fin-chips-section {
   container-type: inline-size;
 }
-/* Reserve both collapsed cards and the dated source note; .chip-grid puts
-   them on separate rows on a phone or in a narrow financials column. */
+/* One card at a time: reserve its height while the file loads. */
 .chip-report-slot[data-reserve] {
-  min-block-size: 29rem;
-}
-@media (max-width: 767px) {
-  .chip-report-slot[data-reserve] { min-block-size: 56rem; }
-}
-@container (max-width: 733px) {
-  .chip-report-slot[data-reserve] { min-block-size: 56rem; }
+  min-block-size: 21rem;
 }
 
-.fin-chips-section[data-compact] .chip-section-head {
-  display: flex;
+.insider-none { margin: 0; font-size: 15px; line-height: 1.6; }
+.insider-list { list-style: none; margin: 12px 0 0; padding: 0; }
+.insider-list > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 12px;
   align-items: baseline;
-  gap: .75rem;
-  margin-bottom: 4px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  font-size: 14px;
 }
-.fin-chips-section[data-compact] .chip-card-wide { padding: 8px 12px; }
+.insider-list time, .insider-list small { color: var(--text-3); font-size: 12px; }
+.insider-list small { display: block; }
+.insider-list span { overflow-wrap: anywhere; }
+.insider-amount { text-align: end; font-variant-numeric: tabular-nums; }
