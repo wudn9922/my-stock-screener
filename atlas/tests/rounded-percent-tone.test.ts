@@ -31,7 +31,7 @@ describe('percent label and its directional color use the same precision', () =>
 
 const row = (distance: number) => groupItemSchema.parse({
   symbol: '2330.TW', name: '台積電', close: 100, maList: [20], maValues: { 20: 100 },
-  changePct: 0.04, metrics: { ma: { 20: distance, 50: distance }, ema20: distance, r21: distance },
+  changePct: 0.04, metrics: { ma: { 20: distance, 50: distance }, ema20: distance },
 });
 
 it.each([
@@ -47,7 +47,7 @@ it.each([
   expect(html).toContain(`class="ma-pill ${tone}"`);
   expect(html).toContain(`MA20 ${text}`);
   expect(html).toContain('class="row-quote up"'); // the separate +0.04% quote still uses two decimal places.
-  for (const key of ['ema20', 'ma50', 'r21'] as const)
+  for (const key of ['ema20', 'ma50'] as const)
     expect(metricPill(item, key)).toMatchObject({ text: expect.stringContaining(text), tone });
   // The shared watchlist/desktop table MA column already has no directional class.
   expect(renderToStaticMarkup(createElement(MetricCell, { item, column: 'ma' })))

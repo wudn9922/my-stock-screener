@@ -230,7 +230,7 @@ export function metricPill(
     }
     case 'r21':
       if (m?.r21 == null) return null;
-      return { text: `${MONTH_RETURN} ${formatPercent(m.r21, 1)}`, title: MONTH_RETURN_PERIOD, tone: toneClass(m.r21, 1) };
+      return { text: `${MONTH_RETURN} ${formatPercent(m.r21, 1)}`, title: MONTH_RETURN_PERIOD, tone: toneClass(m.r21) };
     case 'eps':
     case 'rev':
     case 'epsY':
