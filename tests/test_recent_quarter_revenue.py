@@ -78,6 +78,19 @@ class RecentRevenue(unittest.TestCase):
         d = doc()
         self.assertFalse(rev.apply(d, 9, payload(fact("Revenues", 45), fact("NetIncomeLoss", 3)))[0])
 
+    def test_revenue_from_a_note_does_not_become_a_statement_line(self):
+        # VWAV 2025-12-31: the statement has no revenue, yet a note tags 10,000,000 as Revenues.
+        def filled(revenue, operating, *more):
+            d = doc(income=[1, 2, -6_935_915])
+            rev.apply(d, 1, payload(fact("Revenues", revenue), fact("NetIncomeLoss", -6_935_915),
+                                    fact("OperatingExpenses", 6_567_681), fact("OperatingIncomeLoss", operating), *more))
+            return value(d), (d["quarterly"].get(rev.PENDING) or [None])[-1]
+        self.assertEqual(filled(10_000_000, -6_567_681), (None, rev.CURRENT))
+        self.assertEqual(filled(0, -6_567_681), (0, None))
+        self.assertEqual(filled(450_000, -6_117_681), (450_000, None))
+        # Costs shown apart from operating expenses can happen to equal revenue.
+        self.assertEqual(filled(450_000, -6_567_681, fact("CostOfRevenue", 450_000)), (450_000, None))
+
     def test_later_comparative_is_not_an_original_quarter_but_can_contradict_it(self):
         for fc, form in (("2027-11-12", "10-Q"), ("2026-11-12", "10-K"), ("2026-11-12", "10-Q/A")):
             d = doc()

@@ -16,12 +16,13 @@ INCOME = ("NetIncomeLoss", "ProfitLoss")
 NET_INTEREST, NONINTEREST = "InterestIncomeExpenseNet", "NoninterestIncome"
 EXPENSE, OPERATING, GROSS = "CostsAndExpenses", "OperatingIncomeLoss", "GrossProfit"
 COST = "CostOfRevenue", "CostOfGoodsAndServicesSold"
+OPEX = "OperatingExpenses"
 BANK_EXP = "NoninterestExpense"
 PRETAX = ("IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
           "IncomeLossFromContinuingOperationsBeforeIncomeTaxesDomestic")
 PROVISION = ("ProvisionForLoanLeaseAndOtherLosses", "ProvisionForCreditLosses",
              "ProvisionForLoanAndLeaseLosses")
-TAGS = {*TOTAL, ASC606, *INCOME, EXPENSE, OPERATING, GROSS, *COST, NET_INTEREST,
+TAGS = {*TOTAL, ASC606, *INCOME, EXPENSE, OPEX, OPERATING, GROSS, *COST, NET_INTEREST,
         NONINTEREST, BANK_EXP, PRETAX[0], *PROVISION}
 PROOF = "recentRevenueProof"
 PENDING = "recentRevenuePending"
@@ -112,6 +113,11 @@ def whole(row):
         # same statement supplies a complete cost bridge, it must not disagree.
         comparisons = [(one(row, COST), one(row, [GROSS])), (one(row, [EXPENSE]), one(row, [OPERATING]))]
         if any(explicit != a+b for a, b in comparisons if None not in (a, b)):
+            return None
+        # A "Revenues" fact from a note is not a statement line: when the operating
+        # loss equals the operating expenses, the statement itself shows no revenue.
+        opex, op = one(row, [OPEX]), one(row, [OPERATING])
+        if explicit != 0 and None not in (opex, op) and op + opex == 0 and not any(row.get(t) for t in (*COST, GROSS)):
             return None
         if explicit < 0 and not any(None not in pair for pair in comparisons):
             return None
