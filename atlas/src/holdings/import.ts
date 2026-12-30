@@ -127,11 +127,16 @@ function repairThousands(row: string[], headers: string[]): string[] {
 export function parseText(text: string, lines?: number[]): string[][] {
   if (new TextEncoder().encode(text).length > IMPORT_LIMITS.bytes) throw new Error('檔案或文字超過 8 MB');
   const normalized = text.normalize('NFKC');
-  const first = normalized.split(/\r?\n/).find((line) => line.trim()) ?? '';
+  const physicalRows = normalized.split(/\r?\n/);
+  const recognizedHeader = (row: string[]) => row.some(cell => aliases.symbol!.has(headerKey(cell)))
+    && row.some(cell => aliases.quantity!.has(headerKey(cell)));
+  const first = physicalRows.slice(0,20).find(line => recognizedHeader(line.split(/[,\t]/)))
+    ?? physicalRows.find(line => line.trim()) ?? '';
   if (first.includes('\t')) return delimited(normalized, '\t', lines);
   if (first.includes(',')) {
     const rows = delimited(normalized, ',', lines);
-    return rows.map((row, index) => (index ? repairThousands(row, rows[0]!) : row));
+    const header = Math.max(0,rows.slice(0,20).findIndex(recognizedHeader));
+    return rows.map((row, index) => (index > header ? repairThousands(row, rows[header]!) : row));
   }
   return normalized
     .split(/\r?\n/)

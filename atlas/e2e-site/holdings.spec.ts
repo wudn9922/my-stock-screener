@@ -1306,13 +1306,27 @@ test('one Taiwan amount is shared by every Taiwan account', async ({ page }) => 
   await expect(panel(page).getByRole('button', { name: '儲存總資金', exact: true })).toHaveCount(0);
 });
 
-test('manual import shows proceeds separately from realized gain and protects an unsettled sale', async ({ page },info) => {
+test('manual import saves sale proceeds and realized gain atomically', async ({ page },info) => {
   await page.setViewportSize({ width:390,height:844 });
   await page.clock.setFixedTime(new Date('2026-12-29T15:00:00+08:00'));
   await mockDeviceAccount(page);
-  await open(page);
+  await mockMarketLogin(page);
+  await open(page, () => page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params=new URL(route.request().url()).searchParams;
+    const symbol=params.get('symbol');
+    if (params.get('interval')!=='1d' || (symbol!=='2330.TW' && symbol!=='2317.TW')) return route.fallback();
+    const price=symbol==='2330.TW'?2140:229;
+    const packet=dailyPayload('2330.TW'), base=packet.chart.result[0]!;
+    const raw={...base,meta:{...base.meta,symbol}};
+    raw.meta.regularMarketPrice=price;
+    raw.meta.regularMarketTime=Date.parse('2026-12-29T13:30:00+08:00')/1000;
+    raw.timestamp=['2026-12-28','2026-12-29'].map(date=>Date.parse(date+'T09:00:00+08:00')/1000);
+    const q=raw.indicators.quote[0]!;
+    q.open=q.high=q.low=q.close=[price,price];
+    return route.fulfill({json:{chart:{result:[raw],error:null}}});
+  }));
   await create(page);
-  await paste(page,'代號,股數,平均成本\n2330,1000,1900\n6488,2000,210');
+  await paste(page,'代號,股數,平均成本\n2330,1000,1900\n2317,2000,210');
   await save(page);
   const settings = panel(page).getByRole('region', { name:'帳戶設定' });
   await panel(page).getByRole('link', { name:'本金與帳戶設定' }).click();
@@ -1322,19 +1336,27 @@ test('manual import shows proceeds separately from realized gain and protects an
   await expect(panel(page).getByRole('region', {name:'帳戶本金摘要'})).toContainText('680,000.00');
   await expect(panel(page).getByRole('region', {name:'持股總計'})).not.toContainText('匯率日期');
   await panel(page).getByRole('button', {name:'匯入持股',exact:true}).click();
-  await expect(importer(page)).toBeInViewport();
+  await expect(importer(page).getByRole('heading', {name:/匯入持股/})).toBeInViewport();
   await paste(page,'代號,股數,平均成本\n2330,1000,1900');
   const changes = importer(page).getByRole('region', { name:'這次持股變化' });
-  await expect(changes).toContainText(/6488\s+.*?移除 2 張/);
-  await changes.getByRole('textbox', {name:'6488.TWO 賣出價'}).fill('229');
+  await expect(changes).toContainText(/2317\s+.*?移除 2 張/);
+  await changes.getByRole('textbox', {name:'2317.TW 賣出價'}).fill('229');
   await expect(changes).toContainText('賣出收入 458,000.00');
   await expect(changes).toContainText('已實現損益 38,000.00');
-  await expect(importer(page).getByRole('button', {name:'用這份資料取代此帳戶持股'})).toBeDisabled();
+  await expect(importer(page).getByRole('button', {name:'用這份資料取代此帳戶持股'})).toBeEnabled();
   await expect(panel(page).getByRole('article')).toHaveCount(2);
   await changes.scrollIntoViewIfNeeded();
   await page.screenshot({ path:info.outputPath('watchlist-layout-b43-holdings-import-390.png') });
-  await changes.getByRole('checkbox',{name:'這不是賣出，只修正庫存'}).check();
   await save(page);
   await expect(panel(page).getByRole('article')).toHaveCount(1);
-  await expect(panel(page)).toContainText('已取代此帳戶持股。');
+  const summary=panel(page).getByRole('region',{name:'帳戶本金摘要'});
+  await expect(summary).toContainText('1,138,000.00');
+  await expect(summary).toContainText('3,278,000.00');
+  await expect(summary).toContainText('9.27%');
+  await expect(summary).toContainText('已實現損益（手動記錄）38,000.00');
+  await expect(panel(page)).toContainText('賣款與持股已同時儲存。');
+  await page.reload();
+  await selectHoldings(page);
+  await expect(summary).toContainText('3,278,000.00');
+  await expect(summary).toContainText('9.27%');
 });

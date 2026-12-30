@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   detectMapping,
   makeTextTable,
-  compareImport, importQuantity, salePreview,
+  compareImport, importQuantity, parseNumber, salePreview,
   previewErrors,
   previewHoldings,
   previewSnapshot,
@@ -14,7 +14,7 @@ import {
   type ImportTable,
   type PreviewRow,
 } from './import';
-import { HOLDINGS_LIMITS, Money, decimalText, formatAmount, type ColumnMapping, type Holding, type HoldingAccount } from './model';
+import { HOLDINGS_LIMITS, Money, decimalText, formatAmount, type ColumnMapping, type Holding, type HoldingAccount, type ImportSale } from './model';
 
 interface Props {
   account: HoldingAccount;
@@ -25,10 +25,11 @@ interface Props {
   availableCash?: string | null;
   /** A funded manual account has no broker statement to settle a sale. */
   manualCash?: boolean;
+  canRecordSales?: boolean;
   onCancel: () => void;
-  onSave: (account: HoldingAccount, holdings: Holding[]) => Promise<void>;
+  onSave: (account: HoldingAccount, holdings: Holding[], sales: ImportSale[]) => Promise<void>;
 }
-export function ImportHoldings({ account, directory, initial, previous = [], closes = {}, availableCash, manualCash = false, onCancel, onSave }: Props) {
+export function ImportHoldings({ account, directory, initial, previous = [], closes = {}, availableCash, manualCash = false, canRecordSales = false, onCancel, onSave }: Props) {
   const section = useRef<HTMLElement>(null);
   useEffect(() => { section.current?.scrollIntoView?.({ block: 'start' }); }, []);
   const [prices, setPrices] = useState<Record<string, string>>({});
@@ -126,10 +127,11 @@ export function ImportHoldings({ account, directory, initial, previous = [], clo
   const shortfall = comparison?.purchase != null && availableCash != null && new Money(comparison.purchase).gt(availableCash)
     && new Money(comparison.purchase).gt(0) ? decimalText(new Money(comparison.purchase).minus(availableCash)) : null;
   const reviewKey = (symbol: string, quantity: string) => symbol + ':' + quantity;
-  // The existing replace API intentionally preserves its cash ledger. Never confirm a sale as
-  // booked, or perform two independent writes that can leave a partial account on another device.
-  const needsSettlement = manualCash && comparison?.differences.some(change =>
-    (change.kind === '減碼' || change.kind === '移除') && !corrections[reviewKey(change.symbol,change.quantity)]);
+  const salesToBook = manualCash ? (comparison?.differences ?? []).filter(change =>
+    (change.kind === '減碼' || change.kind === '移除') && !corrections[reviewKey(change.symbol,change.quantity)]) : [];
+  const needsSettlement = salesToBook.length > 0 && (!canRecordSales || salesToBook.some(change =>
+    !salePreview(change,prices[reviewKey(change.symbol,change.quantity)] ?? closes[change.symbol] ?? '')));
+  const saving = useRef(false);
   const duplicates = new Set(included.map((row) => row.symbol)).size !== included.length;
   const columns = (key: 'symbol' | 'quantity' | 'average' | 'total', title: string, required = false) => (
     <label>
@@ -317,7 +319,9 @@ export function ImportHoldings({ account, directory, initial, previous = [], clo
               </li>;
             })}</ul>
             {shortfall !== null && <p role="note">按匯入成本估算，買進金額超過可用現金 {formatAmount(shortfall)} {account.currency}，仍可匯入。</p>}
-            {needsSettlement && <p role="note">以上是試算，尚未變更持股或現金。目前無法一起儲存賣款和庫存；若確實賣出，請先保留原持股，不要選「只修正庫存」。</p>}
+            {salesToBook.length > 0 && <p role="note">{canRecordSales
+              ? '確認後會同時儲存庫存與賣款，扣除已釋出的持股成本，賣款不會重複計入。此損益依你確認的價格估算，未扣交易稅及手續費。'
+              : '此帳戶無法單獨記入共用資金的賣款；目前僅能修正庫存，不會另記銷售收入。'}</p>}
           </section>}
           <div className="holdings-preview">
             {preview.rows.map((row: PreviewRow, i) => (
@@ -434,10 +438,18 @@ export function ImportHoldings({ account, directory, initial, previous = [], clo
             disabled={busy || invalid || !!needsSettlement || (preview.warnings.length > 0 && !ack) || (!included.length && !emptyAck)}
             onClick={() =>
               void run(async () => {
+                if (saving.current) return;
+                saving.current = true;
+                try {
                 const validMapping =
                   mapping && (mapping.average !== undefined || mapping.total !== undefined) ? mapping : account.mapping;
                 const nextAccount = { ...account, ...(validMapping ? { mapping: validMapping } : {}) };
-                await onSave(nextAccount, previewHoldings(preview.rows, nextAccount, source));
+                const sales = salesToBook.map(change => ({
+                  symbol: change.symbol, price: parseNumber(prices[reviewKey(change.symbol,change.quantity)] ?? closes[change.symbol] ?? '', true),
+                  id: crypto.randomUUID(), basisId: crypto.randomUUID(),
+                }));
+                await onSave(nextAccount, previewHoldings(preview.rows, nextAccount, source), sales);
+                } finally { saving.current=false; }
               })
             }
           >
