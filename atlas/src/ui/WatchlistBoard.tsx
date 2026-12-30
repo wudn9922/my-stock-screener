@@ -217,7 +217,8 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
   const profile = getMarketProfile(row.symbol);
   const supportsExtended = supportsBoardExtended(row.symbol);
   const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, serverMarketAccess);
-  const extended = useLiveExtendedQuote(row.symbol, live && supportsExtended && access.status === 'ready' && !!defaultMarketProxyUrl(), 'board');
+  const canRotate = supportsExtended && access.status === 'ready' && !!defaultMarketProxyUrl();
+  const extended = useLiveExtendedQuote(row.symbol, live && canRotate, 'board');
   const cachedDay = cachedQuote?.time == null ? null : calendarDate(cachedQuote.time, profile);
   const hidingOldDaily = calendarPending || watchlistDailyIsStale(cachedDay, cutoff);
   const print = !calendarPending ? boardIntradayPrint(row.symbol, regularQuote, dailyBar?.time, access.status === 'ready', Date.now()) : null;
@@ -258,12 +259,12 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
           title={print ? undefined : hidingOldDaily ? '等待較新的日線資料' : awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
           {hidingOldDaily && !print ? <b className="wb-quote-skeleton" aria-label="等待較新的日線資料">—</b> : <b>{formatPrice(shownPrice)}</b>}
           <span className="wb-quote-detail">
-            {print ? <time id={quoteDayId} className="wb-quote-date" dateTime={new Date(print.time * 1000).toISOString()} title={formatDateTime(print.time) + ' 台北報價'}>{print.label}</time> : quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
+            {print ? <time id={quoteDayId} className="wb-quote-date" dateTime={new Date(print.time * 1000).toISOString()} title={formatDateTime(print.time) + ' 台北報價'}>{print.label}</time> : quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay.replaceAll('-', '/')}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
             <small className={`wb-change ${tone}`}>
               {failure && !bars && !print ? '載入失敗' : changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(changePct).replace(/^[+-]/, '')}`}
             </small>
           </span>
-          {supportsExtended && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} live={extended} signedOut={access.status === 'signed-out'} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
+          {supportsExtended && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} live={extended} boardRotation={canRotate ? { emptySessionStart: extended?.emptySessionStart } : undefined} signedOut={access.status === 'signed-out'} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
         {row.mode && <>

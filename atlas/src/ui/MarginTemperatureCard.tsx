@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { loadMarginTemperature, type MarginTemperature, type TemperatureReading, type TemperatureResult } from '../report/marginTemperature';
+import { formatDateTime } from './format';
 import { MARGIN_COLD_RANGE } from './marketPresentation';
 import { SignalTile } from './SignalOverview';
 import { signalCardId } from './signalOverviewSlot';
@@ -96,18 +97,18 @@ function HistoricalChart({ rows, focusDate, onSelectDate }: {
       {focusIndex >= 0 && <line data-testid="margin-temperature-history-marker" x1={markerX} x2={markerX} y1="12" y2="201" stroke="var(--text-2)" strokeDasharray="3 5" />}
     </svg>
     </div>
-    <div className="mt-plot-foot"><span>{rows[0]?.date}</span><span>加權指數（對數軸）</span><span>{latest.date}</span></div>
+    <div className="mt-plot-foot"><span>{formatDateTime(rows[0]?.date, false)}</span><span>加權指數（對數軸）</span><span>{formatDateTime(latest.date, false)}</span></div>
     <SparkPanel rows={rows} kind="pct" />
     <SparkPanel rows={rows} kind="mdd" />
     <div className="mt-chart-legend"><span><i className="mt-legend-hot-line" />熱度分位線／90 虛線</span><span><i className="mt-legend-cold-line" />冷度降幅線／−30% 虛線</span><span>實心圓點：最新資料</span></div>
     <label className="mt-inspector">查閱歷史週
-      <input type="range" min="0" max={rows.length - 1} value={selectedIndex} aria-valuetext={selected.date}
+      <input type="range" min="0" max={rows.length - 1} value={selectedIndex} aria-valuetext={formatDateTime(selected.date, false)}
         onChange={event => {
           const row = rows[Number(event.target.value)];
           if (row) onSelectDate(row.date);
         }} />
     </label>
-    <figcaption className="mt-inspector-detail" aria-live="polite">{selected.date} · 加權指數 {number(selected.close)} · 熱度 {percent(selected.pct)} · 冷度 {percent(selected.mdd)} · {labelFor(selected)}</figcaption>
+    <figcaption className="mt-inspector-detail" aria-live="polite">{formatDateTime(selected.date, false)} · 加權指數 {number(selected.close)} · 熱度 {percent(selected.pct)} · 冷度 {percent(selected.mdd)} · {labelFor(selected)}</figcaption>
   </figure>;
 }
 
@@ -131,7 +132,7 @@ function HistoryTable({ rows }: { rows: readonly TemperatureReading[] }) {
   return <details className="mt-data-table" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>表格檢視 · 全部 {rows.length} 週資料</summary>
     {open && <div className="mt-table-scroll"><table><thead><tr><th>日期</th><th>加權指數</th><th>熱度</th><th>冷度</th><th>狀態</th></tr></thead><tbody>
-      {[...rows].reverse().map(row => <tr key={row.date}><td>{row.date}</td><td>{number(row.close)}</td><td>{percent(row.pct)}</td><td>{percent(row.mdd)}</td><td>{labelFor(row)}</td></tr>)}
+      {[...rows].reverse().map(row => <tr key={row.date}><td>{formatDateTime(row.date, false)}</td><td>{number(row.close)}</td><td>{percent(row.pct)}</td><td>{percent(row.mdd)}</td><td>{labelFor(row)}</td></tr>)}
     </tbody></table></div>}
   </details>;
 }
@@ -152,10 +153,10 @@ export function TemperatureBody({ data }: { data: MarginTemperature }) {
     <SignalTile signal="margin" value={labelFor(current)} alert={current.hot || current.cold}
       note={`熱度 ${percent(current.pct)} · 冷度 ${percent(current.mdd)}`} />
     <div className="mt-status-line"><div className="mt-status-tags" aria-label={`目前狀態：${labelFor(current)}`}>
-      {current.hot && <span className="mt-label mt-hot">▲ 過熱提醒</span>}
-      {current.cold && <span className="mt-label mt-cold">▼ 過冷提醒</span>}
+      {current.hot && <span className="mt-label mt-hot">▲ 過熱提醒{current.pct !== null && `（熱度 ${percent(current.pct)}，近 3 年前 10%）`}</span>}
+      {current.cold && <span className="mt-label mt-cold">▼ 過冷提醒{current.mdd !== null && `（融資比 52 週高點少 ${percent(Math.abs(current.mdd))}）`}</span>}
       {!current.hot && !current.cold && <span className="mt-label mt-neutral">● 中性</span>}
-    </div>{persistence(data) && <span className="mt-persist">{persistence(data)}</span>}<time dateTime={data.asOf}>資料日期 {data.asOf}</time>{data.provisional && <span className="mt-provisional">本週暫計</span>}</div>
+    </div>{persistence(data) && <span className="mt-persist">{persistence(data)}</span>}<time dateTime={data.asOf}>資料日期 {formatDateTime(data.asOf, false)}</time>{data.provisional && <span className="mt-provisional">本週暫計</span>}</div>
     <div className="mt-gauge-grid">
       <Gauge title="熱度 · 近 3 年分位" value={current.pct} range={[0, 100]} threshold={90} />
       <Gauge title="冷度 · 自 52 週高點降幅" value={current.mdd} range={MARGIN_COLD_RANGE} threshold={-30} cold />
@@ -170,7 +171,7 @@ export function TemperatureBody({ data }: { data: MarginTemperature }) {
     {rows.length > 1 && <HistoricalChart rows={rows} focusDate={focusDate} onSelectDate={setFocusDate} />}
     <HistoryTable rows={data.rows} />
     <details className="mt-notes"><summary>說明</summary>
-      <p>歷史（2007–2026）：3 個大頭附近皆曾亮燈過熱、4 個大底附近皆曾亮燈過冷；但提醒常提早數週到數月，過熱亮燈後指數仍可能續漲（例如 2020-12 亮燈後約 55 週才見大頭、期間指數再漲約 29%）。</p>
+      <p>歷史（2007–2026）：3 個大頭附近皆曾亮燈過熱、4 個大底附近皆曾亮燈過冷；但提醒常提早數週到數月，過熱亮燈後指數仍可能續漲（例如 2020/12 亮燈後約 55 週才見大頭、期間指數再漲約 29%）。</p>
       <p>資料僅含上市融資；融資金額為借款成本餘額，非市值。</p>
       <p>熱度：156 週視窗（至少 104 週），與視窗內前面週數相比較低者的占比；冷度：融資金額與 52 週最高額的差距（至少 26 週）。來源：證交所。歷史統計是回顧性描述，不代表未來表現。</p>
       <p>融資餘額會隨大盤規模一起成長，所以金額分位在長期多頭中常會長時間維持高檔，「過熱」可能持續很多週。{current.ratioPct !== undefined &&

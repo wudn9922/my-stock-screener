@@ -1,6 +1,7 @@
-.risk-entry { min-width: 0; }
-.risk-entry summary { min-height: 44px; padding-block: .65rem; cursor: pointer; font-weight: 650; }
-.risk-entry-body { display: grid; gap: .65rem; overflow-wrap: anywhere; }
+.risk-entry-body { display: grid; gap: .65rem; align-content: start; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; padding: 0 18px calc(18px + var(--safe-bottom)); }
+.risk-entry-body > * { min-width: 0; }
+.risk-entry-adjust summary { min-height: 44px; padding-block: .65rem; cursor: pointer; font-weight: 650; }
+.risk-entry-body .risk-entry-warning { color: var(--warn); }
 .risk-entry-body p { margin: 0; color: var(--text-2); }
 .risk-entry-body > .ghost-button { min-height: 44px; justify-self: start; }
 .risk-entry-body > small { color: var(--text-3); }
@@ -19,11 +20,12 @@
 .risk-plan-main dd { font-size: 1.3rem; }
 .risk-plan-loss dd { font-size: 1.3rem; color: var(--warn); }
 .risk-plan-quiet dd { font-size: 1rem; font-weight: 500; color: var(--text-2); }
-/* Tablet and desktop: the plan stays beside the inputs, so a change shows without scrolling. */
+/* The widened window: the plan stays beside the inputs, so a change shows without scrolling. */
 @media (min-width: 768px) {
-  .risk-entry-body { grid-template: auto auto 1fr / minmax(0, 1fr) minmax(0, 1fr); column-gap: 24px; align-items: start; }
-  .risk-entry-body > * { grid-column: 1 / -1; }
-  .risk-entry-body > .risk-plan { grid-area: 1 / 1 / span 3; }
-  .risk-entry-body > .risk-entry-fields { grid-area: 1 / 2; }
-  .risk-entry-body > details { grid-area: 2 / 2; }
+  .risk-entry-body:has(> .risk-entry-adjust[open]) { grid-template: auto auto 1fr / minmax(0, 1fr) minmax(0, 1fr); column-gap: 24px; align-items: start; }
+  .risk-entry-body:has(> .risk-entry-adjust[open]) > * { grid-column: 1 / -1; }
+  .risk-entry-body:has(> .risk-entry-adjust[open]) > .risk-plan { grid-area: 1 / 1 / span 3; }
+  .risk-entry-body:has(> .risk-entry-adjust[open]) > .risk-entry-fields { grid-area: 1 / 2; }
+  .risk-entry-body:has(> .risk-entry-adjust[open]) > details { grid-area: 2 / 2; }
 }
+@media (max-width: 767px) { .risk-entry-body input, .risk-entry-body select { font-size: 16px; } }

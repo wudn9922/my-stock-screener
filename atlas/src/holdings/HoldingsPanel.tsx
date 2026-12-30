@@ -2,7 +2,7 @@ import { getStorageContextKey } from '../auth/storage';
 import { SinopacPanel } from './SinopacPanel';
 import { STATEMENT_BROKERS, StatementPanel, applyText, marketLabel, type StatementStatus } from './StatementPanel';
 import { holdingsContextApi } from './contextApi';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { listedUsSymbols } from '../app/dataSources';
 import { chartList } from '../app/listContext';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -29,6 +29,8 @@ import './holdings.css';
 import { MexcPanel } from './MexcPanel';
 import { MexcFuturesPanel } from './MexcFuturesPanel';
 import { HoldingPosition } from './HoldingPosition';
+import { EntryWindow } from '../risk/EntryWindow';
+import { validMexcPair } from './mexcPair';
 import { holdingChartTarget, mexcChartTarget, targetLabel, type HoldingChartTarget } from './chartTarget';
 import { ALL_ACCOUNTS, holdingsViewPreference, resolveView } from './viewPreference';
 import { DividendCashflowCard } from './DividendCashflowCard';
@@ -44,7 +46,7 @@ import { retainQuotes, retainRates } from './quoteRetention';
 import { useFuturesRefresh } from './useFuturesRefresh';
 import { mexcStore } from './mexc';
 import { refreshMexcCatalog, useMexcCatalog } from './mexcCatalog';
-import { completePositions } from './mexcPositions';
+import { completePositions, contractSize, type MexcPosition } from './mexcPositions';
 import { HiddenHoldings, VisibilitySettings } from './HoldingsVisibility';
 import {
   forgetAccount,
@@ -55,6 +57,9 @@ import {
   unhide,
   type HiddenReason,
 } from './visibility';
+
+const HoldingEntry = lazy(() => import('../risk/EntrySimulator').then(m => ({ default: m.HoldingEntry })));
+const MexcEntry = lazy(() => import('../risk/EntrySimulator').then(m => ({ default: m.MexcEntry })));
 
 const CSV_MARKETS: {
   key: string;
@@ -339,6 +344,25 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       openChart({ symbol: target.symbol, list: chartList(fromTotal ? '全部帳號持股' : chartListName, stocks) });
     }
   };
+  /** The entry calculator, started from this position. MEXC sizes and prices come only from MEXC. */
+  const holdingCalculator = ({ holding, quote }: (typeof all)[number], broker: HoldingAccount['broker'], pending: boolean) => {
+    const held = pending ? undefined : { side: 'long' as const, quantity: holding.quantity, averagePrice: holding.averageCost };
+    if (holding.market === 'CRYPTO') return broker === 'mexc' && validMexcPair('spot', holding.symbol) && (
+      <EntryWindow subject={holding.symbol}>
+        <MexcEntry venue="spot" pair={holding.symbol} held={held} price={quote ? { value: quote.price, label: 'MEXC 報價', at: quote.asOf } : null} />
+      </EntryWindow>);
+    const entry = holding.symbol.includes('/') ? undefined : directory?.find(item => item.symbol === holding.symbol);
+    return !holding.symbol.includes('/') && (
+      <EntryWindow subject={holding.symbol + (entry ? ' ' + entry.name : '')}>
+        <HoldingEntry symbol={holding.symbol} held={held} tickRule={holding.market === 'TW' && entry && !entry.etf ? 'tw-stock' : 'unverified'} />
+      </EntryWindow>);
+  };
+  const contractCalculator = (at?: string) => (p: MexcPosition) => validMexcPair('futures', p.symbol) && (
+    <EntryWindow subject={`${p.symbol} ${p.side === 'long' ? '多單' : '空單'}`}>
+      <MexcEntry venue="futures" pair={p.symbol} price={p.markPrice === null ? null : { value: p.markPrice, label: '標記價', at }}
+        held={p.size === null ? undefined : { side: p.side, quantity: p.size, averagePrice: p.entryPrice }} side={p.side}
+        contract={{ contractSize: contractSize(p, mexcCatalog?.contractSizes), leverage: p.leverage, isolated: p.marginMode === 'isolated' }} />
+    </EntryWindow>);
   const blocked = snapshot.loading || !!snapshot.error || busy || mexcSnapshot.busy;
   const importAccount = draft ?? selected?.account;
   const [importRevision, setImportRevision] = useState<number | null>(null);
@@ -483,6 +507,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                 <MexcFuturesPanel
                   chartTarget={contractTarget}
                   onOpen={openTarget}
+                  calculator={contractCalculator(mexcSnapshot.futuresUpdatedAt[entry.account.id])}
                   futures={accountFutures[entry.account.id]}
                   loading={mexcSnapshot.futuresLoading[entry.account.id]}
                   failed={mexcSnapshot.futuresErrors[entry.account.id]}
@@ -490,9 +515,10 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                 />
               )}
             <div className="holdings-cards">
-              {accountRows.map(({ holding, result, quote, target }) => (
+              {accountRows.map(row => { const { holding, result, quote, target } = row; return (
                 <HoldingPosition
                   key={holding.id}
+                  calculator={holdingCalculator(row, entry.account.broker, pendingAccounts.has(holding.accountId))}
                   holding={holding}
                   result={result}
                   quote={quote}
@@ -508,7 +534,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                     visibility.update((current) => hide(current, holdingKey(holding.accountId, holding.symbol)))
                   }
                 />
-              ))}
+              ); })}
             </div>
             {!accountRows.length && (
               <p>
@@ -573,8 +599,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             </label>
             {!validDiscount && <p role="alert">折扣請填 0～1，修正前暫停淨額試算。</p>}
             <p className="holdings-muted">
-              手續費 0.1425% × 折扣；證交稅：股票 0.3%、ETF
-              0.1%。未計最低手續費、日沖或特殊商品減免，實際以券商為準。
+              手續費 0.1425% × 折扣，證交稅股票 0.3%、ETF 0.1%；未計最低手續費，以券商為準。
             </p>
           </details>
         </HoldingsTotals>
@@ -1062,10 +1087,10 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       )}
       <p role="note" className="holdings-storage">
         {access.storageMode === 'cloud'
-          ? '持股儲存於你的雲端帳號，不在此裝置留下持股副本。'
+          ? '持股存在你的雲端帳號。'
           : access.storageMode === 'device'
-            ? '持股只保存在此裝置的帳號空間，不會上傳。'
-            : '訪客持股只存在記憶體，重新開啟就會消失。'}
+            ? '持股只存在這台裝置，不會上傳。'
+            : '訪客持股重新開啟就會消失。'}
       </p>
     </section>
   );

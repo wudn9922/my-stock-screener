@@ -20,6 +20,8 @@ const US = getMarketProfile();
 
 export interface LiveExtendedQuote extends Partial<Record<ExtendedMode, ExtendedPrice>> {
   symbol: string;
+  /** A well-formed empty 1m response for this exact New York window; not a price. */
+  emptySessionStart?: number;
   /** Unix seconds the response arrived. */
   retrievedAt: number;
 }
@@ -147,6 +149,50 @@ function responseRetryAt(response: Response, now: number): number {
   return Date.parse(header) || 0;
 }
 
+// Positive observations keep their existing tolerant decoder. Negative evidence is stricter:
+// the decoder's fallback empty arrays, a wrong ticker, an HTTP error or stale bars are not no-trade evidence.
+const nullablePrices = z.array(z.number().finite().positive().nullable());
+const verifiedEmptyChart = z.object({ chart: z.object({
+  error: z.null().optional(),
+  result: z.tuple([z.object({
+    meta: z.object({
+      symbol: z.string(), hasPrePostMarketData: z.literal(true), dataGranularity: z.literal('1m'),
+      exchangeTimezoneName: z.literal('America/New_York'),
+      preMarketTime: z.number().int().positive().nullish(), preMarketPrice: z.number().finite().positive().nullish(),
+      postMarketTime: z.number().int().positive().nullish(), postMarketPrice: z.number().finite().positive().nullish(),
+    }),
+    timestamp: z.array(z.number().int().positive()),
+    indicators: z.object({ quote: z.array(z.object({
+      open: nullablePrices.optional(), high: nullablePrices.optional(), low: nullablePrices.optional(), close: nullablePrices.optional(),
+      volume: z.array(z.number().finite().nonnegative().nullable()).optional(),
+    })).max(1) }),
+  })]),
+}) });
+
+function emptySessionStart(raw: unknown, symbol: string, at: number, calendar: SessionCalendar, result: LiveExtendedQuote | null) {
+  const window = extendedWindowAt(at, calendar);
+  if (!window || (result?.[window.mode]?.asOf ?? 0) >= window.start) return;
+  const verified = verifiedEmptyChart.safeParse(raw);
+  if (!verified.success) return;
+  const { meta, timestamp, indicators } = verified.data.chart.result[0];
+  if (meta.symbol.trim().toUpperCase() !== symbol) return;
+  const time = window.mode === 'pre' ? meta.preMarketTime : meta.postMarketTime;
+  const price = window.mode === 'pre' ? meta.preMarketPrice : meta.postMarketPrice;
+  if ((time == null) !== (price == null) || (time != null && time >= window.start)) return;
+  const bars = indicators.quote[0];
+  if (bars && Object.values(bars).some(values => values && values.length !== timestamp.length)) return;
+  if (!timestamp.length) return window.start; // Explicit empty series, not a missing/malformed timestamp field.
+  if (!bars?.close || !bars.volume || timestamp.some((t, i) => t > at || (i > 0 && t <= timestamp[i - 1]!))) return;
+  if (sessionDate(timestamp[timestamp.length - 1]!, US) !== sessionDate(at, US)) return;
+  // Flat, explicitly zero-volume bars carry no verified print. Missing volume or inconsistent OHLC is inconclusive.
+  for (let i = 0; i < timestamp.length; i++) {
+    if (timestamp[i]! < window.start) continue;
+    const close = bars.close[i];
+    if (bars.volume[i] !== 0 || close == null || bars.open?.[i] !== close || bars.high?.[i] !== close || bars.low?.[i] !== close) return;
+  }
+  return window.start;
+}
+
 /** One `market-chart` request through the shared login/quota gate; throws on any failure. */
 export async function fetchLiveExtendedQuote(symbol: string, options: LiveExtendedFetchOptions = {}): Promise<LiveExtendedQuote | null> {
   const proxyUrl = (options.proxyUrl ?? defaultMarketProxyUrl()).trim();
@@ -164,7 +210,11 @@ export async function fetchLiveExtendedQuote(symbol: string, options: LiveExtend
     });
     if (!response.ok) throw new LiveExtendedResponseError(response.status, responseRetryAt(response, (options.now ?? Date.now)()));
     const raw: unknown = await response.json();
-    return extendedFromChart(raw, symbol, (options.now ?? Date.now)() / 1000, options.calendar);
+    const at = (options.now ?? Date.now)() / 1000;
+    const calendar = options.calendar ?? marketCalendar;
+    const result = extendedFromChart(raw, symbol, at, calendar);
+    const checked = emptySessionStart(raw, symbol, at, calendar, result);
+    return checked === undefined ? result : { ...result, symbol, retrievedAt: at, emptySessionStart: checked };
   } finally {
     clearTimeout(timer);
     options.signal?.removeEventListener('abort', forward);
@@ -187,8 +237,8 @@ export interface LiveExtendedWatchOptions {
  * Polls one symbol every `intervalMs` while the tab is visible and New York is in an extended window.
  * Hidden tabs and the regular session/overnight/closed days send nothing (outside a window it only
  * re-reads the clock once a minute); becoming visible resumes at once if the last request is older
- * than the interval. `null` means the source had no extended trade; a failed request keeps the last
- * value. The returned function stops everything and aborts a pending request.
+ * than the interval. `null` means there is no verified quote; only `emptySessionStart` confirms a checked window
+ * without a print. A failed request keeps the last value. The returned function stops everything and aborts a pending request.
  */
 export function watchLiveExtendedQuote(symbol: string, listener: (value: LiveExtendedQuote | null) => void, options: LiveExtendedWatchOptions = {}): () => void {
   const calendar = options.calendar ?? marketCalendar;

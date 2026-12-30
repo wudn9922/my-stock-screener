@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { planEntry, resolveEntryStop, sizeEntry, defaultPolicy, twoRPrice, type StopInput, type SizingInput } from '../src/risk/entrySizing';
+import { addToPosition, coinStep, planEntry, resolveEntryStop, sizeEntry, defaultPolicy, stopBeyondLiquidation, twoRPrice, type StopInput, type SizingInput } from '../src/risk/entrySizing';
 import { completedDailyBars, drawingLevels, entryMaChoices, entryReference, lastMovingAverage, nearestLevelBelow, entryQuoteState, observedStopTouch, type CompletedEntrySession } from '../src/risk/entrySources';
 import type { BarResult, Quote } from '../src/market-data/MarketDataProvider';
 import type { IndicatorInstance } from '../src/indicators/IndicatorRegistry';
@@ -200,5 +200,44 @@ describe('observed quote time, not retrieval time or guessed halt', () => {
     expect(entryQuoteState(quote.symbol,null,now)).toBe('unknown');
     expect(entryQuoteState(quote.symbol,{...quote,asOf:now/1000+1},now)).toBe('unknown');
     expect(entryQuoteState('AAPL',quote,now)).toBe('unknown');
+  });
+});
+
+describe('MEXC: short side, leverage and coin sizes', () => {
+  const plan = { ...size, cash: null, preferLots: false } as const;
+  it('a short stop sits above the entry and mirrors the MA and breakout rules', () => {
+    const short = { ...base, side: 'short', entry: '100' } as const;
+    expect(resolveEntryStop({ ...short, ma: '102' })).toMatchObject({ ok: true, price: '103.53', source: 'ma' });
+    expect(resolveEntryStop({ ...short, ma: '99' })).toMatchObject({ ok: false, reason: expect.stringContaining('均線之上') });
+    expect(resolveEntryStop({ ...short, strategy: 'boxBreak', ma: '120', key: '101' })).toMatchObject({ price: '102.515', source: 'key' });
+    expect(resolveEntryStop({ ...short, strategy: 'manual', manual: '95' })).toMatchObject({ ok: false, reason: '放空的停損價必須高於預計進場價。' });
+  });
+  it('a short loses when the price rises, with the 2R price and the stress test on that side', () => {
+    // 5 + 0.1 + 0.105 per unit at the stop; 30 + 0.1 + 0.13 at +30%.
+    expect(sizeEntry({ ...size, side: 'short', stop: '105' })).toMatchObject({ shares: '192', perShareRisk: '5.205', stressLoss: '5804.16' });
+    expect(sizeEntry({ ...size, side: 'short', stop: '95' })).toBeNull();
+    expect(twoRPrice('100', '105', 'unverified', 'short')).toBe('90');
+    expect(twoRPrice('100', '95', 'unverified', 'short')).toBeNull();
+  });
+  it('leverage changes the money put in, never the size the risk allows', () => {
+    expect(planEntry({ ...plan, leverage: '10' })).toMatchObject({ shares: '192', stopLoss: '997.44', notional: '19200', margin: '1920', invested: '1939.2', cappedBy: null });
+    expect(planEntry({ ...plan, leverage: '10', cash: '1000' })).toMatchObject({ shares: '99', margin: '990', cappedBy: 'cash', riskShares: '192' });
+    expect(planEntry({ ...plan, leverage: '0.5' })).toBeNull();
+  });
+  it('sizes coins in the smallest step and contracts in whole contracts', () => {
+    expect(planEntry({ ...plan, step: '0.01' })).toMatchObject({ shares: '192.49' });
+    expect(planEntry({ ...plan, step: '10' })).toMatchObject({ shares: '190' });
+    expect([coinStep('65000'), coinStep('1.5'), coinStep('0.05'), coinStep('0.0000012'), coinStep(null)]).toEqual(['0.000001', '0.01', '1', '1', '1']);
+  });
+  it('adding to a position: the new average and the whole position at the stop', () => {
+    const held = { side: 'long', quantity: '100', averagePrice: '80' } as const;
+    // 100 × (95 − 80) − 100 × 95 × 0.1% = 1490.5 on the shares held, less the new part's loss.
+    expect(addToPosition(held, { shares: '100', stopLoss: '519.5' }, '100', '95', '0.1')).toEqual({ added: '100', quantity: '200', average: '90', atStop: '971' });
+    expect(addToPosition(held, null, '100', '95', '0.1')).toMatchObject({ added: '0', average: '80', atStop: '1490.5' });
+    expect(addToPosition({ ...held, side: 'short' }, null, '100', '105', '0.1')).toMatchObject({ atStop: '-2510.5' });
+    expect(addToPosition(held, null, '100', null, '0.1')).toBeNull();
+  });
+  it('warns only when the exchange would close the contract before the stop', () => {
+    expect([stopBeyondLiquidation('9', '10'), stopBeyondLiquidation('8.9', '10'), stopBeyondLiquidation('50', '1')]).toEqual([true, false, false]);
   });
 });

@@ -862,6 +862,9 @@ test('six compact futures fit the phone, total equity once, and keep connection 
   await panel(page).evaluate(el => { for (let parent: HTMLElement | null = el as HTMLElement; parent; parent = parent.parentElement) parent.scrollTop = 0; window.scrollTo(0, 0); });
   await page.clock.runFor(100);
   await settleLayout(page);
+  // What went in: the size at the entry price, beside the margin actually paid, without opening 更多.
+  await expect(region.locator('.mexc-position-entry').first()).toHaveText('進場金額 30.00，其中保證金 30.00 USDT');
+  await expect(panel(page).getByRole('article', { name: 'BTC/USDT 持股' }).locator('summary.holding-compact-row')).toContainText('進場 6,000.00');
   const boxes = await region.getByRole('article').evaluateAll((nodes) =>
     nodes.map((node) => {
       const r = node.getBoundingClientRect();
@@ -1318,5 +1321,63 @@ test('C3: shows total equity, confirmed PnL and open contracts before spot cost 
   await expect.poll(attempts).toBe(before + 1);
   await expect(mexc(page)).toContainText('有新的餘額或數量增加');
   expect(f.bodies.filter((x) => x.action === 'holdings.mexc.apply')).toHaveLength(0);
+  await privateStorage(page);
+});
+
+test('[mexc-chart] the entry calculator opens from a contract and a coin with MEXC prices, size and wallet', async ({ page }) => {
+  const f = await setup(page);
+  f.setFutures(futuresResponses());
+  const today = Date.parse('2026-10-28T00:00:00Z') / 1000;
+  await page.route((url) => url.pathname.endsWith('/market-chart') && url.searchParams.has('mexcMarket'), (route) => {
+    const spot = new URL(route.request().url()).searchParams.get('mexcMarket') === 'spot', middle = spot ? 65000 : 59000;
+    const time = Array.from({ length: 60 }, (_, i) => today - (59 - i) * 86400), all = (value: number) => time.map(() => value);
+    return route.fulfill({ json: spot
+      ? time.map((t) => [t * 1000, middle, middle + 500, middle - 500, middle, 1])
+      : { success: true, code: 0, data: { time, open: all(middle), high: all(middle + 500), low: all(middle - 500), close: all(middle), vol: all(1) } } });
+  });
+  await enterKeys(page);
+  await confirmCosts(page);
+  const tool = page.getByRole('dialog', { name: /進場模擬計算器/ });
+  const row = (label: string) => tool.locator('.risk-plan dl > div').filter({ has: page.getByText(label, { exact: true }) });
+  const open = async (within: ReturnType<Page['locator']>) => {
+    await within.getByRole('button', { name: '進場模擬計算器', exact: true }).click();
+    await expect(tool).toBeVisible();
+  };
+
+  const contract = panel(page).getByRole('article', { name: 'BTC_USDT 多單 合約部位' });
+  await contract.getByText('更多', { exact: true }).click();
+  await open(contract);
+  await expect(tool).toHaveAccessibleName(/BTC_USDT 多單/);
+  await expect(row('總資金')).toContainText('15,900.12 USDT');
+  await expect(row('進場價')).toContainText('59,000');
+  await expect(row('停損價')).toContainText('58,115');
+  await expect(row('停損價')).toContainText('−1.50%');
+  await expect(row('可再開多')).toContainText('1,180 張（0.118 BTC）');
+  await expect(row('可再開多')).toContainText('受 合約帳戶可用 700.12 USDT 限制，只看風險可再開多 1,685 張');
+  await expect(row('保證金')).toContainText('696.20 USDT');
+  await expect(row('保證金')).toContainText('10×，部位價值 6,962.00 USDT');
+  await expect(row('打到停損會虧')).toContainText('111.34 USDT');
+  await expect(row('整筆打到停損')).toContainText('虧 112.30 USDT');
+  await tool.getByText('調整條件', { exact: true }).click();
+  await tool.getByLabel('槓桿（倍）').fill('75');
+  await expect(tool.getByRole('note')).toContainText('會比停損先發生');
+  await tool.getByLabel('方向').selectOption('short');
+  await expect(row('停損價')).toContainText('59,885');
+  await expect(row('可開空')).toContainText('張');
+  await expect(row('整筆打到停損')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(tool).toBeHidden();
+  await expect(contract).toBeVisible();
+
+  const coin = panel(page).getByRole('article', { name: 'BTC/USDT 持股' });
+  await coin.locator('summary.holding-compact-row').click();
+  await open(coin);
+  await expect(row('進場價')).toContainText('65,000');
+  await expect(row('停損價')).toContainText('64,025');
+  await expect(row('可再買')).toContainText('0.001537 BTC');
+  await expect(row('投入金額')).toContainText('99.95 USDT');
+  await expect(row('整筆打到停損')).toContainText('賺 1,677.56 USDT');
+  await settleLayout(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await privateStorage(page);
 });

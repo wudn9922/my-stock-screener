@@ -125,7 +125,7 @@ export function HoldingsTotals({
           )}
           {total.excludedFutures > 0 && (
             <p role="note">
-              不含合約（暫時無法讀取）：{total.excludedFutures} 個帳戶；無權限或尚在載入亦不計入。
+              不含合約（暫時無法讀取）：{total.excludedFutures} 個帳戶。
             </p>
           )}
         </section>}
@@ -155,9 +155,7 @@ export function HoldingsTotals({
       <details>
         <summary>加總與換算說明</summary>
         <p className="holdings-muted">
-          美股區包含美股券商、加密現貨與 MEXC 合約帳戶權益。合約以 equity 加入一次，權益本金為 equity
-          減帳戶未實現盈虧；不再加保證金、名目部位或各筆持倉損益。沒有 USDT
-          換算匯率時分列，不混加幣別。未讀到或讀取失敗的合約不計入總計，持倉區仍可查看註明時間的上次資料。
+          美股區包含美股券商、加密現貨和 MEXC 合約權益（未實現盈虧已在權益內，不重複加）。沒有匯率時各幣別分開列；讀不到的合約不計入。
         </p>
       </details>
       {futures
