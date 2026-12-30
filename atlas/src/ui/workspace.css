@@ -2747,6 +2747,7 @@
   font: inherit; font-variant-numeric: tabular-nums;
   white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: normal; word-break: keep-all;
 }
+.dividend-view-tag { order: -2; color: var(--warn); white-space: nowrap; }
 .inspection-prices { display: inline; }
 .inspection-token, .inspection-change { white-space: nowrap; }
 .inspection-candle-note:not([hidden]) {
@@ -2788,7 +2789,7 @@
   /* Without a break here Chromium moves the change down together with the first average. */
   .chart-plot-frame > .chart-overlay .ohlc-header:not([hidden])::after { content: '\200B'; }
   .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) { display: inline; }
-  .chart-plot-frame > .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .mexc-inspect-volume, .mexc-inspect-ma > span) {
+  .chart-plot-frame > .chart-overlay :is(.dividend-view-tag, .indicator-chip, .default-ma-chip, .legacy-volume-chip, .mexc-inspect-volume, .mexc-inspect-ma > span) {
     margin-right: 6px; gap: 3px; vertical-align: top;
   }
   .chart-plot-frame > .chart-overlay .indicator-average { gap: 3px; margin-left: 2px; }

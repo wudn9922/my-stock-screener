@@ -523,6 +523,14 @@ def calculate_same_time_volume(
 
 
 class MarketDataProvider:
+    def __init__(self, *, cash_reader=None):
+        # Injected once by the Cloud Run entrypoint. Unit tests and non-monitor
+        # callers do not contact any new service as a side effect of construction.
+        self.cash_reader = cash_reader
+
+    def set_cash_evidence(self, reader):
+        self.cash_reader = reader
+
     def get_daily_frames(
         self,
         ticker_configs,
@@ -797,20 +805,37 @@ class MarketDataProvider:
                 )
 
                 ma_values = {}
+                cash_info = {}
+                cash_evidence = None
+                days = []
+                if (getattr(self, "cash_reader", None) is not None and market == "TW" and not ticker.startswith("^")
+                        and not completed_closes.empty):
+                    days = [get_timestamp_local_date(v, market) for v in completed_closes.index]
+                    if all(d is not None for d in days):
+                        cash_evidence = self.cash_reader.read(ticker, local_datetime, min(days))
+                decision_closes = completed_closes
+                if cash_evidence is not None and cash_evidence.basis.events:
+                    decision_closes = pd.Series(
+                        [cash_evidence.basis.price(d, p) for d, p in zip(days, completed_closes, strict=True)],
+                        index=completed_closes.index, dtype="float64")
 
                 for ma_period in sorted(
                     combined_ma_lists[ticker]
                 ):
                     ma_value = (
                         calculate_previous_day_ma(
-                            completed_closes,
+                            decision_closes,
                             ma_period
                         )
                     )
 
-                    ma_values[
-                        str(int(ma_period))
-                    ] = ma_value
+                    key = str(int(ma_period))
+                    ma_values[key] = ma_value
+                    if cash_evidence is not None and len(days) >= int(ma_period) > 0:
+                        info = cash_evidence.on(days[-int(ma_period)])
+                        info["previousSession"] = days[-1].isoformat()
+                        info["previousToCurrent"] = str(cash_evidence.basis.factor(days[-1]))
+                        cash_info[key] = info
 
                 volume_data = {
                     "current_volume": None,
@@ -882,6 +907,7 @@ class MarketDataProvider:
                             ]
                         ),
                         metadata={
+                            **({"cashDecision": cash_info} if cash_info else {}),
                             "ma_method": (
                                 "previous_completed_"
                                 "trading_day_closes"
