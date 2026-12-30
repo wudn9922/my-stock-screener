@@ -88,6 +88,14 @@ jobs:
             *)
               python scripts/build_market_extras.py --github-output "$GITHUB_OUTPUT" ;;
           esac
+      - name: Collect new SEC cash announcements for the US pilot
+        if: steps.session.outputs.is_session == 'true' && needs.delivery-slot.outputs.cron == '17 9 * * 1-5'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
+        run: python -m scripts.collect_us_cash
       - name: Save shared EDGAR cooldown
         if: always() && (steps.session.outputs.is_session == 'true')
         uses: ./.github/actions/sec-fair-access

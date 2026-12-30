@@ -20,6 +20,7 @@ import pandas as pd
 
 from breakout_alert.cash_evidence_reader import ORIGIN, STOCK, parse_action
 from breakout_alert.cash_dividend_basis import ONE, ZONE
+from breakout_alert import us_cash
 
 DIR = Path(__file__).resolve().parents[1] / "docs/report/cash-decision"
 TZ = ZoneInfo(ZONE["TWSE"])
@@ -41,7 +42,7 @@ class Ledger:
         self.rows = defaultdict(lambda: defaultdict(list))
 
     def add(self, symbol, day, at, factor):
-        if not STOCK.fullmatch(symbol) or at.utcoffset() is None:
+        if not (STOCK.fullmatch(symbol) or us_cash.US_SYMBOL.fullmatch(symbol)) or at.utcoffset() is None:
             raise ValueError("invalid cash issuer or timestamp")
         if factor is not None and (not isinstance(factor, Decimal) or not factor.is_finite() or not 0 < factor <= 1):
             raise ValueError("invalid cash evidence factor")
@@ -102,10 +103,11 @@ class Ledger:
         return True, values.pop() if len(values) == 1 else None
 
     def for_close(self, symbol, first, last):
+        cutoff = close_time if STOCK.fullmatch(symbol) else us_cash.close
         confirmed, pending = {}, []
         for ex, rows in self.rows.get(symbol, {}).items():
             if first < ex <= last:
-                known, factor = self.latest(rows, close_time(last))
+                known, factor = self.latest(rows, cutoff(last))
                 if known and factor is None:
                     pending.append(ex)
                 elif known and factor != ONE:
@@ -119,6 +121,8 @@ class Ledger:
         boundary. Don't recalculate already emitted signals or interpolate wins
         across it. Re-warm on the corrected scale for subsequent signals.
         """
+        domestic = bool(STOCK.fullmatch(symbol))
+        cutoff = close_time if domestic else us_cash.close
         confirmed, boundaries = {}, set()
         for ex, rows in self.rows.get(symbol, {}).items():
             # Every supplied bar is already post-event when ex <= first. A
@@ -126,17 +130,21 @@ class Ledger:
             # rescale this price window.
             if not first < ex <= last:
                 continue
-            known, f = self.latest(rows, close_time(ex))
+            known, f = self.latest(rows, cutoff(ex))
             if first < ex:
                 if known and f is None:
                     boundaries.add(ex)
                 elif known and f != ONE:
                     confirmed[ex] = f
-            for stamp in sorted({t for t, _ in rows if close_time(ex) < t <= close_time(last)}):
+            for stamp in sorted({t for t, _ in rows if cutoff(ex) < t <= cutoff(last)}):
                 # A late evening publication first affects the *next* day's
                 # decision. Frame slicing resolves holidays and absent bars.
-                local = stamp.astimezone(TZ)
-                observed = local.date() + timedelta(days=int(local.time() > time(13, 30)))
+                local = stamp.astimezone(TZ if domestic else us_cash.NY)
+                observed = local.date()
+                if not domestic:
+                    observed = us_cash.calendar().date_to_session(observed.isoformat(), direction="next").date()
+                if stamp > cutoff(observed):
+                    observed += timedelta(days=1)
                 state, new = self.latest(rows, stamp)
                 if (state, new) != (known, f) and first < observed <= last:
                     boundaries.add(observed)
@@ -166,6 +174,14 @@ def local_ledger(directory=DIR):
             if day not in seen:
                 for row in rows:
                     out.receipt(day, row)
+    us = directory / "us.json"
+    if us.is_file():
+        try:
+            entries = list(us_cash.timeline(_read(us)))
+            for symbol, ex, at, factor, _, _ in entries:
+                out.add(symbol, ex, at, factor)
+        except (ArithmeticError, AttributeError, ImportError, KeyError, OSError, TypeError, ValueError) as exc:
+            print(f"::warning::US cash evidence unavailable ({type(exc).__name__})")
     return out
 
 
@@ -180,7 +196,8 @@ def published_ledger():
 
 
 def subject(symbol, market):
-    return isinstance(symbol, str) and str(market).upper() == "TW" and bool(STOCK.fullmatch(symbol))
+    pattern = {"TW": STOCK, "US": us_cash.US_SYMBOL}.get(str(market).upper())
+    return isinstance(symbol, str) and pattern is not None and bool(pattern.fullmatch(symbol))
 
 
 def scaled(frame, factors, *, forward):

@@ -80,6 +80,7 @@ docs/report/**/*.tmp
 /docs/report/tw-cash-dividends.json
 /docs/report/cash-decision/tw/*.json
 /docs/report/cash-decision/tw-recent.json
+/docs/report/cash-decision/us.json
 /docs/report/market-calendar.json
 /docs/report/adjusted-eps/us.json
 /docs/report/adjusted-eps/us-view.json

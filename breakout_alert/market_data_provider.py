@@ -808,11 +808,13 @@ class MarketDataProvider:
                 cash_info = {}
                 cash_evidence = None
                 days = []
-                if (getattr(self, "cash_reader", None) is not None and market == "TW" and not ticker.startswith("^")
+                reader = getattr(self, "cash_reader", None)
+                read_cash = getattr(reader, {"TW": "read", "US": "read_us"}.get(market, ""), None)
+                if (read_cash is not None and not ticker.startswith("^")
                         and not completed_closes.empty):
                     days = [get_timestamp_local_date(v, market) for v in completed_closes.index]
                     if all(d is not None for d in days):
-                        cash_evidence = self.cash_reader.read(ticker, local_datetime, min(days))
+                        cash_evidence = read_cash(ticker, local_datetime, min(days))
                 decision_closes = completed_closes
                 if cash_evidence is not None and cash_evidence.basis.events:
                     decision_closes = pd.Series(

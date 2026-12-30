@@ -18,7 +18,8 @@ import time
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
-from breakout_alert.cash_dividend_basis import Basis, CashAction
+from breakout_alert.cash_dividend_basis import Basis, CashAction, ONE
+from breakout_alert import us_cash
 
 RECENT = "https://raw.githubusercontent.com/wudn9922/my-stock-screener/generated/docs/report/cash-decision/tw-recent.json"
 LIMIT = 8 * 1024 * 1024
@@ -31,10 +32,10 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def read_bundle():
+def read_bundle(*, us=False):
     # No ticker, account, private data, auth or arbitrary URL. Do not probe
     # alternate hosts on refusal and never read unaudited Yahoo corporate actions.
-    with build_opener(NoRedirect()).open(Request(RECENT), timeout=2) as r:
+    with build_opener(NoRedirect()).open(Request(RECENT.replace("tw-recent.json", "us.json") if us else RECENT), timeout=2) as r:
         b = r.read(LIMIT + 1)
         if not b or len(b) > LIMIT:
             raise ValueError("unexpected cash evidence size")
@@ -239,10 +240,43 @@ class IssuerIndex:
 
 class PublicCashReader:
     """One cached public market read per process, independent of number of stocks/rules."""
-    def __init__(self, *, fetch=read_bundle, clock=time.monotonic, previous=tw_previous):
+    def __init__(self, *, fetch=read_bundle, clock=time.monotonic, previous=tw_previous, fetch_us=None):
         self.fetch, self.clock, self.previous = fetch, clock, previous
         self.doc, self.index, self.after = None, None, 0.0
         self.lock = threading.Lock()
+        self.fetch_us = fetch_us or (lambda: read_bundle(us=True))
+        self.us_doc, self.us_index, self.us_after = None, {}, 0.0
+
+    def read_us(self, ticker, now, first):
+        """SEC pilot only. No per-symbol requests or evidence of zero from silence."""
+        if not us_cash.US_SYMBOL.fullmatch(ticker):
+            return None
+        session = now.astimezone(us_cash.NY).date()
+        with self.lock:
+            t = self.clock()
+            if t >= self.us_after:
+                self.us_after = t + 300
+                try:
+                    doc = self.fetch_us()
+                    if self.us_doc:
+                        old = self.us_doc["receipts"]
+                        if doc["receipts"][:len(old)] != old:
+                            raise ValueError("SEC receipt history changed")
+                    index = {}
+                    for symbol, ex, at, factor, amount, _ in us_cash.timeline(doc):
+                        index.setdefault(symbol, []).append((ex, at, factor, amount))
+                    self.us_doc, self.us_index = doc, index
+                except (ArithmeticError, OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError):
+                    pass
+            rows = self.us_index.get(ticker, ())
+        latest = {ex: (f, amount) for ex, at, f, amount in rows if at <= now and first < ex <= session}
+        if not latest:
+            return None
+        events = tuple(sorted((ex, f) for ex, (f, _) in latest.items() if f and f != ONE))
+        pending = tuple(sorted(ex for ex, (f, _) in latest.items() if f is None))
+        today = latest.get(session)
+        return SymbolEvidence(Basis(session, first, events, pending),
+                              today[1] if today and today[0] else None, "positive-evidence-only")
 
     def read(self, ticker, now, first=None):
         if not STOCK.fullmatch(ticker):
