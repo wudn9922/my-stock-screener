@@ -169,7 +169,7 @@
   .watchlist-page .wb-toolbar { margin: 0 -16px; padding: 0 16px; border-bottom: 1px solid var(--border-strong); gap: 0; align-items: stretch; }
   .watchlist-page .wb-tabs, .watchlist-page .wb-toolbar .console-tabs { display: contents; }
   .watchlist-page .wb-tabs button, .watchlist-page .wb-view-switch button { flex: 1 1 auto; min-width: 0; height: 45px; min-height: 45px; padding: 0 3px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--text-2); font-size: 12px; font-weight: 400; white-space: nowrap; }
-  .watchlist-page .wb-tabs button.active, .watchlist-page .wb-view-switch button.active { border-bottom-color: var(--accent); color: var(--text); background: none; font-weight: 700; }
+  .watchlist-page .wb-tabs button.active, .watchlist-page .wb-view-switch button.active { border-bottom-color: var(--accent); color: var(--text); background: none; box-shadow: none; font-weight: 700; }
   .watchlist-page .wb-list-toolbar { padding: 8px 0; min-height: 44px; gap: 8px; flex-wrap: wrap; }
   .watchlist-page .wb-list-picker { flex: 0 1 135px; }
   .watchlist-page .wb-list-picker select { min-height: 44px; font-size: 12px; }
@@ -220,7 +220,8 @@
   .watchlist-board .wb-list-toolbar:has(.wb-live-time) .wb-chart-toggle { margin-left: 0; }
 }
 @media (max-width: 1099px) {
-  .watchlist-page:has(.watchlist-board:not([data-holdings-active])) .wb-view-switch button:first-child { display: none; }
+  /* Hide the duplicate view switch only when the real quote-source navigation exists. */
+  .watchlist-page:has(.watchlist-board .wb-tabs) .wb-view-switch button:first-child { display: none; }
   .watchlist-page > .page-footer-note { display: none; }
 }
 
@@ -228,7 +229,8 @@
 .wb-extended .down { color: var(--down-text); }
 
 @media (max-width: 1099px) {
-  .watchlist-page .wb-toolbar { min-height: 44px; height: 44px; }
+  /* Let the 45px buttons and their underline fit above the next panel, even on an empty list. */
+  .watchlist-page .wb-toolbar { min-height: 46px; flex: none; margin-block-end: 6px; }
   .watchlist-page .wb-list-toolbar { box-sizing: border-box; height: 52px; min-height: 52px; padding: 4px 0; }
   .watchlist-page .wb-action-sheet { padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
 }
