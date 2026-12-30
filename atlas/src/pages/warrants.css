@@ -3,7 +3,7 @@
 .warrant-filters { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,120px),1fr)); gap: 8px; margin-top: 12px; }
 .warrant-filters label { display: grid; gap: 4px; min-width: 0; }
 .warrant-filters input,.warrant-filters select { width: 100%; min-width: 0; box-sizing: border-box; min-height: 44px; }
-.warrant-source > p { margin: 0; }
+.warrant-source > p { margin: 12px 0 0; }
 .warrant-coverage { margin: 8px 0 12px; }
 .warrant-coverage p { margin: 4px 0; }
 .warrant-coverage button { min-height: 44px; margin-top: 4px; }
@@ -54,6 +54,7 @@
     font-size: 13px;
   }
   .warrant-source { grid-area: 1 / 2; margin: 0; font-size: 12px; }
+  .warrant-source > p { margin: 0; }
   .warrant-result { grid-area: 1 / 1; display: grid; gap: 4px; justify-items: start; }
   .warrant-result > * { margin: 0; }
   .warrant-paging { justify-content: flex-end; }

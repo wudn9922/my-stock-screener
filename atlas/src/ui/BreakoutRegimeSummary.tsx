@@ -13,7 +13,7 @@ export function RegimeSummary({ stats, current, rule, minSample, days }: {
   const now = current ? reading(current) : null;
   return <details className="bo-details bo-regime">
     <summary><span>目前市場：{current ? labels[current] : '寬度資料不足'}{current && <> · {now ? <>同類市場成功率 <b>{now.winRate!.toFixed(1)}%</b></> : '同類市場樣本不足'}</>}</span></summary>
-    <div className="bo-method">
+    <div className="bo-regime-body">
       <p>依突破當日站上 60 日均線的比例分組：</p>
       <ul>{REGIMES.map(key => {
         const bucket = stats[key];

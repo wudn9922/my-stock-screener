@@ -81,6 +81,10 @@
 .bo-compare button[aria-pressed='true'] { color: var(--accent-text); }
 .bo-method { display: grid; gap: 10px; margin: 6px 0 0; padding: 0; list-style: none; color: var(--text-3); font-size: 11px; line-height: 1.8; overflow-wrap: anywhere; }
 .bo-method b { display: block; color: var(--text-2); font-weight: 600; }
+.bo-regime b { color: var(--text); }
+.bo-regime-body { color: var(--text-3); font-size: 11px; line-height: 1.8; }
+.bo-regime-body p { margin: 0; }
+.bo-regime-body ul { margin: 4px 0 6px; padding-left: 18px; }
 .bo-foot { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 10px; line-height: 1.7; color: var(--text-3); }
 .bo-foot i { width: 5px; height: 5px; flex-shrink: 0; border-radius: 50%; background: var(--accent); }
 @media (max-width: 767px) { .bo-toolbar .segmented button, .bo-details > summary, .bo-compare button, .bo-history select, .bo-inline-help > summary { min-height: 44px; } }
