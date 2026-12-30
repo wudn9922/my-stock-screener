@@ -1,4 +1,3 @@
-import { batch44G3Picture } from './batch44-g3-picture';
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
@@ -345,6 +344,5 @@ test('batch 44 treasury spread paints legible time-axis endpoints', async ({ pag
     await expect(band.locator('.yield-band-values b')).toHaveText(['3.52%', '5.11%', '6.71%']);
     await expect(band.locator('.yield-band-track')).toBeVisible();
     expect(await band.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
-    await batch44G3Picture(page, info, `g3-spread-after-${width}`);
   }
 });

@@ -1,4 +1,3 @@
-import { batch44G3Picture } from './batch44-g3-picture';
 import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
@@ -54,7 +53,7 @@ async function batch44TaiwanThemes(page: Page) {
   await page.goto('./?page=themes&market=tw');
 }
 
-for (const width of [390, 1440]) test(`batch 44 TW theme names and date at ${width}px`, async ({ page }, info) => {
+for (const width of [390, 1440]) test(`batch 44 TW theme names and date at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
   await batch44TaiwanThemes(page);
   const grid = page.getByRole('list', { name: '題材熱力圖' });
@@ -77,7 +76,6 @@ for (const width of [390, 1440]) test(`batch 44 TW theme names and date at ${wid
     const rankBox = (await title.locator('xpath=../..').locator('.tile-rank').boundingBox())!;
     expect(rankBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
   }
-  await batch44G3Picture(page, info, `g3-themes-after-${width}`);
   await page.clock.setFixedTime(new Date('2027-01-06T09:00:00Z'));
   await page.reload();
   await expect(date).toHaveText('台股題材資料日 2026/12/29（已 8 天未更新） · 基準 加權指數');
