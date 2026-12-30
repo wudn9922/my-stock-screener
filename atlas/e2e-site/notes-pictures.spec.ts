@@ -95,7 +95,7 @@ for (const width of [390, 1440]) {
         [s, { status: 'available', bid: 0.6 + i / 100, ask: 0.62 + i / 80, bidSize: 10, askSize: 10, quoteTime: now / 1000 }])) } });
     });
     await page.goto('./?page=warrants&symbol=2330.TW');
-    await expect(page.getByText(/已查|來源回應/).first()).toBeVisible();
+    await expect(page.getByText(/12 檔/).filter({ visible: true }).first()).toBeVisible();
     await settleLayout(page);
     await page.screenshot({ path: info.outputPath('warrants-' + width + '.png') });
   });

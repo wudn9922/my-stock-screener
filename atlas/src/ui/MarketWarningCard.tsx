@@ -44,7 +44,7 @@ function WarningBody({ data, market, report, onInactive }: { data: MarketWarning
     points: index.series.map(row => ({ time: row.date, value: row.close ?? null })),
   };
   const withIndex = (lines: ChartLine[]): ChartLine[] => hasClose ? [priceLine, ...lines] : lines;
-  const scaleLegend = hasClose ? `白線：${selected} 收盤（左刻度）；` : '此指數尚無收盤走勢資料；';
+  const scaleLegend = hasClose ? `白線：${selected} 收盤（左刻度）` : '此指數尚無收盤走勢資料';
   const ratioLine = (id: string, label: string, color: string, dashed = false): ChartLine => ({
     id: label, color, dashed, scale: 'right', points: index.series.map(row => ({ time: row.date,
       value: chosen.has(row.date) ? row[id as keyof typeof row] as number | null : null })),
@@ -101,7 +101,7 @@ function WarningBody({ data, market, report, onInactive }: { data: MarketWarning
       <dl className="mw-values"><div><dt>上漲日量增</dt><dd>{ratio(index.latest[`up_vol_up_ratio_${window}`])}</dd></div><div><dt>下跌日量縮</dt><dd>{ratio(index.latest[`down_vol_down_ratio_${window}`])}</dd></div><div><dt>avg60／過去中位數</dt><dd>{ratio(index.latest.avg60)}／{ratio(index.latest.median756)}</dd></div></dl>
       <TimeChart lines={withIndex(volumeLines)} format={percent} leftScale={priceScale} rightScale={ratioScale} zoom zoomTitle={`指數價量比例 · ${window} 日${window <= 10 ? '（每週取一次）' : ''}`} showLastValues={false} className="mw-plot" fullYearTicks ariaLabel={`${selected} 指數價量比例圖`}
         bands={[...grey(selected), ...stateBands(index.series, i => index.series[i]!.vol60_weak === true, palette.red + '28')]} />
-      <p className="mw-legend">{scaleLegend} 藍：上漲日量增 · 綠：下跌日量縮 · 黃：60日平均 · 紫虛線：過去中位數 · 紅底：價量偏弱</p>
+      <p className="mw-legend">{scaleLegend} · 藍：上漲日量增 · 綠：下跌日量縮 · 黃：60日平均 · 紫虛線：過去中位數 · 紅底：價量偏弱</p>
     </div>
     <div className="mw-chart-block">
       <dl className="mw-values"><div><dt>領頭羊</dt><dd>{ratio(latest.leader_success)}</dd></div><div><dt>全市場</dt><dd>{ratio(latest.market_success)}</dd></div></dl>
