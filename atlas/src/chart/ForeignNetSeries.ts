@@ -31,13 +31,14 @@ class ForeignNetRenderer extends CustomSeriesRendererBase<UTCTimestamp, ForeignN
     calculateColumnPositionsInPlace(columns, data.barSpacing, horizontalPixelRatio, from, to, data.conflationFactor);
     const base = Math.round(zero * verticalPixelRatio);
     for (let i = from; i < to; i++) {
-      const { originalData } = data.bars[i]!, column = columns[i]!.column;
+      // The library lifts a point's colour out of its data; `originalData.color` is always undefined.
+      const { originalData, barColor } = data.bars[i]!, column = columns[i]!.column;
       if (!originalData || !column) continue;
-      const { value, color } = originalData, edge = priceToCoordinate(clamp(value, cap));
+      const { value } = originalData, edge = priceToCoordinate(clamp(value, cap));
       if (edge === null) continue;
       const width = column.right - column.left + 1, tip = Math.round(edge * verticalPixelRatio);
       const length = Math.max(1, Math.abs(tip - base)), up = value >= 0;
-      context.fillStyle = color;
+      context.fillStyle = barColor;
       context.fillRect(column.left, up ? base - length : base, width, length);
       if (Math.abs(value) <= cap) continue;
       // A broken bar: its height is not to scale. The readout still has the real number.

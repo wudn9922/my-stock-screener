@@ -145,7 +145,10 @@ test('a stock that foreign investors kept buying shows its holding line apart fr
   await settleLayout(page);
   const picture = await page.screenshot({ scale: 'css', path: info.outputPath('foreign-pane-' + width + '.png') });
   await info.attach('外資副圖 ' + width + 'px', { body: picture, contentType: 'image/png' });
-  const plot = await page.locator('[data-atlas-pane="foreign"]').evaluate((row, { line, bars, legend }) => {
+  // Only a phone's pane carries the marker; on wider screens it is the one right below the price.
+  const pane = width <= 480 ? page.locator('[data-atlas-pane="foreign"]')
+    : page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)').nth(1);
+  const plot = await pane.evaluate((row, { line, bars, legend }) => {
     const layers = [...row.querySelectorAll<HTMLCanvasElement>('td:nth-child(2) canvas')], base = layers[0]!;
     const all = Object.assign(document.createElement('canvas'), { width: base.width, height: base.height });
     const ctx = all.getContext('2d')!, ratio = base.height / base.getBoundingClientRect().height;
