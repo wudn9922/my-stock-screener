@@ -48,6 +48,19 @@ export function matchingPatterns(file: ChartPatterns | null | undefined, marketK
     .sort((a, b) => Number(b.near ?? false) - Number(a.near ?? false));
 }
 
+export interface NearBreakout { symbol: string; pattern: ChartPattern; level: number; distPct: number }
+/** Every stock about to break out, once each with its nearest breakout price, the closest first. */
+export function nearBreakouts(file: ChartPatterns | null | undefined, marketKey: 'TW' | 'US'): NearBreakout[] {
+  const found: NearBreakout[] = [];
+  for (const [symbol, rows] of file?.[marketKey]?.bySymbol ?? []) {
+    const nearest = rows.flatMap(({ near, pattern, level, distPct }) =>
+      near && level !== undefined && distPct !== undefined ? [{ symbol, pattern, level, distPct }] : [])
+      .sort((a, b) => a.distPct - b.distPct)[0];
+    if (nearest) found.push(nearest);
+  }
+  return found.sort((a, b) => a.distPct - b.distPct || a.symbol.localeCompare(b.symbol));
+}
+
 /** 「W底／ABC 差1.3%」, 「箱型 突破第3天」 or just the name while there is no breakout price yet. */
 export function patternText(entry: PatternRow): string {
   const label = CHART_PATTERN_LABELS[entry.pattern];
