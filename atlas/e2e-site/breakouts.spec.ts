@@ -292,9 +292,10 @@ test('new swing cohorts show exclusions, follow the selected rule and do not com
   await mockBreakouts(page,payload); await page.goto('./?page=markets&market=tw');
   await expect(row(page)).toContainText('每個高點只算第一次、只算更高的高點');
   await expect(row(page)).toContainText('25.0%'); await expect(row(page)).toContainText('49.0%');
-  await expect(row(page).locator('.bo-metrics')).toContainText('再次突破同一高點');
-  await expect(row(page).locator('.bo-metrics')).toContainText('80 次');
-  await expect(row(page).locator('.bo-metrics')).not.toContainText('重試次數');
+  const retries = row(page).locator('.bo-metrics > div').filter({ has: page.getByText('再次突破同一高點', { exact: true }) });
+  await expect(retries).toHaveCount(1);
+  await expect(retries.locator('dd')).toHaveText('80 次');
+  await expect(row(page)).not.toContainText('重試次數');
   await row(page).getByText('方法說明', { exact: true }).click();
   await expect(row(page).getByText('同一高點再次突破 80 次，其中 65 次收盤沒有站上門檻。')).toBeVisible();
   await row(page).getByText('方法說明', { exact: true }).click();
