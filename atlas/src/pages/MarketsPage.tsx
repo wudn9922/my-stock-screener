@@ -17,7 +17,6 @@ import { MarginTemperatureCard } from '../ui/MarginTemperatureCard';
 import { SignalOverview } from '../ui/SignalOverview';
 import { SignalOverviewSlot } from '../ui/signalOverviewSlot';
 import { useCompactLayout } from '../ui/useCompactLayout';
-import { marketIndexTick } from '../chart/MarketTimeLabels';
 import { MiniChart } from '../ui/MiniChart';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
 import { formatDateTime, formatPercent, formatPrice, maDistance, maValue, toneClass } from '../ui/format';
@@ -95,7 +94,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
       <TrendBadge trend={index.trend} label={index.trendLabel} />
       {indicatorDate && <small className="index-card-observation index-indicator-date">{indicatorDate}</small>}
       </a>
-      <MiniChart symbol={index.symbol} onInitialDaily={setInitialDaily} ariaLabel={`${index.name} 日 K 圖`} height={244} tickMarkFormatter={marketIndexTick} maPeriods={index.maList} interactive showVolume live />
+      <MiniChart symbol={index.symbol} onInitialDaily={setInitialDaily} ariaLabel={`${index.name} 日 K 圖`} height={244} marketMonthTicks maPeriods={index.maList} interactive showVolume live />
       <div className="index-card-foot">
         <span className="ma-legend" title={distanceHint}>
           {index.maList.length ? (
@@ -105,7 +104,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
                 <span key={period} className="ma-chip">
                   <i style={{ background: indicatorColors[i % indicatorColors.length] }} aria-hidden="true" />
                   <span className="ma-chip-label"><span className="ma-chip-prefix">距 </span>MA{period}</span>
-                  {distance !== null && <em className={toneClass(distance)}>{formatPercent(distance, 1)}</em>}
+                  {distance !== null && <em className={toneClass(distance, 1)}>{formatPercent(distance, 1)}</em>}
                 </span>
               );
             })

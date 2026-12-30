@@ -24,12 +24,34 @@ export function taipeiChartLabel(time: Time, timeframe: Timeframe): string {
   return ['1D', '1W', '1M'].includes(timeframe) ? day : day + ' ' + taipeiClock.format(date);
 }
 
-// Market cards store TW/US daily bars on UTC calendar dates. Keep day ticks
-// unambiguous when the chart selects one instead of a nearby month boundary.
-export function marketIndexTick(time: Time, type: TickMarkType): string | null {
+type IndexMonthStart = 'month' | 'year';
+const utcDay = (date: Date) => Math.floor(date.getTime() / 86_400_000);
+
+/** Upstream bars are chronological daily UTC buckets. Use an observed change
+ * of month, not the day of the month or a weekday assumption: weekends and
+ * exchange holidays can move the first real candle past the first calendar day.
+ * A truncated first month does not, by itself, prove a boundary. */
+export function indexMonthStarts(bars: readonly { time: number; noTrade?: boolean }[]): ReadonlyMap<number, IndexMonthStart> {
+  const starts = new Map<number, IndexMonthStart>();
+  let previous: Date | undefined;
+  for (const bar of bars) {
+    if (bar.noTrade) continue;
+    const date = new Date(bar.time * 1000);
+    if (previous && date.getUTCFullYear() !== previous.getUTCFullYear()) starts.set(utcDay(date), 'year');
+    else if (previous && date.getUTCMonth() !== previous.getUTCMonth()) starts.set(utcDay(date), 'month');
+    previous = date;
+  }
+  return starts;
+}
+
+// A native day tick can land on the first trading session of a new month.
+// Keep ordinary intra-month ticks unambiguous, and give the year priority.
+export function marketIndexTick(time: Time, type: TickMarkType, starts?: ReadonlyMap<number, IndexMonthStart>): string | null {
   const date = asDate(time);
   const month = date.getUTCMonth() + 1;
-  if (type === TickMarkType.Month) return `${month}月`;
+  const boundary = starts?.get(utcDay(date));
+  if (type === TickMarkType.Year || boundary === 'year') return String(date.getUTCFullYear());
+  if (type === TickMarkType.Month || boundary === 'month') return `${month}月`;
   if (type === TickMarkType.DayOfMonth) return `${month}/${date.getUTCDate()}`;
   return null;
 }
