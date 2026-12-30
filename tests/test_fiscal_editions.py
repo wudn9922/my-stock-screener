@@ -41,6 +41,30 @@ def table(f, values, tag="Revenues", accn=FY):
         )
 
 
+def witnesses(d, f, positions, target=FY, rival=None):
+    """Two independent, co-filed dollar lines distinguish the intended edition."""
+    for pos in positions:
+        values = d["quarterly" if pos else "annual"]["values"]
+        for name, tag, value in (
+            ("operatingIncome", "OperatingIncomeLoss", 7),
+            ("operatingCashFlow", "NetCashProvidedByUsedInOperatingActivities", 8),
+        ):
+            values.setdefault(name, [value * M] * (4 if pos else 1))
+            fact(
+                f, tag, value, pos, target, form="10-K", filed="2023-02-10" if target == FY else "2024-02-10"
+            )
+            if rival:
+                fact(
+                    f,
+                    tag,
+                    value + 1,
+                    pos,
+                    rival,
+                    form="10-K",
+                    filed="2023-02-10" if rival == FY else "2024-02-10",
+                )
+
+
 class Editions(unittest.TestCase):
     def replay(self, d, f):
         before = deepcopy(d)
@@ -72,6 +96,8 @@ class Editions(unittest.TestCase):
         d, f = setup("netIncome", [2584, 700, 950, 737, 289])
         table(f, [2676, 700, 950, 737, 289], "NetIncomeLoss")
         table(f, [2584, 608], "NetIncomeLoss", LATER)
+        witnesses(d, f, [0], rival=LATER)
+        d["annual"]["values"]["epsDiluted"] = [26.76]
         result, row = self.replay(d, f)
         self.assertEqual(row["category"], "A")
         self.assertEqual(result["annual"]["values"]["netIncome"], [2676 * M])
@@ -89,6 +115,7 @@ class Editions(unittest.TestCase):
         d, f = setup("revenue", [100, 25, 25, 25, 15])
         table(f, [90, 25, 25, 25, 15])
         table(f, [100, 30, 25, 25, 20], accn=LATER)
+        witnesses(d, f, [1, 4], LATER, FY)
         result, row = self.replay(d, f)
         self.assertEqual(row["reason"], "comparative")
         self.assertEqual(result["quarterly"]["values"]["revenue"], [30 * M, 25 * M, 25 * M, 20 * M])
@@ -97,6 +124,7 @@ class Editions(unittest.TestCase):
     def test_cal_direct_fourth_quarter_not_residual(self):
         d, f = setup("revenue", [2579.388, 584.733, 622.937, 732.230, 25.029])
         table(f, [2579.388, 584.733, 622.937, 732.230, 639.488], "SalesRevenueGoodsNet")
+        witnesses(d, f, [4])
         result, row = self.replay(d, f)
         self.assertEqual(row["category"], "C")
         self.assertEqual(result["quarterly"]["values"]["revenue"][-1], 639488000)
@@ -110,6 +138,7 @@ class Editions(unittest.TestCase):
         d, f = setup("revenue", [90, 25, 25, 25, 25])
         table(f, [100])
         table(f, [90], accn=LATER)
+        witnesses(d, f, [0], rival=LATER)
         for q in (1, 2, 3):
             fact(f, "Revenues", 25, q, fy=2022, fp=f"Q{q}")
             if q > 1:
@@ -236,6 +265,7 @@ class Editions(unittest.TestCase):
         d, f = setup("revenue", [100, 19, 25, 25, 25])
         table(f, [100, 25, 25, 25, 25])
         table(f, [100, 19, 31, 25, 25], accn=LATER)
+        witnesses(d, f, [2], LATER, FY)
         fact(f, "Revenues", 25, 1, fy=2022, fp="Q1")
         result, row = self.replay(d, f)
         self.assertEqual(row["category"], "B")
@@ -246,6 +276,7 @@ class Editions(unittest.TestCase):
     def test_cli_wrong_issuer_dry_run_nightly_and_second_pass(self):
         d, f = setup("revenue", [100, 25, 25, 25, 20])
         table(f, [100, 25, 25, 25, 25])
+        witnesses(d, f, [4])
         with TemporaryDirectory() as path:
             file = Path(path) / "TEST.json"
             file.write_text(json.dumps(d))

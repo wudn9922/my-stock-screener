@@ -90,15 +90,19 @@ def gaps(doc, *, screen=False, raw=False):
 
 def index_facts(payload, currency, today, *, editions=False):
     """Keep the period, unit and whole filing identity, including competing definitions."""
+    units_by_tag = {EPS: f"{currency}/shares", SH: "shares"}
+    if editions:
+        from fiscal_rows import UNITS
+        units_by_tag.update(UNITS)
     index = defaultdict(list)
     for ns, fields in (payload.get("facts") or {}).items():
         if ns not in ("us-gaap", "ifrs-full"):
             continue
         names = (*SALES, *NET, *CONTEXT["revenue"], *CONTEXT["netIncome"], "Revenue", "ProfitLossAttributableToOwnersOfParent")
         if editions:
-            names += ("RevenueFromContractsWithCustomers",)
+            names += ("RevenueFromContractsWithCustomers", *units_by_tag)
         for tag in dict.fromkeys(names):
-            unit = {EPS: f"{currency}/shares", SH: "shares"}.get(tag, currency)
+            unit = units_by_tag.get(tag, currency)
             item = fields.get(tag)
             units = item.get("units") if isinstance(item, dict) else None
             if not isinstance(units, dict):
@@ -364,7 +368,7 @@ def mark_eps_basis(doc, i, js):
             mark.pop("epsDiluted", None)
 
 
-def reconcile(document, payload, today):
+def reconcile(document, payload, today, *, edition_review=False):
     """All decisions use the immutable input. Only publish a whole reconciled set."""
     import build_financials as fin
 
@@ -377,6 +381,11 @@ def reconcile(document, payload, today):
     for gap in pending:
         reason, proposal, evidence, tag = decide(document, gap, index)
         fy, name, i, js, ends, values = gap
+        # The nightly USD review below owns version differences, including
+        # the row proof. Do not preempt it with a write or a growth gate.
+        if (edition_review and doc.get("currency") == "USD" and fy >= 2012 and material(values, True)
+                and (reason.startswith(("A-", "B-")) or reason in ("quarter-versions", "quarter-versions-non-SEC"))):
+            continue
         if proposal and (not evidence or proposal[0] != sum(proposal[1:])):
             raise ValueError("unproved correction")
         audit.append(dict(symbol=doc["symbol"], fy=fy, field=name, ends=ends, old=values,
@@ -433,6 +442,10 @@ def protect(doc, previous):
                 target = block if labels else block.get("values", {})
                 if end(block, j) != r["secEnd"] or at(target, r["field"], j) != r["old"]:
                     continue
+                if r.get("edition"):
+                    from fiscal_rows import snapshot
+                    if r.get("row") != snapshot(block, j, r["field"]):
+                        continue
                 if labels and r.get("owner"):
                     if r["owner"] not in [end(doc["annual"], i) for i in range(len(doc["annual"]["end"]))]:
                         continue

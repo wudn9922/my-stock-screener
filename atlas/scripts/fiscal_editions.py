@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import build_financials as fin
 import fiscal_reconcile as fiscal
+import fiscal_rows
 from fiscal_reconcile import at, end, day, finite, MARK
 from sec_revenue_years import edition
 
@@ -176,6 +177,8 @@ def filed(rows, year, start):
         for p in rows
         if p["tag"] == year["tag"]
         and p["accn"] == year["accn"]
+        and p["filed"] == year["filed"]
+        and p["form"] == year["form"]
         and p["start"] == start
         and p["ns"] == year["ns"]
     ]
@@ -310,6 +313,8 @@ def choose(doc, gap, index):
     ):
         return reason, None, evidence
     years = index["FY", gap.ends[0]]
+    if fiscal_rows.possible_successor(years):
+        return "possible-successor", None, evidence
     if gap.field == "revenue" and any(
         p["tag"] in ("NoninterestIncome", fiscal.TAX, "RevenuesNetOfInterestExpense") for p in years
     ):
@@ -356,6 +361,16 @@ def choose(doc, gap, index):
     values, primary, checks, mode, latest = alternatives[0]
     if block := conflict(doc, gap, values, primary, index):
         return block, None, evidence
+    for pos, j in enumerate((gap.i, *gap.js)):
+        if values[pos] == gap.values[pos]:
+            continue
+        rows = index["Q" if pos else "FY", gap.ends[pos]]
+        block = doc["quarterly" if pos else "annual"]
+        block_reason, peers = fiscal_rows.verify(doc, block, j, gap.field, primary[pos], rows)
+        evidence.extend(p for p in peers if p not in evidence)
+        if block_reason:
+            return block_reason, None, evidence
+        checks.extend(peers)
     return mode, (values, primary, checks, latest), evidence
 
 
@@ -384,39 +399,169 @@ def classify(gap, index):
     return "unresolved"
 
 
-def publish(doc, gap, reason, choice, evidence, today):
+def citation(p):
+    if p:
+        return dict(value=p["val"], accn=p["accn"], filed=p["filed"], start=p["start"], end=p["end"])
+
+
+def annual_reports(years, tags, amount):
+    """Prefer a tag that reports the stored FY. A comparative alone is not an original."""
+    options = []
+    for tag in tags:
+        first = fiscal.original(years, tag)
+        if first and (first["form"] != "10-K" or first["ns"] != "us-gaap"):
+            continue
+        reports = [
+            p
+            for p in years
+            if p["tag"] == tag
+            and p["ns"] == "us-gaap"
+            and p["form"] in ("10-K", "10-K/A")
+            and filed(years, p, p["start"])
+            and (
+                p["start"] == first["start"] and p["filed"] >= first["filed"]
+                if first
+                else (day(p["filed"]) - day(p["end"])).days > 200
+            )
+        ]
+        if not reports or len({p["start"] for p in reports}) != 1:
+            continue
+        stored = next((p for p in reversed(reports) if p["val"] == amount), None)
+        if first or stored:
+            options.append((first, stored, reports))
+    return max(options, key=lambda x: (bool(x[1]), bool(x[0])), default=(None, None, []))
+
+
+def describe(index, gap, reason, choice):
+    """Attribute the stored amounts, never infer a version from the sum alone."""
+    amounts = choice[0] if choice else gap.values
+    info = dict(edition=reason if choice else "held", reason=reason, yearEnd=gap.ends[0], proven=False)
+    tags = (choice[1][0]["tag"],) if choice else fiscal.TAGS[gap.field]
+    first, stored, reports = annual_reports(index["FY", gap.ends[0]], tags, amounts[0])
+    if not reports or not all(map(day, gap.ends)):
+        return info
+    latest = reports[-1]
+    tag = latest["tag"]
+    if choice:
+        stored = choice[1][0]
+    info.update(
+        concept=tag,
+        original=citation(first),
+        comparative=citation(latest) if first != latest else None,
+        annual=stored["accn"] if stored else None,
+        latest=latest["accn"],
+        different=amounts[0] != latest["val"],
+        quarters=[],
+    )
+    # A complete direct table or a certified 10-Q cycle ties the four
+    # quarters to an annual vintage. Sparse repeats by themselves do not.
+    chains = []
+    if continuous(gap.ends):
+        for year in reports:
+            match = complete(index, gap, year)
+            if match:
+                chains.append((year, *match))
+    for pos, finish in enumerate(gap.ends[1:], 1):
+        start = latest["start"] if pos == 1 else following(gap.ends[pos - 1])
+        rows = index["Q", finish]
+        direct = [
+            p
+            for p in rows
+            if p["tag"] == tag
+            and p["ns"] == latest["ns"]
+            and p["start"] == start
+            and p["form"] in ("10-Q", "10-Q/A", "10-K", "10-K/A")
+            and filed(rows, p, start)
+        ]
+        initial = next(
+            (
+                p
+                for p in direct
+                if (first and p["accn"] == first["accn"])
+                or (p["form"] == "10-Q" and edition(p) == 0 and p["fp"] == f"Q{pos}")
+            ),
+            None,
+        )
+        later = next(
+            (
+                p
+                for p in reversed(direct)
+                if (p["filed"] > first["filed"] if first else p["accn"] == latest["accn"])
+            ),
+            None,
+        )
+        q = dict(end=finish, value=amounts[pos], original=citation(initial), comparative=citation(later))
+        labels = set()
+        if initial and initial["val"] == amounts[pos]:
+            labels.add("original")
+        # A later 10-Q can repeat the original quarter before an annual
+        # recast. Only tie it to the new year with a table or a full cycle.
+        if later and later["val"] == amounts[pos] and later["accn"] == latest["accn"]:
+            labels.add("comparative")
+        for year, values, primary, checks in chains:
+            if values[pos] == amounts[pos]:
+                labels.add("original" if first and year["val"] == first["val"] else "comparative")
+                if primary[pos] and primary[pos] not in (initial, later):
+                    q.setdefault("support", []).append(citation(primary[pos]))
+                if not primary[pos]:
+                    q.setdefault("boundaries", []).append(
+                        dict(annual=citation(year), nineMonths=citation(checks[-1]))
+                    )
+        q["edition"] = "both" if len(labels) == 2 else next(iter(labels), "unknown")
+        info["quarters"].append(q)
+    if (
+        first
+        and stored
+        and not choice
+        and reason
+        not in (
+            "D-calendar",
+            "possible-successor",
+            "adjacent-year-review",
+            "duplicate-period-review",
+            "ambiguous-concepts",
+            "parent-vs-consolidated",
+            "scope",
+            "non-SEC-source",
+            "non-SEC",
+        )
+    ):
+        for year, values, _, _ in chains:
+            if values[0] != amounts[0] and values[1:] == amounts[1:]:
+                info.update(proven=True, quarterAnnual=citation(year))
+                break
+    return info
+
+
+def publish(doc, gap, reason, choice, evidence, today, index):
+    if not domestic(doc) or not evidence:
+        return
+    info = describe(index, gap, reason, choice)
+    name = gap.field
     for pos, j in enumerate([gap.i, *gap.js]):
         kind = "quarterly" if pos else "annual"
         b = doc[kind]
         mark = at(b, MARK, j) or {}
-        name = gap.field
         if not choice:
-            if not domestic(doc) or not evidence:
-                continue
+            if not pos and info.get("concept"):
+                put(b, SCOPE, j, {**(at(b, SCOPE, j) or {}), name: info})
             if reason == "D-calendar" and pos and at(b, OWNER, j) != gap.ends[0]:
                 continue
-            if reason in (
-                "quarter-definition-unverified",
-                "annual-value-unverified",
-                "no-annual-duration",
-                "bank-non-SEC",
-                "non-SEC-source",
-                "duplicate-period-review",
-                "adjacent-year-review",
+            if (
+                not info["proven"]
+                and name not in mark
+                and reason
+                in (
+                    "D-calendar",
+                    "scope",
+                    "bank-definition",
+                    "parent-vs-consolidated",
+                    "possible-successor",
+                )
             ):
-                continue
-            if name not in mark:
                 put(b, MARK, j, {**mark, name: reason})
             continue
         values, primary, checks, latest = choice
-        info = dict(
-            edition=reason,
-            yearEnd=gap.ends[0],
-            annual=primary[0]["accn"],
-            latest=latest["accn"],
-            different=values[0] != latest["val"],
-            concept=primary[0]["tag"],
-        )
         put(b, SCOPE, j, {**(at(b, SCOPE, j) or {}), name: info})
         if mark.get(name):
             mark.pop(name)
@@ -431,6 +576,7 @@ def publish(doc, gap, reason, choice, evidence, today):
             filed=p["filed"],
             concept=p["tag"],
             edition=info,
+            row=fiscal_rows.snapshot(b, j, name),
             evidence=[item for item in [*primary, *checks, latest] if item],
         )
         doc.setdefault("quality", {}).setdefault("revisions", []).append(r)
@@ -447,6 +593,18 @@ def review(document, payload, today):
     changed = align(doc, index, pending, today)
     current = {(g.i, g.field): g for g in fiscal.gaps(doc, screen=True)}
     keys = {(g.i, g.field): g for g in pending}
+    # Neither proposal may use another proposed change as a witness.
+    decisions = {k: choose(doc, g, index) for k, g in current.items() if not ambiguous(doc, g)}
+    writes = {}
+    for k, (_, proposal, _) in decisions.items():
+        if proposal:
+            for pos, fact in enumerate(proposal[1]):
+                if proposal[0][pos] != current[k].values[pos]:
+                    writes.setdefault((bool(pos), fact["end"]), []).append(k)
+    for colliding in writes.values():
+        if len(colliding) > 1:
+            for k in colliding:
+                decisions[k] = "multiple-cell-row", None, decisions[k][2]
     for key in sorted(set(keys) | set(current)):
         gap = keys.get(key) or current[key]
         active = current.get(key)
@@ -470,9 +628,9 @@ def review(document, payload, today):
             category = "D"
             choice = None
             if active:
-                publish(doc, active, reason, None, evidence, today)
+                publish(doc, active, reason, None, evidence, today, index)
         else:
-            reason, choice, evidence = choose(doc, active, index)
+            reason, choice, evidence = decisions[key]
             category = classify(active, index)
             if choice:
                 evidence += [p for p in choice[2] if p not in evidence]
@@ -480,7 +638,7 @@ def review(document, payload, today):
                 category = "D"
             if choice and category == "unresolved":
                 category = "C" if choice[0][0] == gap.values[0] else "B"
-            publish(doc, active, reason, choice, evidence, today)
+            publish(doc, active, reason, choice, evidence, today, index)
         if category == "D":
             for receipt in changed:
                 if receipt.get("owner") == owner:
@@ -492,28 +650,6 @@ def review(document, payload, today):
         for p in index["FY", gap.ends[0]]:
             if p["ns"] == "ifrs-full" and p not in evidence:
                 evidence.append(p)
-        if (
-            not choice
-            and evidence
-            and domestic(doc)
-            and (
-                category in ("A", "B")
-                or reason
-                in ("A-recast-partial", "B-unsupported-change", "quarter-versions", "D-recast-and-subtotal")
-            )
-        ):
-            # Record coexistence, not an assertion that a competing filing is correct.
-            versions = at(year, SCOPE, gap.i) or {}
-            if gap.field not in versions:
-                put(
-                    year,
-                    SCOPE,
-                    gap.i,
-                    {
-                        **versions,
-                        gap.field: dict(edition="held", reason=reason, yearEnd=owner, conflict=category),
-                    },
-                )
         audit.append(
             dict(
                 symbol=doc["symbol"],

@@ -44,7 +44,7 @@ def run(directory, archive, mapping, today, *, apply=False, audit=None, q4_audit
                 counts["stagedAnnualChanges"] += 1
             if q4_audit is not None:
                 q4_audit.write(json.dumps(dict(cik=cik, **decision), separators=(",", ":")) + "\n")
-        result, rows = (doc, []) if editions_only else reconcile(reviewed, facts, today)
+        result, rows = (doc, []) if editions_only else reconcile(reviewed, facts, today, edition_review=True)
         if rows:
             symbols.add(symbol)
         for row in rows:
@@ -73,7 +73,7 @@ def run(directory, archive, mapping, today, *, apply=False, audit=None, q4_audit
                     counts[field + "Changes"] += sum(x != y for x, y in zip(
                         left.get(field, ()), right.get(field, ()), strict=True))
             if not editions_only and (sec_recast_q4.review(result, facts, today)[0] != result or
-                                      reconcile(result, facts, today)[0] != result):
+                                      reconcile(result, facts, today, edition_review=True)[0] != result):
                 raise ValueError(f"{symbol}: repeated legacy changes")
             if fiscal_editions.review(result, facts, today)[0] != result:
                 raise ValueError(f"{symbol}: repeated changes")
