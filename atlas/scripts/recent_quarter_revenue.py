@@ -174,7 +174,10 @@ def get_proof(q, i, rows, cik, receipts):
         options.append((receipt["value"], receipt, number(income) and receipt["netIncome"] == income))
     if pre_revenue and not options and not conflict:
         return None, NO_REVENUE
-    if (conflict or pre_revenue or len({v for v, _, _ in options}) > 1
+    # A statement that says 'no revenue' and a separately printed GAAP zero
+    # agree. The text alone is never a numeric zero; a nonzero amount conflicts.
+    if (conflict or (pre_revenue and any(v != 0 for v, _, _ in options))
+            or len({v for v, _, _ in options}) > 1
             or len({p["start"] for _, p, _ in options if "start" in p}) > 1):
         return None, CURRENT
     valid = [p for _, p, anchor in options if anchor and (not basis or basis.get("accn") == p["accn"])]

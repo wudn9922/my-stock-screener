@@ -1,12 +1,14 @@
 """Local-only receipts. No external prices or filings are requested, even in CI."""
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 import _test_paths  # noqa: F401
+import build_financials as fin
+import build_financials_tw_finmind as fm
 import recent_quarter_revenue as rev
 import recent_tw_insurance as tw
 import refresh_recent_revenue as cli
@@ -150,6 +152,28 @@ class RecentRevenue(unittest.TestCase):
                 rev.apply(single, p["cik"], payload(cik=p["cik"]), rows)
                 self.assertEqual(value(single), p["value"], symbol)
 
+    def test_five_insurers_actual_quarters_crossfoot_filing_ytd_and_refuse_wrong_scope(self):
+        reviewed = tw.load_receipts()["taiwan"]
+        self.assertEqual(set(reviewed), tw.INSURERS)
+        for code, rows in reviewed.items():
+            rows = sorted(rows, key=lambda x: x["end"])
+            self.assertEqual([p["end"] for p in rows], ["2026-03-31", "2026-06-30", "2026-09-30"])
+            d = doc(code+".TW", "TW", ends=[p["end"] for p in rows], revenue=[None]*3,
+                    income=[p["netIncome"] for p in rows])
+            d["quarterly"]["values"]["operatingIncome"] = [p["operatingIncome"] for p in rows]
+            docs = {code: (code+".TW", d)}
+            self.assertEqual(tw.fill(docs, None, date(2026,12,30), reviewed)[0], {code})
+            self.assertEqual(d["quarterly"]["values"]["revenue"], [p["value"] for p in rows])
+            total = 0
+            for p in rows:
+                total += p["value"]
+                if "filedYtd" in p:
+                    self.assertEqual(total, p["filedYtd"])
+            self.assertFalse(tw.fill(docs, None, date(2026,12,30), reviewed)[0])
+            d["quarterly"]["values"]["revenue"][-1] = None
+            d["quarterly"]["values"]["netIncome"][-1] += 1
+            self.assertFalse(tw.fill(docs, None, date(2026,12,30), reviewed)[0])
+
     def test_tw_ifrs17_reads_insurance_revenue_not_service_result_or_half_year(self):
         labels = ["115年第2季", "115年01月01日至115年06月30日"]
         html = page(2026, 2, labels, ([2357128, 4677048], [273659, 575556], [1, 2]))
@@ -165,6 +189,38 @@ class RecentRevenue(unittest.TestCase):
         d["quarterly"]["values"]["revenue"][0] = None
         self.assertFalse(tw.fill(docs, lambda *args, **kw: {labels[1]: read[labels[1]]},
                                  date(2026,12,30), {})[0])
+
+    def test_published_no_revenue_blank_survives_yahoo_not_a_later_filed_zero(self):
+        r = tw.load_receipts()["usa"]["SANA"]
+        for source in ("yahoo", "sec"):
+            d = doc("SANA", ends=[END], revenue=[None], income=[r[0]["netIncome"]])
+            d["quarterly"]["src"] = [source]
+            rev.apply(d, r[0]["cik"], payload(cik=r[0]["cik"]), r)
+            periods, _ = fin.read_section(d["quarterly"])
+            merged, _ = fin.merge_section(periods, [fin.period(END, {"revenue": 0})], "quarterly", END)
+            self.assertIsNone(merged[0]["values"].get("revenue"))
+            self.assertEqual(merged[0]["extra"][rev.PROOF], r[0])
+        facts = payload(fact("Revenues", 0), fact("NetIncomeLoss", r[0]["netIncome"]), cik=r[0]["cik"])
+        rev.apply(d, r[0]["cik"], facts, r)
+        self.assertEqual(value(d), 0)
+        self.assertNotIn(rev.PENDING, d["quarterly"])
+
+    def test_official_insurance_evidence_survives_actual_finmind_rebuild(self):
+        now = datetime(2026, 12, 30, tzinfo=timezone.utc)
+        p = tw.load_receipts()["taiwan"]["2852"][0]
+        with TemporaryDirectory() as root:
+            source = {"netIncome": p["netIncome"], "operatingIncome": p["operatingIncome"]}
+            annual = [fin.period("2025-12-31", {"netIncome": 10}, "finmind")]
+            q = [fin.period(p["end"], source, "finmind")]
+            fm.write_stock(root, "2852.TW", annual, q, set(), now, now.date())
+            path = Path(root)/"2852.TW.json"
+            doc = json.loads(path.read_bytes())
+            tw.fill({"2852": ("2852.TW", doc)}, None, now.date(), {"2852": [p]})
+            path.write_text(json.dumps(doc))
+            fm.write_stock(root, "2852.TW", annual, q, set(), now, now.date())
+            file = json.loads(path.read_bytes())
+            self.assertEqual(file["quarterly"]["insuranceRevenueProof"], doc["quarterly"]["insuranceRevenueProof"])
+            self.assertEqual(value(file), p["value"])
 
     def test_q4_inventory_does_not_infer_nonfiling_from_listing_date(self):
         class Evidence:
@@ -202,6 +258,7 @@ class RecentRevenue(unittest.TestCase):
         self.assertEqual(len(candidates), len({p for _, p, _, _ in candidates}))
         wanted = tw.load_receipts()
         methods = []
+        completely_filled = set()
         for _priority, path, _count, eligible in candidates:
             if not eligible or path.stem not in wanted["usa"]:
                 continue
@@ -213,6 +270,8 @@ class RecentRevenue(unittest.TestCase):
             for end, proof, _reason in changes:
                 if proof:
                     methods.append((path.stem, end, proof["value"]))
+            if not rev.targets(data):
+                completely_filled.add(path.stem)
             snapshot = deepcopy(data)
             self.assertFalse(rev.apply(data, identifier, payload(cik=identifier), rows)[0])
             self.assertEqual(data, snapshot)
@@ -222,6 +281,10 @@ class RecentRevenue(unittest.TestCase):
         print("Recent-revenue inventory (all US, past sales, eligible, blank cells; reviewed receipts only):",
               len(candidates), sum(p for p, _, _, _ in candidates), sum(ok for _, _, _, ok in candidates),
               sum(n for _, _, n, _ in candidates), methods)
+        print("Filed receipts only, remaining eligible US issuers/quarters:",
+              sum(ok for _, _, _, ok in candidates) - len(completely_filled),
+              sum(n for _, _, n, ok in candidates if ok) - len(methods),
+              "no remaining gaps:", sorted(completely_filled))
         print("Eligible domestic USD with prior sales, blank cells:",
               sum(p and ok for p, _, _, ok in candidates), sum(n for _, _, n, ok in candidates if ok))
         twdocs = {}

@@ -1228,6 +1228,14 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, intere
                                                          field: stored_sources[field]}
             mops_values = {field: value for field, value in stored_period["values"].items()
                            if stored_sources.get(field, stored_period["src"]) == "mops"}
+            original_revenue = stored_period["extra"].get("insuranceRevenueProof")
+            if (frequency == "quarterly" and isinstance(original_revenue, dict)
+                    and original_revenue.get("end") == item["end"]
+                    and original_revenue.get("value") is not None
+                    and original_revenue["value"] == mops_values.get("revenue")):
+                # A later FinMind read must retain not just the 41101 amount but
+                # the original filing/column that documents its IFRS 17 basis.
+                item["extra"]["insuranceRevenueProof"] = copy.deepcopy(original_revenue)
             if mops_values:
                 item["values"].update(mops_values)
                 if item["src"] != "mops":
