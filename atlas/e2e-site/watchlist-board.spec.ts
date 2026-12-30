@@ -91,13 +91,26 @@ for (const mode of ['guest', 'rejected-token', 'signed-in'] as const) {
     const caption = board(page).locator('.wb-caption span').last(), prompt = board(page).locator('.market-login-prompt');
     if (mode === 'signed-in') {
       await expect(caption).toHaveText('盤中每分鐘更新');
-      await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-12-22');
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', new Date(now).toISOString());
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveText('盤中 01:20');
       await expect(prompt).toHaveCount(0);
     } else {
       await expect(caption).toHaveText('登入後盤中每分鐘更新');
       await expect(prompt).toHaveCount(1);
       await expect(prompt).toBeVisible();
       await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-12-21');
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveText('日線 12/21');
+      await expect(rows(page).first().getByRole('img')).toHaveAccessibleName(/登入後可看盤中走勢/);
+      await expect(prompt).toHaveAccessibleName('登入 LINE 後可看盤中走勢');
+      await expect(prompt.locator(':scope > b')).toHaveText('登入 LINE 後可看盤中走勢');
+      await expect(board(page).locator('.wb-login > small')).toHaveCount(0);
+      if (mode === 'guest') {
+        const login = prompt.getByRole('button', { name: '使用 LINE 登入', exact: true });
+        await expect(login).toBeVisible();
+        const labelBox = (await prompt.locator(':scope > b').boundingBox())!;
+        const buttonBox = (await login.boundingBox())!;
+        expect(buttonBox.y).toBeGreaterThanOrEqual(labelBox.y + labelBox.height);
+      }
     }
     expect(quoteBatches).toBe(mode === 'guest' ? 0 : 1);
   });
@@ -395,6 +408,28 @@ test('upcoming events on 我的 distinguish first failure, valid zero and stale 
   expect(requests).toBe(3);
 });
 
+async function seedEmptyDeviceFavorites(page: Page) {
+  await page.route('**/__empty-watchlist-fixture', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><title>Empty watchlist fixture</title>',
+  }));
+  await page.goto('./__empty-watchlist-fixture');
+  await page.evaluate(database => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open(database, 4);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('symbols', { keyPath: 'symbol' });
+      request.result.createObjectStore('app');
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction('app', 'readwrite');
+      transaction.objectStore('app').put({ watchlist: [], activeSymbol: '2330.TW', provider: 'market' }, 'settings');
+      transaction.oncomplete = () => { db.close(); resolve(); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+  }), accountDatabase(OWNER_USER_ID, 'cloud'));
+}
+
 test('empty 我的清單 ignores another board’s quote and exposes manual cloud restore; only the restored list fills the star', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-10-09T01:53:00Z'));
   await installLineAccount(page, OWNER_USER_ID);
@@ -423,25 +458,7 @@ test('empty 我的清單 ignores another board’s quote and exposes manual clou
 
   // A newly created Atlas database seeds default favourites (including 2330).
   // Model an existing signed-in device whose favourites and saved lists are empty.
-  await page.route('**/__empty-watchlist-fixture', route => route.fulfill({
-    contentType: 'text/html', body: '<!doctype html><title>Empty watchlist fixture</title>',
-  }));
-  await page.goto('./__empty-watchlist-fixture');
-  await page.evaluate(database => new Promise<void>((resolve, reject) => {
-    const request = indexedDB.open(database, 4);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('symbols', { keyPath: 'symbol' });
-      request.result.createObjectStore('app');
-    };
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      const transaction = db.transaction('app', 'readwrite');
-      transaction.objectStore('app').put({ watchlist: [], activeSymbol: '2330.TW', provider: 'market' }, 'settings');
-      transaction.oncomplete = () => { db.close(); resolve(); };
-      transaction.onabort = () => { db.close(); reject(transaction.error); };
-    };
-  }), accountDatabase(OWNER_USER_ID, 'cloud'));
+  await seedEmptyDeviceFavorites(page);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   const star = page.getByTestId('list-star').filter({ visible: true });
   await expect(star).toBeEnabled();
@@ -755,4 +772,68 @@ test('upcoming events show localised calendar rows before the collapsed methodol
   await help.getByText('資料說明').click();
   await expect(help.getByText(/財報日期涵蓋/)).toBeVisible();
   await expect(row).toBeVisible();
+});
+
+test('device chart favourites form a selectable price board without creating a saved watchlist', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install({ time: new Date('2026-12-22T17:20:00Z') });
+  await mockSite(page);
+  await cloudOwner(page);
+  await trending(page, ['NVDA']);
+  await page.goto('./?page=watchlist');
+  await source(page, '我的清單').click();
+  await expect(board(page).locator('.wb-caption').first()).toContainText('清單：圖表收藏');
+  await expect(rows(page)).toHaveCount(8);
+  await expect(rows(page).filter({ hasText: '2330' })).toHaveCount(1);
+  await expect(board(page).getByText(/還沒有自選清單/)).toHaveCount(0);
+  const key = accountPreference('atlas-saved-watchlists-v1', OWNER_USER_ID, 'cloud');
+  expect(await page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? '{"lists":[]}').lists, key)).toEqual([]);
+  await settleLayout(page);
+  await page.screenshot({ path: info.outputPath('b43-watchlist-favorites-390.png'), scale: 'css' });
+  await board(page).getByRole('button', {name:'建立手動清單', exact:true}).click();
+  await expect(page.getByLabel('手動清單名稱')).toBeVisible();
+});
+
+test('six empty device groups guide the user to add stocks without claiming the device is empty', async ({ page }) => {
+  await mockSite(page);
+  await cloudOwner(page);
+  await trending(page, ['NVDA']);
+  await seedEmptyDeviceFavorites(page);
+  await page.goto('./?page=watchlist');
+  await source(page, '我的清單').click();
+  await expect(board(page).getByText('你有 6 個群組，但還沒有加入股票。', {exact: true})).toBeVisible();
+  await expect(board(page).getByText(/這台裝置還沒有自選清單/)).toHaveCount(0);
+  await board(page).getByRole('button', {name:'前往清單加入股票'}).click();
+  await expect(page).toHaveURL(/page=console.*view=lists/);
+});
+
+test('batch43 guest LINE 熱門 at 390px has a single login prompt above the button', async ({ page }, info) => {
+  // Same market clock and deterministic NVDA bars as the batch43 before/after review.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install({ time: new Date('2026-12-29T12:20:00-05:00') });
+  await mockSite(page);
+  await trending(page, ['NVDA']);
+  await archives(page, ['NVDA'], symbol => dailyBars(symbol, 2).map((bar, i) => ({
+    ...bar, time: Date.parse(['2026-12-24', '2026-12-28'][i]! + 'T14:30:00Z') / 1000,
+  })));
+  await page.goto('./?page=watchlist');
+  await expect(source(page, 'LINE 熱門')).toHaveAttribute('aria-pressed', 'true');
+  const prompt = board(page).getByRole('group', { name: '登入 LINE 後可看盤中走勢', exact: true });
+  const heading = prompt.locator(':scope > b');
+  const login = prompt.getByRole('button', { name: '使用 LINE 登入', exact: true });
+  await expect(heading).toHaveText('登入 LINE 後可看盤中走勢');
+  await expect(heading).toBeVisible();
+  await expect(login).toBeVisible();
+  await expect(board(page).locator('.wb-login > small')).toHaveCount(0);
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page).first().locator('.wb-quote > b')).toHaveText('555.54');
+  await expect(rows(page).first().locator('.wb-quote-date')).toHaveText('日線 12/28');
+  await settleLayout(page);
+  const headingBox = (await heading.boundingBox())!, loginBox = (await login.boundingBox())!;
+  expect(loginBox.y).toBeGreaterThanOrEqual(headingBox.y + headingBox.height);
+  expect(Math.abs(headingBox.x + headingBox.width / 2 - loginBox.x - loginBox.width / 2)).toBeLessThanOrEqual(2);
+  await page.screenshot({
+    path: info.outputPath('pr1213-quote-guest-after.png'), scale: 'css',
+    clip: { x: 0, y: 0, width: 390, height: 420 },
+  });
 });
