@@ -496,7 +496,7 @@ test('a verified New York holiday does not refresh public quotes at weekday fall
   expect(protectedRequests).toBe(0);
 });
 
-test('batch45: the signed-in five-stock board distinguishes pending rows from an empty premarket response', async ({ page }, info) => {
+test('batch45: the signed-in five-stock board distinguishes pending rows from an empty premarket response', async ({ page }) => {
   const at = '2026-12-30T12:31:00Z'; // 07:31 in New York
   const symbols = ['OKTA', 'PANW', 'CSCO', 'CRWD', 'S'];
   await page.setViewportSize({ width: 390, height: 844 });
@@ -533,13 +533,6 @@ test('batch45: the signed-in five-stock board distinguishes pending rows from an
   await expect(rows.getByText('盤前 等待更新', { exact: true })).toHaveCount(4);
   await expect(rows.getByText('盤前 暫無成交', { exact: true })).toHaveCount(0);
   expect(attempts).toEqual(['OKTA']);
-  if (info.project.name === 'desktop-chromium') {
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const png = await page.screenshot({ animations: 'disabled' });
-    const encoded = png.toString('base64');
-    console.log('B45G1_after_390_BYTES=' + png.length);
-    for (let i = 0; i < encoded.length; i += 3000) console.log('B45G1_after_390_' + i + '=' + encoded.slice(i, i + 3000));
-  }
   for (let i = 0; i < 3; i++) {
     const grant = page.waitForResponse(response => response.url().endsWith('/functions/v1/user-settings')
       && response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'access.get');

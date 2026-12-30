@@ -1,8 +1,8 @@
-import { inRegularSession } from './LiveQuotes';
+import { inRegularSession, isLiveSymbol } from './LiveQuotes';
 import { extendedWindowAt } from './extendedMarketHours';
 import { indexZone } from './foreignIndex';
 import { marketCalendar, type MarketCalendarStore } from './MarketCalendar';
-import { calendarDate, getMarketProfile, sessionDate } from './MarketProfile';
+import { calendarDate, getMarketProfile, isIndexSymbol, sessionDate } from './MarketProfile';
 import type { Bar, Quote } from './MarketDataProvider';
 import { quoteStatus } from './quoteStatus';
 
@@ -38,7 +38,7 @@ export function watchlistQuoteStatus(symbol: string, quote: Quote | undefined, b
   if (profile.market !== 'US' || indexZone(symbol) || quote?.dataState === 'simulated')
     // This toolbar timestamps a multi-symbol batch, not one stock's price.
     return quoteStatus(symbol, quote, receivedAt, now, 'batch');
-  const window = extendedWindowAt(now / 1000, calendar);
+  const window = !isIndexSymbol(symbol) && isLiveSymbol(symbol) ? extendedWindowAt(now / 1000, calendar) : null;
   const today = calendar.sessionForDate('US', sessionDate(now / 1000, profile));
   const regular = today === undefined ? inRegularSession(profile, now, 0)
     : !!today && today.open <= now / 1000 && now / 1000 < today.close;

@@ -48,6 +48,12 @@ describe('watchlist completed exchange session', () => {
     expect(watchlistQuoteStatus('OKTA', undefined, { time: unix('2026-11-27T14:30:00Z') }, now, now, calendar)).toBe(label);
     expect(watchlistQuoteStatus('OKTA', undefined, undefined, now, now, calendar)).toBe(label.split(' · ')[0]);
   });
+  it('does not give a US index an extended stock session', async () => {
+    const now = Date.parse('2026-11-30T12:31:00Z');
+    await calendar.ensure(now);
+    expect(watchlistQuoteStatus('^GSPC', undefined, { time: unix('2026-11-27T14:30:00Z') }, now, now, calendar))
+      .toBe('已收盤 · 11/27 收盤（紐約）');
+  });
   it('does not use premarket fallback on a calendar-confirmed holiday', async () => {
     const now = Date.parse('2026-11-26T12:31:00Z');
     await calendar.ensure(now);

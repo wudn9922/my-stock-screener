@@ -237,8 +237,8 @@ export interface LiveExtendedWatchOptions {
  * Polls one symbol every `intervalMs` while the tab is visible and New York is in an extended window.
  * Hidden tabs and the regular session/overnight/closed days send nothing (outside a window it only
  * re-reads the clock once a minute); becoming visible resumes at once if the last request is older
- * than the interval. `null` means the source had no extended trade; a failed request keeps the last
- * value. The returned function stops everything and aborts a pending request.
+ * than the interval. `null` means there is no verified quote; only `emptySessionStart` confirms a checked window
+ * without a print. A failed request keeps the last value. The returned function stops everything and aborts a pending request.
  */
 export function watchLiveExtendedQuote(symbol: string, listener: (value: LiveExtendedQuote | null) => void, options: LiveExtendedWatchOptions = {}): () => void {
   const calendar = options.calendar ?? marketCalendar;
