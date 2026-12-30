@@ -302,7 +302,11 @@ def metric_frame(frame, symbol, market, ledger=None):
     if not subject(symbol, market) or frame.empty:
         return frame, None
     ledger = published_ledger() if ledger is None else ledger
-    fs, pending = ledger.for_close(symbol, *span(frame), frame=frame)
+    # TW receipts and the paired audit already provide factors in session units.
+    if STOCK.fullmatch(symbol):
+        fs, pending = ledger.for_close(symbol, *span(frame))
+    else:
+        fs, pending = ledger.for_close(symbol, *span(frame), frame=frame)
     info = None if not (fs or pending) else {
         "method": "verified-cash-only", "scope": "positive-evidence-only",
         "status": "除息未確認" if pending else "已核實現金除息",
