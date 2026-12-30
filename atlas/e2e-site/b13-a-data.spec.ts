@@ -1,6 +1,5 @@
 import { mockTwForecast } from './volume-forecast-fixture';
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
@@ -265,7 +264,7 @@ test('[B18 R1 R2] prior overseas session and same-day official TPEx close reach 
   }
 });
 
-test('大盤卡片分清楚當天收盤與前一天的日報評分', async ({ page }, info) => {
+test('大盤卡片分清楚當天收盤與前一天的日報評分', async ({ page }) => {
   const now = Date.parse('2026-12-30T09:20:00Z');
   await page.clock.setFixedTime(new Date(now));
   await page.setViewportSize({ width: 390, height: 844 });
@@ -292,14 +291,4 @@ test('大盤卡片分清楚當天收盤與前一天的日報評分', async ({ pa
   await expect(card.locator('.index-score')).toHaveText(/偏空\s*-2\/3\s*（12\/29 收盤）/);
   await expect(page.locator('.line-card')).toContainText('偏空，3 條均線合計 -2 分（MA23、MA29、MA62）');
   await expect(card.getByText('指標依 12/29 報告')).toBeVisible();
-  if (info.project.name === 'desktop-chromium') {
-    await card.scrollIntoViewIfNeeded();
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const shot = await card.screenshot({ path: info.outputPath('g4-index-score-after-390.png'), animations: 'disabled' });
-    await info.attach('g4-index-score-after-390.png', { body: shot, contentType: 'image/png' });
-    // Temporary transfer of this synthetic review screenshot; removed after it is committed.
-    console.log('B44G4_AFTER_SHA ' + createHash('sha256').update(shot).digest('hex'));
-    const encoded = shot.toString('base64');
-    for (let i = 0; i < encoded.length; i += 1500) console.log('B44G4_AFTER_' + i + ' ' + encoded.slice(i, i + 1500));
-  }
 });
