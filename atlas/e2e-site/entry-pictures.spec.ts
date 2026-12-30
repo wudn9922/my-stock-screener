@@ -83,6 +83,7 @@ for (const [device, width, height] of sizes) {
   test.describe(device, () => {
     test.use({ viewport: { width, height }, deviceScaleFactor: 2 });
     test(`stock ${device}`, async ({ page }) => {
+      await page.clock.setFixedTime(new Date('2026-10-09T06:00:00Z'));
       await mockMarketLogin(page); await mockSite(page);
       await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=research');
       await expect(page.getByTestId('relative-strength-result')).toContainText('大盤');
@@ -95,6 +96,7 @@ for (const [device, width, height] of sizes) {
       await shot(page, `stock-adjust-${device}`);
     });
     test(`holding ${device}`, async ({ page }) => {
+      await page.clock.setFixedTime(new Date('2026-10-09T06:00:00Z'));
       await mockMarketLogin(page); await mockSite(page, { fundamentals: true });
       await page.route('**/report/research/**', (route) => route.fulfill({ contentType: 'application/json',
         body: researchFixtureBody(new URL(route.request().url()).pathname.split('/research/')[1]!).toString() }));

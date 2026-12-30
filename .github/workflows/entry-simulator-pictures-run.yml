@@ -15,8 +15,6 @@ jobs:
         include:
           - { name: before, browser: chromium, project: desktop-chromium, specs: entry-pictures.spec.ts }
           - { name: after, browser: chromium, project: desktop-chromium, specs: entry-pictures.spec.ts }
-          - { name: entry-desktop, browser: chromium, project: desktop-chromium, specs: entry-risk.spec.ts research-tab-layout.spec.ts }
-          - { name: entry-iphone, browser: webkit, project: iphone-webkit, specs: entry-risk.spec.ts }
           - { name: mexc-desktop, browser: chromium, project: desktop-chromium, specs: mexc.spec.ts }
           - { name: mexc-iphone, browser: webkit, project: iphone-webkit, specs: mexc.spec.ts }
           - { name: holdings-desktop, browser: chromium, project: desktop-chromium, specs: holdings.spec.ts }
@@ -59,3 +57,22 @@ jobs:
           name: ${{ matrix.name }}
           path: ${{ runner.temp }}/out
           retention-days: 1
+  store:
+    needs: run
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          path: ${{ runner.temp }}/pictures
+      - name: Keep the pictures (test data) on this temporary branch
+        run: |
+          rm -rf pictures-run
+          cp -r "$RUNNER_TEMP/pictures" pictures-run
+          git add pictures-run
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Temporary calculator pictures (test data)'
+          git push origin HEAD:claude/entry-simulator-pictures-run
