@@ -1228,7 +1228,12 @@ test('layout: annual growth (EPS first) and profitability (ratios first), then f
 
   await openPart(page, 'valuation');
   await expectFolded('[data-group="conservative-pe"]');
-  await expectFolded('.pe-river');
+  // The river is what 估值 opens on; it still folds.
+  const river = page.locator('.pe-river');
+  await expect(river).toHaveAttribute('open', '');
+  await expect(river.locator('.fin-fold-body')).not.toBeEmpty();
+  await river.locator(':scope > summary').click();
+  await expect(river).not.toHaveAttribute('open', '');
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 
   // 總覽 starts with the quarter strip; the key metrics and the summary under it are already open and still fold.
