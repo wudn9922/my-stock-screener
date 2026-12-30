@@ -9,7 +9,7 @@ import { openStockMenu } from '../e2e/site-helpers';
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
-test('volume ratios lead the centered anomaly controls and volatility values remain large', async ({ page }, info) => {
+test('the day anomaly leads the ratios, its thresholds open on demand and volatility values remain large', async ({ page }, info) => {
   await mockSite(page);
   await page.clock.setFixedTime(new Date('2026-10-22T10:00:00Z'));
   await page.route('**/my-stock-screener/report/research/**', route => {
@@ -22,12 +22,12 @@ test('volume ratios lead the centered anomaly controls and volatility values rem
     } catch { return route.fulfill({ status: 404 }); }
   });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const panel = page.getByRole('region', { name: '價量', exact: true });
   const ratios = panel.getByRole('region', { name: '上漲／下跌放量與縮量比例', exact: true });
   const anomaly = panel.getByRole('region', { name: '異常量', exact: true });
   await expect(ratios.locator('.research-stats dt')).toHaveText([
-    '上漲縮量比例', '下跌放量比例', '上漲放量比例', '下跌縮量比例',
+    '上漲放量比例', '上漲縮量比例', '下跌放量比例', '下跌縮量比例',
   ]);
   await expect(ratios.getByRole('heading')).toBeVisible();
   await expect(ratios.locator('details[open]')).toHaveCount(0);
@@ -37,16 +37,18 @@ test('volume ratios lead the centered anomaly controls and volatility values rem
     const ratios = node.querySelector('.volume-analysis-ratios')!.getBoundingClientRect();
     const anomaly = node.querySelector('.volume-analysis-anomaly')!.getBoundingClientRect();
     const results = node.querySelector('.volume-analysis-results')!.getBoundingClientRect();
-    return { ratioBottom: ratios.bottom, anomalyTop: anomaly.top,
+    return { ratioTop: ratios.top, anomalyBottom: anomaly.bottom,
       anomalyCenter: (anomaly.left + anomaly.right) / 2, resultsCenter: (results.left + results.right) / 2,
       overflow: node.scrollWidth - node.clientWidth };
   });
-  expect(layout.ratioBottom).toBeLessThanOrEqual(layout.anomalyTop);
+  expect(layout.anomalyBottom).toBeLessThanOrEqual(layout.ratioTop);
   expect(Math.abs(layout.anomalyCenter - layout.resultsCenter)).toBeLessThanOrEqual(1);
   expect(layout.overflow).toBeLessThanOrEqual(0);
   const values = await ratios.locator('dd').allTextContents();
   const high = anomaly.getByLabel('異常放量門檻');
   const low = anomaly.getByLabel('異常縮量門檻');
+  await expect(high).toBeHidden();
+  await anomaly.getByText('調整門檻與計算方式', { exact: true }).click();
   await high.fill('0.5');
   await low.fill('2');
   await expect(high).toHaveValue('0.5');
@@ -66,7 +68,7 @@ test('volume ratios lead the centered anomaly controls and volatility values rem
   await expect(high).toHaveAttribute('aria-invalid', 'false');
   await expect(anomaly.locator('dd')).toContainText('異常放量');
   await expect(ratios.locator('dd')).toHaveText(values);
-  await panel.screenshot({ path: info.outputPath('volume-ratios-first.png') });
+  await panel.screenshot({ path: info.outputPath('volume-anomaly-first.png') });
 
   await openStockMenu(page);
   await page.getByTestId('volatility-toggle').click();

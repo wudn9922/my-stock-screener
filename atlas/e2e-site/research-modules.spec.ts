@@ -214,7 +214,8 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
   page,
 }, info) => {
   await setup(page);
-  await page.goto("./?page=financials&symbol=2330.TW");
+  await page.goto("./?page=chart&symbol=2330.TW&tf=1D&view=chips");
+  await page.getByTestId("chips-part-holders").click();
   await page
     .locator("summary")
     .filter({ hasText: "大戶持股比例與集保戶人數" })
@@ -223,10 +224,8 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
     page.getByRole("heading", { name: "大戶持股比例與集保戶人數" }),
   ).toBeVisible();
   await expect(page.getByText("87.33%").first()).toBeVisible();
-  const institutional = page
-    .locator("details.data-research")
-    .filter({ has: page.locator("summary", { hasText: "法人買賣超" }) });
-  await institutional.locator(":scope > summary").click();
+  await page.getByTestId("chips-part-institutions").click();
+  const institutional = page.getByRole("region", { name: "籌碼", exact: true }).getByRole("region", { name: "法人買賣超", exact: true });
   await expect(institutional.locator(".research-provenance").first()).toContainText("2026-10-22");
   // No separate unit switch; each reading uses the shared whole-lot/odd-lot convention.
   await expect(institutional.getByRole("combobox")).toHaveCount(2);
@@ -254,15 +253,16 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
   await expect(costDetails.locator("tbody tr").first().locator("td").nth(1)
     .getByTitle("原始股數：3,090,730 股")).toContainText("3,091 張");
   await expect(page.locator('.financials-page-body details.data-research > summary').filter({ hasText: '價量分析' })).toHaveCount(0);
-  await page.getByTestId("stock-tab-volume").click();
+  await page.getByTestId("stock-tab-analysis").click();
   const volume = page.getByRole("region", { name: "價量分析結果", exact: true });
   await expect(volume.locator(".research-stats dt")).toHaveText([
-    "上漲縮量比例", "下跌放量比例", "上漲放量比例", "下跌縮量比例", "異常量 RVOL20",
+    "異常量 RVOL20", "上漲放量比例", "上漲縮量比例", "下跌放量比例", "下跌縮量比例",
   ]);
   await expect(volume.locator(".volume-analysis-anomaly dd")).toContainText("1.2");
   await expect(volume.locator("table, svg")).toHaveCount(0);
   for (const removed of ["ADV", "Amihud", "流動性與完整數據", "近期最大量日期", "價格變化", "連續縮量上漲"])
     await expect(volume).not.toContainText(removed);
+  await volume.getByText("調整門檻與計算方式", { exact: true }).click();
   await volume.getByLabel("異常放量門檻").fill("1");
   await expect(volume.locator(".volume-analysis-anomaly dd")).toContainText("異常放量");
   await volume.getByLabel("價量觀測窗口").selectOption("5");
@@ -284,8 +284,10 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
     page.getByRole("heading", { name: "大戶持股比例與集保戶人數" }),
   ).toHaveCount(0);
   await expect(page.locator('.financials-page-body details.data-research > summary').filter({ hasText: 'SEC 8-K' })).toHaveCount(0);
+  await page.getByTestId("stock-tab-analysis").click();
   await page.getByTestId("stock-tab-research").click();
-  const sec = page.getByRole("region", { name: "研究", exact: true })
+  await page.getByTestId("stock-tab-notices").click();
+  const sec = page.getByRole("region", { name: "公告", exact: true })
     .locator("details.data-research")
     .filter({ has: page.locator(":scope > summary", { hasText: "SEC 8-K" }) });
   await sec.locator(":scope > summary").click();
@@ -304,11 +306,8 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
 });
 test("institutional flow keeps signed odd lots and zero in shares across all readouts", async ({ page }) => {
   await setup(page);
-  await page.goto("./?page=financials&symbol=1240.TWO");
-  const institutional = page.locator("details.data-research").filter({
-    has: page.locator("summary", { hasText: "法人買賣超" }),
-  });
-  await institutional.locator(":scope > summary").click();
+  await page.goto("./?page=chart&symbol=1240.TWO&tf=1D&view=chips");
+  const institutional = page.getByRole("region", { name: "籌碼", exact: true }).getByRole("region", { name: "法人買賣超", exact: true });
   const stat = (label: string) => institutional.locator(".research-stat").filter({
     has: page.getByText(label, { exact: true }),
   }).locator("dd");
@@ -357,7 +356,7 @@ for (const mode of ["versioned-range", "bounded-full-file", "wrong-symbol"] as c
       });
     });
     await page.goto("./?page=chart&symbol=AAPL&tf=1D");
-    await page.getByTestId("stock-tab-volume").click();
+    await page.getByTestId("stock-tab-analysis").click();
     const volume = page.getByRole("region", { name: "價量", exact: true });
     const stats = volume.getByText("上漲縮量比例", { exact: true });
     if (mode === "wrong-symbol") {
@@ -396,7 +395,7 @@ test("chart research panel leaves candles mounted and settings intact", async ({
   await setup(page);
   await page.goto("./?page=chart&symbol=AAPL&tf=1D");
   await expect(page.getByTestId("active-symbol")).toHaveText("AAPL");
-  await page.getByTestId("stock-tab-volume").click();
+  await page.getByTestId("stock-tab-analysis").click();
   const volume = page.getByRole("region", { name: "價量", exact: true });
   await expect(volume.locator(":scope summary").filter({ hasText: "價量分析" })).toHaveCount(0);
   await expect(volume.getByText("上漲縮量比例", { exact: true })).toBeVisible();
@@ -414,9 +413,9 @@ test("chart research panel leaves candles mounted and settings intact", async ({
   }));
   if (volumeBounds.navigation && volumeBounds.navigation.height > 0)
     expect(volumeBounds.bottom).toBeLessThanOrEqual(volumeBounds.navigation.top);
-  await page.getByTestId("stock-tab-research").click();
+  await page.getByTestId("stock-tab-notices").click();
   await expect(volume).not.toBeVisible();
-  const menu = page.getByRole("region", { name: "研究", exact: true });
+  const menu = page.getByRole("region", { name: "公告", exact: true });
   await expect(menu.locator("summary").filter({ hasText: "價量分析" })).toHaveCount(0);
   const official = menu.locator(".stock-official-notices > details > summary");
   await official.scrollIntoViewIfNeeded();
@@ -438,7 +437,7 @@ test("missing research has a separate honest state", async ({ page }) => {
   );
   await page.goto("./?page=financials&symbol=AAPL");
   await expect(page.locator('.financials-page-body details.data-research > summary').filter({ hasText: '價量分析' })).toHaveCount(0);
-  await page.getByTestId("stock-tab-volume").click();
+  await page.getByTestId("stock-tab-analysis").click();
   await expect(
     page.getByRole("region", { name: "價量分析結果", exact: true }).getByText("資料來源暫時無法取得（HTTP 503）。"),
   ).toBeVisible();

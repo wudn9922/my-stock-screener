@@ -265,6 +265,7 @@ test('published whole-market RS leads comparison and stays independent of compar
     TW: { scope: 'full', benchmark: '^TWII', asOf: '2026-10-29', rows: [['2330.TW', 87, '2026-10-29']] },
   } } });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   const panel = page.getByRole('region', { name: '個股與大盤強弱比較' });
   const rs = panel.getByTestId('stock-rs');
@@ -289,6 +290,7 @@ test('unavailable whole-market RS is explicit while the original comparison stil
   await mockSite(page);
   await page.route('**/report/universe.json', route => route.fulfill({ status: 404 }));
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   await expect(page.getByTestId('stock-rs')).toContainText('全市場 RS 尚無可用資料');
   await expect(page.getByTestId('stock-rs').locator('b')).toHaveText('—');

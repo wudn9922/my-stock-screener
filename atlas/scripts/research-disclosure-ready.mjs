@@ -5,7 +5,7 @@ async function settleResearchLayout(page) {
   });
 }
 
-// The financial statement and optional Taiwan cards settle before the smoke
+// The financial statement and optional Taiwan revenue settle before the smoke
 // uses the stock navigation to open the dedicated volume view. Missing monthly
 // data is legal; the old duplicate finance disclosure must not reappear.
 export async function openVolumeForResearch(page, base, symbol) {
@@ -23,13 +23,12 @@ export async function openVolumeForResearch(page, base, symbol) {
     // also legally produce no monthly card. Wait for transport, not for a chart.
     const response = await monthly.response();
     if (response) await response.finished();
-    await page.locator('.fin-chips-section[aria-busy="false"]').waitFor({ state: 'attached' });
   }
   await settleResearchLayout(page);
   const duplicate = page.locator('.financials-page-body').locator('details.data-research > summary')
     .filter({ hasText: /價量分析|SEC 8-K/ });
   if (await duplicate.count()) throw new Error('Volume analysis or SEC radar leaked into the financials tab');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const volume = page.getByRole('region', { name: '價量', exact: true });
   await volume.waitFor();
   return volume;
@@ -49,7 +48,7 @@ async function openResearchDetails(page, details, label) {
 }
 
 export async function openSecCoverageForResearch(page) {
-  const research = page.getByRole('region', { name: '研究', exact: true });
+  const research = page.getByRole('region', { name: '公告', exact: true });
   const sec = research.locator('details.data-research').filter({
     has: page.locator(':scope > summary', { hasText: 'SEC 8-K' }),
   });

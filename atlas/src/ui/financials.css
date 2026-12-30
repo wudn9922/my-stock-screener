@@ -1360,7 +1360,9 @@
 
 /* -- Adjusted EPS and analyst estimates (US) */
 .fin-cards + .analyst-eps,
-.fin-table-card + .analyst-eps {
+.fin-table-card + .analyst-eps,
+.fin-folds + .analyst-eps,
+.fin-folds + .fin-monthly-card {
   margin-top: 14px;
 }
 .analyst-eps table {

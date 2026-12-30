@@ -38,13 +38,13 @@ async function fixtures(page: Page) {
     body: readFileSync(new URL('../tests/fixtures/financials/us-full.json', import.meta.url), 'utf8') }));
 }
 
-test('K線｜財務｜價量｜研究 switch views of one stock and keep the same chart', async ({ page }) => {
+test('K線｜財務｜籌碼｜分析 switch views of one stock and keep the same chart', async ({ page }) => {
   await fixtures(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   // Phone/tablet: 建議均線 and 波動率 open from the header's 更多 (⋯) menu instead of sharing the tab row.
   const compact = await page.getByTestId('stock-more-toggle').isVisible();
-  await expect(tabs(page).getByRole('button')).toHaveText(compact ? ['K線', '財務', '價量', '研究'] : ['K線', '財務', '價量', '研究', '建議均線', '波動率']);
+  await expect(tabs(page).getByRole('button')).toHaveText(compact ? ['K線', '財務', '籌碼', '分析'] : ['K線', '財務', '籌碼', '分析', '建議均線', '波動率']);
   await expect(tabs(page).getByRole('button', { name: 'K線', exact: true })).toHaveAttribute('aria-current', 'page');
   // Volume analysis is a view; recommendations and volatility open from the shared header.
   await expect(page.getByTestId('volume-analysis-toggle')).toHaveCount(0);
@@ -53,7 +53,7 @@ test('K線｜財務｜價量｜研究 switch views of one stock and keep the sam
   await closeStockMenu(page);
   await page.getByTestId('chart').evaluate((node) => { (window as unknown as { viewsChart: Element }).viewsChart = node; });
 
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const volume = page.getByRole('region', { name: '價量', exact: true });
   await expect(volume.getByText('上漲縮量比例', { exact: true })).toBeVisible();
   await expect(volume.getByTestId('ma-recommendation')).toHaveCount(0);
@@ -70,10 +70,14 @@ test('K線｜財務｜價量｜研究 switch views of one stock and keep the sam
   await expect(page.locator('.chart-toolbar')).toBeHidden();
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   const research = page.getByRole('region', { name: '研究', exact: true });
-  await expect(research.locator('.stock-official-notices')).toContainText('SEC 8-K');
+  await expect(research).toBeVisible();
   await expect(volume).toBeHidden();
+  await page.getByTestId('stock-tab-notices').click();
+  await expect(page.getByRole('region', { name: '公告', exact: true }).locator('.stock-official-notices')).toContainText('SEC 8-K');
+  await expect(research).toBeHidden();
 
   await page.getByTestId('stock-tab-chart').click();
   await expect(page.getByTestId('chart')).toBeVisible();
@@ -86,7 +90,7 @@ test('財務 tabs open the chart page in the chosen view; opening another stock 
   await fixtures(page);
   await page.goto('./?page=financials&symbol=AAPL&tf=1D');
   const financialTabs = page.locator('.fin-head').getByRole('navigation', { name: '個股頁面' });
-  await expect(financialTabs.getByRole('button')).toHaveText(['K線', '財務', '價量', '研究']);
+  await expect(financialTabs.getByRole('button')).toHaveText(['K線', '財務', '籌碼', '分析']);
   const identity = page.locator('.fin-head-main');
   await expect(identity.getByRole('button', { name: '切換股票（目前 AAPL）' })).toBeVisible();
   await expect(identity.getByRole('button', { name: /^(加入清單：AAPL|已在清單中，管理 AAPL 的清單)$/ })).toBeVisible();
@@ -94,7 +98,7 @@ test('財務 tabs open the chart page in the chosen view; opening another stock 
   await identity.getByRole('button', { name: '更多操作' }).click();
   await expect(identity.getByRole('button', { name: '開啟 K 線圖表' })).toBeVisible();
   await identity.getByRole('button', { name: '更多操作' }).click();
-  await financialTabs.getByRole('button', { name: '價量', exact: true }).click();
+  await financialTabs.getByRole('button', { name: '分析', exact: true }).click();
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
   await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
   await expect(page.getByRole('region', { name: '價量', exact: true })).toBeVisible();
@@ -106,6 +110,7 @@ test('財務 tabs open the chart page in the chosen view; opening another stock 
   await expect(page.getByTestId('chart')).toBeVisible();
   await expect(page.getByTestId('stock-tab-chart')).toHaveAttribute('aria-current', 'page');
 
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   await expect(page.getByRole('region', { name: '研究', exact: true })).toBeVisible();
   // Opening another stock from search starts at its chart.
@@ -123,7 +128,8 @@ test('an index has no stock views and keeps the full chart', async ({ page }) =>
   await fixtures(page);
   await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
-  await expect(page.getByTestId('stock-tab-volume')).toHaveCount(0);
+  await expect(page.getByTestId('stock-tab-analysis')).toHaveCount(0);
+  await expect(page.getByTestId('stock-tab-chips')).toHaveCount(0);
   await expect(page.getByTestId('chart')).toBeVisible();
 });
 
@@ -140,7 +146,7 @@ test('volume analysis can retry a rejected whole-market response without hiding 
       headers: { 'Content-Range': `bytes ${start}-${end}/${body.length}` } });
   });
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const volume = page.getByRole('region', { name: '價量', exact: true });
   const analysis = volume.getByRole('region', { name: '價量分析結果' });
   await expect(analysis.getByRole('status')).toContainText('資料站未提供單檔股票讀取');
@@ -205,11 +211,14 @@ test('C9: 0050 keeps public T86 and official notices without loading company fin
   releaseCatalog();
   await expect(page.locator('.fin-stock-header .ws-symbol-name')).toContainText('元大');
   await expect(page.getByRole('status').filter({ hasText: 'ETF 不適用公司財報' })).toBeVisible();
-  const institutions = page.locator('details.data-research').filter({ has: page.locator('summary').filter({ hasText: /^法人買賣超/ }) });
-  await institutions.locator(':scope > summary').click();
+  expect(requests).toEqual([]);
+  await page.getByTestId('stock-tab-chips').click();
+  const institutions = page.getByRole('region', { name: '籌碼', exact: true }).getByRole('region', { name: '法人買賣超', exact: true });
   await expect(institutions.getByText('資料日買進', { exact: true })).toBeVisible();
   await institutions.getByText('資料來源', { exact: false }).first().click();
   await expect(institutions.getByRole('link', { name: '臺灣證券交易所 T86' })).toHaveAttribute('href', t86Url);
+  await page.getByTestId('stock-tab-analysis').click();
+  await page.getByTestId('stock-tab-notices').click();
   const alerts = page.locator('details.data-research').filter({ has: page.getByText('台股官方注意／處置追蹤', { exact: true }) });
   await alerts.locator(':scope > summary').click();
   await expect(alerts.getByText('測試用官方公告', { exact: false })).toBeVisible();
@@ -266,7 +275,7 @@ test('C4: a directly opened financials page has a regular quote and one row of s
     if (!query.get('quotes')?.split(',').includes(symbol)) return route.fallback();
     return route.fulfill({ json: { results: { [symbol]: payload }, errors: {} } });
   });
-  await page.goto('./?page=financials&symbol=2330.TW');
+  await page.goto('./?page=financials&symbol=2330.TW&part=reports');
   const actions = page.locator('.fin-stock-header .ws-header-actions');
   const more = actions.getByRole('button', { name: '更多操作' });
   const tools = page.locator('.fin-head-tools');
@@ -288,7 +297,9 @@ test('C4: a directly opened financials page has a regular quote and one row of s
     const head = await page.locator('.fin-head').boundingBox();
     const quote = await price.boundingBox();
     const tabs = await page.getByRole('navigation', { name: '個股頁面' }).boundingBox();
-    expect(head!.height).toBeLessThanOrEqual(149);
+    const parts = await page.getByRole('navigation', { name: '財務項目' }).boundingBox();
+    expect(parts!.height).toBeLessThanOrEqual(64);
+    expect(head!.height - parts!.height).toBeLessThanOrEqual(149);
     const lines = await quality.evaluate(button => {
       const label = Array.from(button.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
       if (!label) return 0;

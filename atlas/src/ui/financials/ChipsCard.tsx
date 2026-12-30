@@ -139,17 +139,19 @@ function HoldersCard({ chips, symbol }: { chips: StockChips; symbol: string }) {
 
 /** Loads one Taiwan stock's chips once for the tiles and the cards of the 籌碼 view. */
 export function useStockChips(symbol: string) {
-  const [result, setResult] = useState<TwChipsLoadResult | null>(null);
+  const [loaded, setLoaded] = useState<{ symbol: string; result: TwChipsLoadResult } | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     void loadStockChips(symbol, attempt > 0).then((next) => {
-      if (active) setResult(next);
+      if (active) setLoaded({ symbol, result: next });
     });
     return () => {
       active = false;
     };
   }, [symbol, attempt]);
+  // Never describe the next stock with the previous one's file while it loads.
+  const result = loaded?.symbol === symbol ? loaded.result : null;
   return { result, chips: result?.status === 'ok' ? chipsForSymbol(result.data, symbol) : null, retry: () => setAttempt((n) => n + 1) };
 }
 

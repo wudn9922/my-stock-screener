@@ -67,7 +67,7 @@ test('a filtered screener result steps through its stocks in order on the chart,
   // Timeframe and the K線／價量／研究 view survive a step.
   await page.getByRole('group', { name: 'K 線週期' }).getByRole('button', { name: '週期 1W', exact: true }).click();
   await expect.poll(() => param(page, 'tf')).toBe('1W');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   await expect(page.getByTestId('stock-tab-volume')).toHaveAttribute('aria-current', 'page');
   await next(page).click();
   await expectChart(page, symbols[2]!);

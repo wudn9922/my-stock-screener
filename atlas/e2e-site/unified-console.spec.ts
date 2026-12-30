@@ -260,7 +260,7 @@ test('peer comparison loads added companies on demand and shows their actual sta
     requests.push(symbol);
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...original, symbol }) });
   });
-  await page.goto('./?page=financials&symbol=AAPL&p=q');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=q');
   const peers = page.locator('.fin-peers');
   await expect(peers).not.toHaveAttribute('open');
   expect(requests).not.toContain('NVDA');
@@ -285,6 +285,7 @@ test('US quarterly statements retain five-year controls and allow annual round t
   await expect(page).toHaveURL(/p=a/);
   await page.getByRole('button', { name: '季度', exact: true }).click();
   await expect(page).toHaveURL(/p=q/);
+  await page.getByTestId('financials-part-valuation').click();
   const peers = page.locator('.fin-peers');
   await expect(peers).not.toHaveAttribute('open');
   await peers.locator('summary').click();

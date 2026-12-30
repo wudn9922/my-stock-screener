@@ -47,6 +47,7 @@ test("relative strength compares shared dates, switches benchmark/period and pre
   await page.getByTestId("chart").evaluate((node) => {
     (window as unknown as { originalChart: Element }).originalChart = node;
   });
+  await page.getByTestId("stock-tab-analysis").click();
   await page.getByTestId("stock-tab-research").click();
   const panel = page.getByRole("region", { name: "個股與大盤強弱比較" });
   await expect(panel.getByTestId("relative-strength-result")).toContainText(
@@ -91,6 +92,7 @@ test("relative strength compares shared dates, switches benchmark/period and pre
     await expect(panel.getByTestId("relative-strength-result")).toContainText("^TWOII");
     await expect(panel).toContainText("21 個共同交易日");
   };
+  await page.getByTestId("stock-tab-analysis").click();
   await page.getByTestId("stock-tab-research").click();
   await researchRestored();
   await page.goBack();
@@ -131,6 +133,7 @@ test("a half-drawn trend line survives a research round trip on the same stock",
   const selection = page.getByRole("toolbar", { name: "所選畫線操作" });
   await anchor(.32, .42);
   await expect(selection).toBeHidden();
+  await page.getByTestId("stock-tab-analysis").click();
   await page.getByTestId("stock-tab-research").click();
   await expect(page.getByTestId("stock-tab-research")).toHaveAttribute("aria-current", "page");
   await page.getByTestId("stock-tab-chart").click();
@@ -147,6 +150,7 @@ test("custom comparison requests only a verified symbol and preserves market RS"
   } });
   await page.goto("./?page=chart&symbol=AAPL&tf=1D");
   await expect(page.getByTestId("ohlc-header")).toContainText("O ");
+  await page.getByTestId("stock-tab-analysis").click();
   await page.getByTestId("stock-tab-research").click();
   const panel = page.getByRole("region", { name: "個股與大盤強弱比較" });
   const result = panel.getByTestId("relative-strength-result");
