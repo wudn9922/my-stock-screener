@@ -26,6 +26,7 @@ from scripts.tw_cash_decision import (
 )
 
 LIMIT = 4 * 1024 * 1024
+TIMEOUT = 20  # One attempt per source per morning; TPEx did not answer within 6 seconds on 2026-12-30.
 COLS = {
     TWSE_REFERENCE: ("證券代號", "最近成交日", "前日收盤價", "本日開盤競價基準"),
     TPEX_ANNOUNCEMENTS: ("股票代號", "除權息日期", "除權息", "現金股利"),
@@ -46,7 +47,7 @@ def fetch(url):
     if url not in {x for pair in SOURCES.values() for x in pair}:
         raise ValueError("unrecognized licensed source")
     request = Request(url, headers={"User-Agent": "Atlas-cash-evidence/1 (github.com/wudn9922/my-stock-screener)"})
-    with build_opener(NoRedirect()).open(request, timeout=6) as response:
+    with build_opener(NoRedirect()).open(request, timeout=TIMEOUT) as response:
         size = response.headers.get("Content-Length")
         if size is not None and not 0 < int(size) <= LIMIT:
             raise ValueError("unexpected source size")
@@ -150,6 +151,11 @@ def upcoming_notices(venue, day, rows):
     return tuple(sorted(out))
 
 
+def explain(venue, failure, error):
+    """The published receipt keeps only the error type; the run log needs the reason to be repairable."""
+    print(f"TW cash evidence: {venue} {failure} ({' '.join(str(error).split())[:200]})")
+
+
 def collect(day, prev, ordinary, archive, *, reader=fetch, clock=lambda: datetime.now(timezone.utc), delayed_slot=False):
     records = []
     # At most one request for each of these four authorized sources per existing slot.
@@ -161,6 +167,7 @@ def collect(day, prev, ordinary, archive, *, reader=fetch, clock=lambda: datetim
             except (HTTPError, URLError, OSError, HTTPException, ValueError, UnicodeError, KeyError) as err:
                 tables.append([])
                 failures.append(f"{'notice' if url == urls[0] else 'reference'}:{type(err).__name__}")
+                explain(venue, failures[-1], err)
         at = clock()
         plan, refs = tables
         try:
@@ -175,6 +182,7 @@ def collect(day, prev, ordinary, archive, *, reader=fetch, clock=lambda: datetim
         except (ValueError, OSError, KeyError, TypeError) as exc:
             if not failures:
                 failures.append("validation:" + type(exc).__name__)
+                explain(venue, failures[-1], exc)
             book = pending_positives(venue, day, at, plan, refs)
         records.append((replace(book, announced=upcoming_notices(venue, day, plan)), failures))
     return records

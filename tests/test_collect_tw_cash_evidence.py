@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 
 from breakout_alert.cash_dividend_basis import SessionBook, basis_for
@@ -47,6 +48,29 @@ class PublicCashReceiptTests(unittest.TestCase):
         self.assertFalse(listed.complete or otc.complete)
         self.assertEqual(notes, ["reference:HTTPError"])
         self.assertEqual(basis_for("1707.TW","TWSE",AT,[PREV,DAY],[listed]).pending, (DAY,))
+
+    def test_listed_security_outside_our_symbol_format_does_not_void_the_market_sheet(self):
+        # 2026-12-30: one unreadable row in the all-market sheet left every ex-dividend stock unconfirmed.
+        preferred = {**TW_REF, "證券代號":"2887Z1"}
+        untraded = {**TW_REF, "證券代號":"9999", "最近成交日":"無成交"}
+        plan = [TW_PLAN, {**TW_PLAN, "Code":"2887Z1"}]
+        def run(reference):
+            data = {TWSE_ANNOUNCEMENTS:plan, TWSE_REFERENCE:reference, TPEX_ANNOUNCEMENTS:[], TPEX_REFERENCE:[]}
+            with tempfile.TemporaryDirectory() as d, patch("builtins.print") as log:
+                (book, failures), _ = collect(DAY, PREV, {"1707"}, Path(d), reader=data.__getitem__, clock=lambda: AT)
+            return book, failures, " ".join(str(c.args[0]) for c in log.call_args_list)
+        book, failures, _ = run([preferred, untraded, TW_REF])
+        self.assertEqual(failures, [])
+        self.assertEqual([(e.symbol, e.kind) for e in book.events], [("1707.TW", "cash")])
+        for broken, reason in (({**TW_REF, "證券代號":"合計"}, "invalid reference symbol"),
+                               (TW_REF, "repeated reference symbol: 1707")):
+            book, failures, log = run([TW_REF, broken])
+            self.assertEqual(failures, ["validation:ValueError"])
+            self.assertEqual(book.events[0].kind, "pending")
+            self.assertIn(reason, log)
+        book, failures, log = run([{**TW_REF, "最近成交日":"115.12.28"}])
+        self.assertEqual(book.events[0].kind, "pending")
+        self.assertIn("2026-12-28, expected 2026-12-29", log)
 
     def test_same_data_does_not_republish_and_later_revision_cannot_erase_history(self):
         with tempfile.TemporaryDirectory() as d:

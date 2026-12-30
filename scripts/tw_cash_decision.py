@@ -21,6 +21,8 @@ TPEX_REFERENCE = "https://www.tpex.org.tw/web/stock/exright/dailyquo/exDailyQ_re
 LICENSE = "https://data.gov.tw/license"
 ORIGINS = {"TWSE": "data.gov.tw:89748+11873", "TPEX": "data.gov.tw:11634+11633"}
 ID = re.compile(r"[0-9]{4,6}[A-Z]?")
+# Market-wide sheets also list securities we never adjust, e.g. preferred share 2887Z1.
+LISTED = re.compile(r"[0-9]{4}[0-9A-Z]{0,4}")
 TZ = ZoneInfo("Asia/Taipei")
 
 
@@ -48,6 +50,16 @@ def session_date(v):
     if not m:
         raise ValueError("unrecognized exchange date")
     return date(int(m[1]) + 1911, int(m[2]), int(m[3]))
+
+
+def known_code(value, message):
+    """The code, or None for a listed security outside our symbol format. Anything else is a broken source."""
+    code = flat(value)
+    if ID.fullmatch(code):
+        return code
+    if LISTED.fullmatch(code):
+        return None
+    raise ValueError(f"{message}: {code[:12]!r}")
 
 
 def csv_rows(text, required):
@@ -91,8 +103,8 @@ def notices(rows, venue, day):
             else ("股票代號", "除權息日期", "除權息", "現金股利"))
     for row in rows:
         code, ex, action, amt = (flat(row[k]) for k in keys)
-        if not ID.fullmatch(code):
-            raise ValueError("invalid symbol in ex-date calendar")
+        if known_code(code, "invalid symbol in ex-date calendar") is None:
+            continue
         ex_day = session_date(ex)
         if ex_day != day:
             continue
@@ -127,11 +139,17 @@ def twse_book(day, previous, when, announced, reference, ordinary, *, delayed_sl
     mapping = {}
     last_trade = []
     for row in reference:
-        code = flat(row["證券代號"])
-        if not ID.fullmatch(code) or code in mapping:
-            raise ValueError("invalid or repeated reference symbol")
-        last = flat(row["最近成交日"])
-        traded = session_date(last) if last and last not in ("--", "---", "0") else None
+        code = known_code(row["證券代號"], "invalid reference symbol")
+        if code is None:
+            continue
+        if code in mapping:
+            raise ValueError(f"repeated reference symbol: {code}")
+        try:
+            traded = session_date(row["最近成交日"])
+        except ValueError:
+            # Never traded, or a placeholder. This one stays unproved; if the whole
+            # column were unreadable, the expected-session check below refuses the sheet.
+            traded = None
         if traded:
             last_trade.append(traded)
         mapping[code] = (number(row["前日收盤價"]), number(row["本日開盤競價基準"]), traded)
@@ -141,7 +159,7 @@ def twse_book(day, previous, when, announced, reference, ordinary, *, delayed_sl
     if not ordinary or len(set(ordinary) & set(mapping)) * 10 < len(ordinary) * 9:
         raise ValueError("incomplete common-share benchmark coverage")
     if not last_trade or max(last_trade) != previous:
-        raise ValueError("opening benchmark not from the expected session")
+        raise ValueError(f"opening benchmark not from the expected session: {max(last_trade, default=None)}, expected {previous}")
     events, unchanged = [], set()
     for code in sorted(set(plans) | (set(ordinary) & set(mapping))):
         symbol = code + ".TW"
@@ -172,10 +190,8 @@ def tpex_book(day, previous, when, announced, reference, prior_closes, *, delaye
     plans = notices(announced, "TPEX", day)
     mapping = {}
     for row in reference:
-        code, dt = flat(row["代號"]), session_date(row["除權息日期"])
-        if not ID.fullmatch(code):
-            raise ValueError("invalid TPEx symbol")
-        if dt != day:
+        code, dt = known_code(row["代號"], "invalid TPEx symbol"), session_date(row["除權息日期"])
+        if code is None or dt != day:
             continue
         if code in mapping:
             raise ValueError("duplicate TPEx reference")
