@@ -146,7 +146,12 @@ test('list creation, monitoring changes and renaming sync automatically; deletio
   page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: '刪除清單', exact: true }).click();
   await expect.poll(() => cloud.lists.size).toBe(0);
-  await expect(page.getByRole('region', { name: '自選行情' }).getByRole('status')).toContainText('還沒有自選清單');
+  const board = page.getByRole('region', { name: '自選行情' });
+  // Deleting the last saved list must remove its selector, not hide the separate chart favourites.
+  await expect(board.getByRole('group', { name: '我的自選清單' })).toHaveCount(0);
+  await expect(board.locator('.wb-caption')).toContainText('清單：圖表收藏');
+  await expect(board.getByRole('list', { name: '自選行情列表' }).getByRole('link')).toHaveCount(8);
+  await expect(board.getByRole('button', { name: '建立手動清單', exact: true })).toBeVisible();
 });
 
 test('each rule-list member can save permanent ungrouped parameters that survive removal of the list', async ({ page }) => {
@@ -171,7 +176,12 @@ test('each rule-list member can save permanent ungrouped parameters that survive
   await expect(page.getByRole('button', { name: `設定 ${ticker} 個股均線（所有清單共用）` })).toContainText('13 / 34 / 89');
   page.once('dialog', (confirmation) => confirmation.accept());
   await page.getByRole('button', { name: '刪除清單', exact: true }).click();
-  await expect(page.getByRole('region', { name: '自選行情' }).getByRole('status')).toContainText('還沒有自選清單');
+  const board = page.getByRole('region', { name: '自選行情' });
+  // Deleting the last saved list must remove its selector, not hide the separate chart favourites.
+  await expect(board.getByRole('group', { name: '我的自選清單' })).toHaveCount(0);
+  await expect(board.locator('.wb-caption')).toContainText('清單：圖表收藏');
+  await expect(board.getByRole('list', { name: '自選行情列表' }).getByRole('link')).toHaveCount(8);
+  await expect(board.getByRole('button', { name: '建立手動清單', exact: true })).toBeVisible();
   expect(cloud.stocks.some((stock) => stock.ticker === ticker && stock.group_id === 'ungrouped')).toBe(true);
 });
 

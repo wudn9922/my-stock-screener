@@ -510,6 +510,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       </div>}
       {tab === 'list' && hasLists && device.sources.map(source => <button key={source.key} type="button" className="ghost-button"
         aria-pressed={selectedDevice?.key === source.key} onClick={() => setDeviceKey(source.key)}>{source.name}（{source.symbols.length} 檔）</button>)}
+      {tab === 'list' && !hasLists && selectedDevice && <button type="button" className="ghost-button" onClick={onCreate}>建立手動清單</button>}
       {!compact && !charts && !details && rows.length > 0 && <label className="wb-columns">欄位 <select aria-label="自選欄位" value={mode} onChange={e=>{setMode(e.target.value);columns.reset()}}>
               <option value="default">預設</option><option value="technical">技術</option><option value="fundamental">基本面</option></select></label>}
       {rows.length > 0 && <button type="button" className="ghost-button wb-detail-toggle" aria-label={details ? '返回簡易行情' : '開啟行情明細'} aria-pressed={details} onClick={() => {setCharts(false); setDetails(v=>!v);}}>{details ? '簡易' : '明細'}</button>}
@@ -545,7 +546,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
 
 export function EmptyWatchlist({onCreate,navigate,groups=0,populatedGroups=0}:{onCreate:()=>void;navigate:(route:Route)=>void;groups?:number;populatedGroups?:number}){
   if (groups > 0) return <><p>{populatedGroups ? `你有 ${groups} 個群組，其中 ${populatedGroups} 組已加入股票。` : `你有 ${groups} 個群組，但還沒有加入股票。`}</p>
-    <button type="button" className="primary-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>前往清單加入股票</button></>;
+    <button type="button" className="ghost-button" onClick={onCreate}>建立手動清單</button> <button type="button" className="primary-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>前往清單加入股票</button></>;
   return <><p>這台裝置還沒有自選清單。可以到選股頁用篩選條件建立，或建立手動清單。</p>
           <button type="button" className="ghost-button" onClick={() => navigate({ page: 'screener' })}>到選股建立清單</button> <button type="button" className="primary-button" onClick={onCreate}>建立手動清單</button></>;
 }

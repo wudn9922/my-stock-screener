@@ -781,6 +781,8 @@ test('device chart favourites form a selectable price board without creating a s
   expect(await page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? '{"lists":[]}').lists, key)).toEqual([]);
   await settleLayout(page);
   await page.screenshot({ path: info.outputPath('b43-watchlist-favorites-390.png'), scale: 'css' });
+  await board(page).getByRole('button', {name:'建立手動清單', exact:true}).click();
+  await expect(page.getByLabel('手動清單名稱')).toBeVisible();
 });
 
 test('six empty device groups guide the user to add stocks without claiming the device is empty', async ({ page }) => {
