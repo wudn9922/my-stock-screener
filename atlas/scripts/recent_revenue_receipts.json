@@ -1,0 +1,269 @@
+{
+  "usa": {
+    "AKTS": [
+      {
+        "cik": 2035832,
+        "accn": "0001193125-26-457054",
+        "end": "2026-09-30",
+        "method": "filing-face",
+        "tag": "Collaboration revenue",
+        "value": 3905000,
+        "netIncome": -29939000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/2035832/000119312526457054/ck0002035832-20260930.htm",
+        "expenses": 38652000,
+        "operatingIncome": -34747000
+      }
+    ],
+    "GMRS": [
+      {
+        "cik": 1898718,
+        "accn": "0001104659-26-124582",
+        "end": "2026-09-30",
+        "method": "filing-face",
+        "tag": "Net revenue",
+        "value": 1595555000,
+        "netIncome": 135555000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/1898718/000110465926124582/gmrs-20260930x10q.htm",
+        "expenses": 1334084000,
+        "operatingIncome": 261471000
+      }
+    ],
+    "BANR": [
+      {
+        "cik": 946673,
+        "accn": "0000946673-26-000196",
+        "end": "2026-09-30",
+        "method": "filing-face",
+        "tag": "Total revenue (GAAP)",
+        "value": 177279000,
+        "netIncome": 47709000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/946673/000094667326000196/banr-09302026xex991earning.htm",
+        "netInterest": 161893000,
+        "noninterest": 15386000
+      }
+    ],
+    "BXMT": [
+      {
+        "cik": 1061630,
+        "accn": "0001061630-26-000097",
+        "end": "2026-09-30",
+        "method": "filing-face",
+        "tag": "Total net revenue",
+        "value": 141903000,
+        "netIncome": -327005000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/1061630/000106163026000097/R4.htm",
+        "netInvestmentIncome": 64422000,
+        "realEstateOperatingRevenue": 77481000
+      }
+    ],
+    "ASRV": [
+      {
+        "cik": 707605,
+        "accn": "0001104659-26-117201",
+        "end": "2026-09-30",
+        "method": "filing-face",
+        "tag": "Net interest income + total non-interest income",
+        "value": 15963000,
+        "netIncome": 3100000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/707605/000110465926117201/asrv-ex99d1.htm",
+        "netInterest": 11445000,
+        "noninterest": 4518000
+      },
+      {
+        "cik": 707605,
+        "accn": "0001104659-26-117201",
+        "end": "2026-06-30",
+        "method": "filing-face",
+        "tag": "Net interest income + total non-interest income",
+        "value": 15903000,
+        "netIncome": 2738000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/707605/000110465926117201/asrv-ex99d1.htm",
+        "netInterest": 11336000,
+        "noninterest": 4567000
+      },
+      {
+        "cik": 707605,
+        "accn": "0001104659-26-117201",
+        "end": "2026-03-31",
+        "method": "filing-face",
+        "tag": "Net interest income + total non-interest income",
+        "value": 14795000,
+        "netIncome": 1794000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/707605/000110465926117201/asrv-ex99d1.htm",
+        "netInterest": 10828000,
+        "noninterest": 3967000
+      }
+    ],
+    "FRAF": [
+      {
+        "cik": 723646,
+        "accn": "0001437749-26-035882",
+        "end": "2026-09-30",
+        "method": "filing-face",
+        "tag": "Net interest income + total noninterest income",
+        "value": 25628000,
+        "netIncome": 8535000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/723646/000143774926035882/fraf20260930_10q.htm",
+        "netInterest": 20191000,
+        "noninterest": 5437000,
+        "pretax": 10657000,
+        "noninterestExpense": 14392000,
+        "provision": 579000
+      }
+    ],
+    "FVCB": [
+      {
+        "cik": 1675644,
+        "accn": "0001675644-26-000091",
+        "end": "2026-09-30",
+        "method": "filing-face",
+        "tag": "Net interest income + total noninterest income",
+        "value": 18737000,
+        "netIncome": 6641000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/1675644/000167564426000091/fvcb-20260930.htm",
+        "netInterest": 18434000,
+        "noninterest": 303000,
+        "pretax": 8565000,
+        "noninterestExpense": 9986000,
+        "provision": 186000
+      }
+    ],
+    "AROW": [
+      {
+        "cik": 717538,
+        "accn": "0000717538-26-000138",
+        "end": "2026-09-30",
+        "method": "filing-face",
+        "tag": "Net interest income (GAAP) + total non-interest income",
+        "value": 60148000,
+        "netIncome": 5700000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/717538/000071753826000138/arow-20260930.htm",
+        "netInterest": 48733000,
+        "noninterest": 11415000
+      }
+    ],
+    "CBFV": [
+      {
+        "cik": 1605301,
+        "accn": "0001605301-26-000045",
+        "end": "2026-09-30",
+        "method": "filing-face",
+        "tag": "Net interest and dividend income + total noninterest income",
+        "value": 16019000,
+        "netIncome": 5327000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/1605301/000160530126000045/cbfv-20260930.htm",
+        "netInterest": 14998000,
+        "noninterest": 1021000,
+        "pretax": 5824000,
+        "noninterestExpense": 10264000,
+        "provision": -69000
+      }
+    ],
+    "ASUR": [
+      {
+        "cik": 884144,
+        "accn": "0001628280-26-012293",
+        "end": "2025-12-31",
+        "method": "filing-face",
+        "tag": "Total revenue",
+        "value": 39311000,
+        "netIncome": 757000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/884144/000162828026012293/a20260226exhibit991.htm"
+      }
+    ],
+    "AHCO": [
+      {
+        "cik": 1725255,
+        "accn": "0001628280-26-010872",
+        "end": "2025-12-31",
+        "method": "filing-face",
+        "tag": "Net revenue",
+        "value": 846289000,
+        "netIncome": -102770000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/1725255/000162828026010872/ahco-20260224x8k_ex991.htm"
+      }
+    ],
+    "APLD": [
+      {
+        "cik": 1144879,
+        "accn": "0001144879-26-000044",
+        "end": "2026-05-31",
+        "method": "filing-face",
+        "tag": "Total revenue (GAAP)",
+        "value": 258748000,
+        "netIncome": -82407000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/1144879/000114487926000044/apldq426earningsreleaseasf.htm"
+      }
+    ],
+    "RCKT": [
+      {
+        "cik": 1281895,
+        "accn": "0001193125-26-458320",
+        "end": "2026-09-30",
+        "method": "explicit-no-revenue",
+        "tag": "No revenue since inception",
+        "value": null,
+        "netIncome": -49234000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/1281895/000119312526458320/rckt-20260930.htm"
+      }
+    ]
+  },
+  "taiwan": {
+    "2816": [
+      {
+        "end": "2026-03-31",
+        "value": 3565801000,
+        "netIncome": 397970000,
+        "operatingIncome": 460640000,
+        "url": "https://www.wwunion.com/wp-content/uploads/2026/05/115Aud-Report-Q1.pdf#page=6"
+      },
+      {
+        "end": "2026-06-30",
+        "value": 3683246000,
+        "netIncome": 1355743000,
+        "operatingIncome": 1470816000,
+        "url": "https://www.wwunion.com/wp-content/uploads/2026/09/115Aud-Report-Q2.pdf#page=8"
+      },
+      {
+        "end": "2026-09-30",
+        "value": 3864462000,
+        "netIncome": 508523000,
+        "operatingIncome": 625983000,
+        "url": "https://www.wwunion.com/wp-content/uploads/2026/11/115Aud-Report-Q3.pdf#page=6"
+      }
+    ],
+    "2850": [
+      {
+        "end": "2026-03-31",
+        "value": 6678606000,
+        "netIncome": 1259771000,
+        "operatingIncome": 1507350000,
+        "url": "https://www.skinsurance.com.tw/SKI/DocUpLoad/115S1.pdf#page=8"
+      }
+    ],
+    "2852": [
+      {
+        "end": "2026-03-31",
+        "value": 2319920000,
+        "netIncome": 301897000,
+        "operatingIncome": 394962000,
+        "url": "https://www.firstins.com.tw/index.php/download/k9bgqG/file/%E7%AC%AC%E4%B8%80%E4%BF%9D115Q1%E8%B2%A1%E5%A0%B1.pdf#page=6"
+      }
+    ]
+  }
+}

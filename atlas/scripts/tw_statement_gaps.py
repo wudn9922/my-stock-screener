@@ -39,6 +39,7 @@ YEARS = 10
 SETTLED_DAYS = 3 * fmo.SLOW_RECHECK_DAYS
 NONE, PENDING, PERSON = "none", "pending", "person"
 REASONS = {
+    "insurance-filing-unverified": PENDING,  # The IFRS 17 service result is not the missing insurance revenue.
     "not-filed": NONE,              # MOPS lists every company's report of the season; this company has none
     "half-year": NONE,              # no report for the quarter before, so the year-to-date figure is no single quarter
     "no-source": NONE,              # older than tw.json, or a line only FinMind has: FinMind answered without it
@@ -712,6 +713,8 @@ def unfiled(evidence, code, season, stored, kind="pl"):
         return None
     before = shift(season, -1)
     filed = evidence.filed(code, before)
+    if season.endswith("Q4") and evidence.filed(code, season) is True and filed is None and before not in stored:
+        return "mops-unread"  # Annual was filed; missing Q3 page coverage is not proof no Q3 was filed.
     return "half-year" if filed is False or (filed is None and before not in stored) else None
 
 
@@ -748,7 +751,7 @@ def quarter_rows(code, evidence, stored, sources, held, disagreements):
             if reason is None:
                 reason = held.get((code, season, field))
                 if sources[season] != "finmind":
-                    reason = "no-source" if asked else "refetch"
+                    reason = reason or ("no-source" if asked else "refetch")
                 elif reason is None and not evidence.final(season):
                     reason = "filing-open"
                 elif reason is None and not asked:

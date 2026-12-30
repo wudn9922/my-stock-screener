@@ -89,6 +89,7 @@ import apply_tw_historical_eps as audited_eps
 import tw_statement_gaps as gaps
 import tw_annual_reconciliation as reconciliation
 import tw_quarterly_revenue as revenue_review
+import recent_tw_insurance as insurance
 from finmind_client import (HOURLY_LIMIT, AuthError, BudgetHttp, BudgetUsedUp, FinMindError, Http, LimitReached,
                             RateLimited, fetch_rows, request_interval)
 
@@ -1558,6 +1559,10 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
         read=read if online or getattr(args, "comparative_dir", None) else None)
     changed |= revenue_changed
     log(f"Taiwan monthly-vs-quarterly revenue: {dict(revenue_counts)}")
+    insurance_changed, insurance_held = insurance.fill(
+        documents, read if online or getattr(args, "comparative_dir", None) else None, today,
+        insurance.load_receipts()["taiwan"])
+    changed |= insurance_changed
     scan = gaps.Scan(documents, evidence, state["mopsPages"])
     if write and getattr(args, "mops_statements", False) and scan():
         try:
@@ -1572,7 +1577,7 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     held = {(codes[symbol], season, field): gaps.HELD[reason] for symbol, season, field, reason in held_rows
             if reason in gaps.HELD}
     state["mopsPages"] = gaps.prune_pages(state["mopsPages"], scan)
-    found = gaps.classify(documents, evidence, {**held, **refused, **waiting, **eps_held},
+    found = gaps.classify(documents, evidence, {**held, **refused, **waiting, **eps_held, **insurance_held},
                           disagreements() | set(eps_held))
     # --tickers runs look at some stocks only; the others keep their record while they are in the listing.
     state["gaps"] = {**{code: row for code, row in state["gaps"].items() if code in state["fetch"] and code not in listing},

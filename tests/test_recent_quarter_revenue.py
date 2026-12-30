@@ -1,0 +1,221 @@
+"""Local-only receipts. No external prices or filings are requested, even in CI."""
+from copy import deepcopy
+from datetime import date
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import _test_paths  # noqa: F401
+import recent_quarter_revenue as rev
+import recent_tw_insurance as tw
+import refresh_recent_revenue as cli
+import tw_annual_reconciliation as comparison
+from test_tw_annual_reconciliation import page
+
+END = "2026-09-30"
+ACC = "0000000001-26-000001"
+ENDS = ["2026-03-31", "2026-06-30", END]
+
+
+def doc(symbol="TEST", market="US", ends=None, revenue=None, income=None):
+    ends = ends or ENDS
+    return {"market": market, "currency": "USD" if market == "US" else "TWD", "symbol": symbol,
+            "quality": {"revisions": [], "issues": []},
+            "quarterly": {"end": list(ends), "fy": [2026]*len(ends), "fq": list(range(1, len(ends)+1)),
+                          "values": {"netIncome": income if income is not None else [1, 2, 3],
+                                     "revenue": revenue if revenue is not None else [10, 20, None]}}}
+
+
+def fact(tag, value, *, start="2026-07-01", end=END, acc=ACC, unit="USD", **extra):
+    return tag, unit, {"start": start, "end": end, "val": value, "accn": acc,
+                       "filed": "2026-11-12", "form": "10-Q", **extra}
+
+
+def payload(*records, cik=1):
+    result = {"cik": cik, "facts": {"us-gaap": {}}}
+    for tag, unit, row in records:
+        result["facts"]["us-gaap"].setdefault(tag, {"units": {}})["units"].setdefault(unit, []).append(row)
+    return result
+
+
+def value(d):
+    return d["quarterly"]["values"]["revenue"][-1]
+
+
+class RecentRevenue(unittest.TestCase):
+    def test_exact_direct_quarter_and_as_filed_zero_only(self):
+        for val in (45, 0):
+            d = doc()
+            original = deepcopy(d["quarterly"]["values"]["netIncome"])
+            facts = payload(fact("Revenues", val), fact("NetIncomeLoss", 3))
+            self.assertTrue(rev.apply(d, 1, facts)[0])
+            self.assertEqual(value(d), val)
+            self.assertEqual(d["quarterly"][rev.PROOF][-1]["accn"], ACC)
+            self.assertEqual(d["quarterly"]["values"]["netIncome"], original)
+            snapshot = deepcopy(d)
+            self.assertFalse(rev.apply(d, 1, facts)[0])
+            self.assertEqual(d, snapshot)
+
+    def test_ambiguous_currency_wrong_issuer_disagreeing_revision_and_dimensions_do_not_fill(self):
+        for records in (
+            [fact("Revenues", 45, segment={"business":"one"}), fact("NetIncomeLoss", 3)],
+            [fact("Revenues", 45), fact("NetIncomeLoss", 3), fact("Revenues", 45, unit="CAD")],
+            [fact("Revenues", 45), fact("NetIncomeLoss", 3), fact("Revenues", 46, acc="0000000001-26-000002")],
+            [fact("Revenues", 45), fact("NetIncomeLoss", -3)],
+        ):
+            d = doc()
+            rev.apply(d, 1, payload(*records))
+            self.assertIsNone(value(d))
+        d = doc()
+        self.assertFalse(rev.apply(d, 9, payload(fact("Revenues", 45), fact("NetIncomeLoss", 3)))[0])
+
+    def test_conflict_with_stored_scope_and_refuted_amount(self):
+        for protective in (True, False):
+            d = doc()
+            if protective:
+                d["quarterly"]["secFilingBasis"] = [None, None, {"accn":"0000000001-26-000009"}]
+            else:
+                d["quality"]["revisions"].append({"kind":"bank-revenue", "period":"quarterly", "end":END,
+                                                  "field":"revenue", "old":45, "new":None})
+            rev.apply(d, 1, payload(fact("Revenues", 45), fact("NetIncomeLoss", 3)))
+            self.assertIsNone(value(d))
+
+    def test_same_accession_same_start_cumulative_ties_revenue_and_income(self):
+        def records(start="2026-01-01", acc=ACC, earlier=30, ni=6, total=65):
+            return payload(fact("Revenues", total, start="2026-01-01"),
+                           fact("NetIncomeLoss", ni, start="2026-01-01"),
+                           fact("Revenues", earlier, start=start, end=ENDS[1], acc=acc),
+                           fact("NetIncomeLoss", 3, start=start, end=ENDS[1], acc=acc))
+        d = doc()
+        facts = records()
+        rev.apply(d, 1, facts)
+        self.assertEqual(value(d), 35)
+        self.assertEqual(d["quarterly"][rev.PROOF][-1]["method"], "same-filing-ytd")
+        for unsafe in (records(acc="0000000001-26-000002"), records(start="2026-01-02"),
+                       records(earlier=28), records(ni=12), records(total=30)):
+            d = doc()
+            rev.apply(d, 1, unsafe)
+            self.assertIsNone(value(d))
+        d = doc(revenue=[None, 20, None])
+        rev.apply(d, 1, facts)
+        self.assertIsNone(value(d))
+
+    def test_bank_does_not_use_noninterest_or_fee_only_asc606_and_absence_is_not_zero(self):
+        d = doc()
+        data = [fact(rev.ASC606, 12), fact("NetIncomeLoss", 3), fact(rev.NET_INTEREST, 33),
+                fact(rev.NONINTEREST, 12)]
+        rev.apply(d, 1, payload(*data))
+        self.assertIsNone(value(d))
+        data += [fact(rev.BANK_EXP, 30), fact(rev.PRETAX[0], 14), fact(rev.PROVISION[0], 1)]
+        rev.apply(d, 1, payload(*data))
+        self.assertEqual(value(d), 45)
+        self.assertNotIn(rev.PENDING, d["quarterly"])
+
+    def test_filing_explicitly_no_revenue_vs_not_verified(self):
+        receipt = tw.load_receipts()["usa"]["RCKT"]
+        d = doc(income=[1, 2, -49_234_000])
+        rev.apply(d, 1281895, payload(cik=1281895), receipt)
+        self.assertIsNone(value(d))
+        self.assertEqual(d["quarterly"][rev.PENDING][-1], rev.NO_REVENUE)
+        snapshot = deepcopy(d)
+        self.assertFalse(rev.apply(d, 1281895, payload(cik=1281895), receipt)[0])
+        self.assertEqual(d, snapshot)
+        d = doc()
+        rev.apply(d, 1, payload())
+        self.assertEqual(d["quarterly"][rev.PENDING][-1], rev.MISSING)
+
+    def test_independent_filing_receipts_and_dates(self):
+        for symbol, rows in tw.load_receipts()["usa"].items():
+            for p in rows:
+                self.assertIn(str(p["cik"]), p["url"])
+                self.assertIn(p["accn"].replace("-", ""), p["url"])
+                if "netInterest" in p:
+                    self.assertEqual(p["netInterest"] + p["noninterest"], p["value"])
+                if "provision" in p:
+                    self.assertEqual(p["pretax"] + p["noninterestExpense"] + p["provision"], p["value"])
+                if "expenses" in p:
+                    self.assertEqual(p["expenses"] + p["operatingIncome"], p["value"])
+                single = doc(symbol, ends=[p["end"]], revenue=[None], income=[p["netIncome"]])
+                rev.apply(single, p["cik"], payload(cik=p["cik"]), rows)
+                self.assertEqual(value(single), p["value"], symbol)
+
+    def test_tw_ifrs17_reads_insurance_revenue_not_service_result_or_half_year(self):
+        labels = ["115年第2季", "115年01月01日至115年06月30日"]
+        html = page(2026, 2, labels, ([2357128, 4677048], [273659, 575556], [1, 2]))
+        with self.assertRaises(ValueError):
+            comparison.filing(html.replace("營業收入合計","保險服務結果"), "1234", 2026, 2, detailed="insurance")
+        html = html.replace("營業收入合計", "41101 保險收入")
+        read = comparison.filing(html, "1234", 2026, 2, detailed="insurance")
+        d = doc("2852.TW", "TW", ends=[ENDS[1]], revenue=[None], income=[273659000])
+        docs = {"2852": ("2852.TW", d)}
+        self.assertEqual(tw.fill(docs, lambda *args, **kw: read, date(2026,12,30), {})[0], {"2852"})
+        self.assertEqual(value(d), 2357128000)
+        self.assertEqual(tw.fill(docs, None, date(2026,12,30), {})[0], set())
+        d["quarterly"]["values"]["revenue"][0] = None
+        self.assertFalse(tw.fill(docs, lambda *args, **kw: {labels[1]: read[labels[1]]},
+                                 date(2026,12,30), {})[0])
+
+    def test_q4_inventory_does_not_infer_nonfiling_from_listing_date(self):
+        class Evidence:
+            def filed(self, code, season):
+                return {"Q4":True, "Q3":False}[season[-2:]]
+        with TemporaryDirectory() as tmp:
+            d = doc("2237.TW", "TW", ends=["2025-06-30","2025-12-31"], revenue=[760,None], income=[12,None])
+            Path(tmp,"2237.TW.json").write_text(json.dumps(d))
+            found = cli.taiwan_q4_inventory(Path(tmp), Evidence(), 2025)
+            self.assertIn("有年報", found["2237"])
+            self.assertIn("不能用全年減上半年", found["2237"])
+
+    def test_offline_driver_twice_and_zero_overwrite(self):
+        class Bulk:
+            def company_facts(self, cik):
+                return payload(fact("Revenues", 45), fact("NetIncomeLoss", 3), cik=cik)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/"TEST.json"
+            path.write_text(json.dumps(doc()))
+            baseline = cli.run(Path(tmp))
+            self.assertEqual((baseline["beforeCompanies"], baseline["priorSalesCompanies"]), (1, 1))
+            first = cli.run(Path(tmp), Bulk(), {"TEST":1}, apply=True)
+            self.assertEqual(first["filledQuarters"], 1)
+            blob = path.read_bytes()
+            second = cli.run(Path(tmp), Bulk(), {"TEST":1}, apply=True)
+            self.assertEqual(second["changedFilesIncludingGapReasons"], 0)
+            self.assertEqual(path.read_bytes(), blob)
+
+    def test_repository_snapshot_sources_and_independent_before_after(self):
+        # This read-only test also runs on the data-free checkout. Fixture tests
+        # above always execute; a records checkout additionally measures all rows.
+        directory = cli.ROOT/"docs/report/financials"
+        candidates = cli.inventory(directory)
+        self.assertTrue(all(1 <= n <= 4 for _, _, n, _ in candidates))
+        self.assertEqual(len(candidates), len({p for _, p, _, _ in candidates}))
+        wanted = tw.load_receipts()
+        methods = []
+        for _priority, path, _count, eligible in candidates:
+            if not eligible or path.stem not in wanted["usa"]:
+                continue
+            data = json.loads(path.read_bytes())
+            before = deepcopy(data["quarterly"]["values"])
+            rows = wanted["usa"][path.stem]
+            identifier = rows[0]["cik"]
+            _, changes = rev.apply(data, identifier, payload(cik=identifier), rows)
+            for end, proof, _reason in changes:
+                if proof:
+                    methods.append((path.stem, end, proof["value"]))
+            snapshot = deepcopy(data)
+            self.assertFalse(rev.apply(data, identifier, payload(cik=identifier), rows)[0])
+            self.assertEqual(data, snapshot)
+            for k, col in before.items():
+                if k != "revenue":
+                    self.assertEqual(col, data["quarterly"]["values"][k])
+        print("Recent-revenue inventory (all US, past sales, eligible, blank cells; reviewed receipts only):",
+              len(candidates), sum(p for p, _, _, _ in candidates), sum(ok for _, _, _, ok in candidates),
+              sum(n for _, _, n, _ in candidates), methods)
+        official = directory.parent/"fundamentals/tw.json"
+        if official.is_file():
+            from tw_statement_gaps import Evidence
+            ev = Evidence(json.loads(official.read_bytes()), {}, {"fetch": {}}, date(2026, 12, 30))
+            cases = cli.taiwan_q4_inventory(directory, ev, 2025)
+            self.assertTrue(all(isinstance(why, str) and why for why in cases.values()))
+            print("Taiwan Q4 filing evidence:", json.dumps(cases, ensure_ascii=False, sort_keys=True))

@@ -49,7 +49,8 @@ def filing(text, code, year, q, *, detailed=False):
         raise ValueError("ambiguous MOPS columns")
 
     def amounts(label, scale):
-        row, = [r for r in table[2:] if tw.normalise(r[0]).replace("∕", "/").replace("／", "/") == label
+        row, = [r for r in table[2:] if tw.normalise(r[0]).replace("∕", "/").replace("／", "/") in (
+            {label, f"41101{label}", f"41101 {label}"} if detailed == "insurance" and label == "保險收入" else {label})
                 and any(r[1:])]
         if len(row) != 1 + 2 * len(labels):
             raise ValueError("incomplete MOPS row")
@@ -63,6 +64,12 @@ def filing(text, code, year, q, *, detailed=False):
             result.append(amount)
         return result
 
+    if detailed == "insurance":
+        # IFRS 17 insurance SERVICE RESULT is revenue less expenses. It is not revenue.
+        line = amounts("保險收入", 1000)
+        parent = amounts("本期淨利(淨損)" if individual else "母公司業主(淨利/損)", 1000)
+        return {label: {"insuranceRevenue": line[i], "netIncome": parent[i],
+                        "reportId": "A" if individual else "C"} for i, label in enumerate(labels)}
     revenue = amounts("營業收入合計", 1000)
     parent = amounts("本期淨利(淨損)" if individual else "母公司業主(淨利/損)", 1000)
     eps = amounts("基本每股盈餘", 1)
