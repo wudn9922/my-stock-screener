@@ -4,6 +4,10 @@
   max-width: 100%;
   overflow: hidden;
 }
+.data-research > h3 {
+  margin: 0;
+  padding: 14px 16px 0;
+}
 .data-research > summary {
   cursor: pointer;
   min-height: 48px;

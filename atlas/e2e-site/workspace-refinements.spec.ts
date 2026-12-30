@@ -35,7 +35,7 @@ test('stock controls share one compact row and the normal chart fills the space 
     const controls = page.locator('.ws-stock-controls');
     // Phone/tablet: 建議均線 and 波動率 moved from the tab row into the header's 更多 (⋯) menu.
     const compact = await page.getByTestId('stock-more-toggle').isVisible();
-    await expect(controls.getByRole('button')).toHaveText(compact ? ['K線', '財務', '價量', '研究'] : ['K線', '財務', '價量', '研究', '建議均線', '波動率']);
+    await expect(controls.getByRole('button')).toHaveText(compact ? ['K線', '財務', '籌碼', '分析'] : ['K線', '財務', '籌碼', '分析', '建議均線', '波動率']);
     await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
     // The optional MA display starts off and must not add even an empty row to the plot.
     const maReadout = page.getByTestId('ma-return-readout');

@@ -94,6 +94,8 @@ test('Taiwan stock shows foreign ownership and shareholder count cards', async (
   await expect(foreign).toContainText('外資持股比例');
   await expect(foreign).toContainText('證交所');
   await expect(foreign.locator('.fin-big')).toHaveText(/^\d+\.\d{2}$/);
+  // Opened directly, without the 財務 page's styles having loaded first.
+  expect(await foreign.locator('.fin-big').evaluate((node) => parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(24);
   await expect(foreign.locator('[data-chip-change="d1"]')).toContainText('較前一交易日');
   await expect(foreign.locator('[data-chip-change="d1"]')).toContainText('+0.05 個百分點');
   await expect(foreign.locator('[data-chip-change="m1"]')).toContainText('近 1 月');

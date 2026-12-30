@@ -2020,7 +2020,7 @@ export function App({
       {symbolReady && stockViews && visitedViews.has('notices') && (
         <section className="stock-view" aria-label="公告" hidden={stockView !== 'notices'} inert={inertBackground} aria-hidden={inertBackground}>
           <div className="stock-view-card">
-            <h2>{market.market === 'TW' ? '官方公告與處置' : 'SEC 重大事件'}</h2>
+            <h2>{market.market === 'TW' ? '官方公告與處置' : 'SEC 8-K 重大事件'}</h2>
             <Suspense fallback={<p>載入官方公告…</p>}><StockResearch key={`official-${symbol}`} symbol={symbol} mode="official" /></Suspense>
           </div>
         </section>

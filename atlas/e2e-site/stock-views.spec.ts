@@ -76,7 +76,7 @@ test('K線｜財務｜籌碼｜分析 switch views of one stock and keep the sam
   await expect(research).toBeVisible();
   await expect(volume).toBeHidden();
   await page.getByTestId('stock-tab-notices').click();
-  await expect(page.getByRole('region', { name: '公告', exact: true }).locator('.stock-official-notices')).toContainText('SEC 8-K');
+  await expect(page.getByRole('region', { name: '公告', exact: true })).toContainText('SEC 8-K');
   await expect(research).toBeHidden();
 
   await page.getByTestId('stock-tab-chart').click();
@@ -219,8 +219,8 @@ test('C9: 0050 keeps public T86 and official notices without loading company fin
   await expect(institutions.getByRole('link', { name: '臺灣證券交易所 T86' })).toHaveAttribute('href', t86Url);
   await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-notices').click();
-  const alerts = page.locator('details.data-research').filter({ has: page.getByText('台股官方注意／處置追蹤', { exact: true }) });
-  await alerts.locator(':scope > summary').click();
+  // One stock's notices show at once, without a second card to open.
+  const alerts = page.getByRole('region', { name: '公告', exact: true });
   await expect(alerts.getByText('測試用官方公告', { exact: false })).toBeVisible();
   await expect(alerts.getByRole('link', { name: '查看官方公告原文' })).toHaveAttribute('href', noticeUrl);
   expect(requests).toEqual([]);

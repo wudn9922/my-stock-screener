@@ -49,20 +49,17 @@ async function openResearchDetails(page, details, label) {
 
 export async function openSecCoverageForResearch(page) {
   const research = page.getByRole('region', { name: '公告', exact: true });
-  const sec = research.locator('details.data-research').filter({
-    has: page.locator(':scope > summary', { hasText: 'SEC 8-K' }),
-  });
-  const note = sec.locator('details.research-note').filter({
+  const note = research.locator('details.research-note').filter({
     has: page.locator(':scope > summary', { hasText: /^查詢覆蓋與申報類型$/ }),
   });
   try {
-    await openResearchDetails(page, sec, 'SEC 8-K');
+    await research.getByRole('heading', { name: 'SEC 8-K 重大事件', exact: true }).waitFor({ state: 'visible' });
     await openResearchDetails(page, note, '查詢覆蓋與申報類型');
     await note.getByText(/CIK 對應/).waitFor({ state: 'visible' });
   } catch (cause) {
     // Capture only local DOM states, never report data or request headers.
     const fields = await research.locator('details').evaluateAll(nodes => nodes
-      .filter(node => /^(SEC 8-K|查詢覆蓋與申報類型)/.test(node.querySelector(':scope > summary')?.textContent?.trim() ?? ''))
+      .filter(node => /^查詢覆蓋與申報類型/.test(node.querySelector(':scope > summary')?.textContent?.trim() ?? ''))
       .map(node => ({ title: node.querySelector(':scope > summary').textContent.trim(), open: node.open,
         hiddenAncestors: [...(function* () {
           for (let parent = node.parentElement; parent; parent = parent.parentElement) {
