@@ -138,7 +138,7 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
   await expect(quotes).toContainText("來源未提供此時段成交報價");
   expect(await page.getByTestId("header-quote").innerText()).toBe(regular);
   await page.getByTestId("extended-quotes-toggle").click();
-  await page.getByRole("button", { name: "價量", exact: true }).click();
+  await page.getByTestId("stock-tab-analysis").click();
   const volume = page.getByRole("region", { name: "盤中收盤成交量" });
   await expect(volume).toContainText("基準日同期量比2.00×");
   await expect(volume).toContainText("2026/11/03 · 累計至 11:00（紐約）");
@@ -179,7 +179,7 @@ test("missing extended coverage and missing intraday history explain the cause",
   ).toHaveAttribute("href", /nasdaq.com.*nvda\/pre-market/);
   await page.getByTestId("source-info-toggle").click();
   await closeStockMenu(page);
-  await page.getByRole("button", { name: "價量", exact: true }).click();
+  await page.getByTestId("stock-tab-analysis").click();
   await expect(
     page.getByRole("region", { name: "盤中收盤成交量" }),
   ).toContainText("收盤量暫不估算");
