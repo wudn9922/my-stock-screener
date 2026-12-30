@@ -5,7 +5,9 @@ import { reportUrl } from '../report/loadReport';
 import { filterBarsByRange, getMarketProfile, normalizeMarketRange, type Bar, type BarResult, type MarketDataProvider, type MarketRange, type Quote, type Timeframe } from './MarketDataProvider';
 import { worldAssetFor } from './worldAssets';
 
-export function worldAssetFreshness<T extends Pick<WorldAsset, 'asOf' | 'symbol' | 'status'>>(asset: T, now = Date.now()) {
+type WorldFreshness = Pick<WorldAsset, 'asOf' | 'symbol' | 'status' | 'pendingClose' | 'stalledThrough' | 'marketLateAt'>;
+
+export function worldAssetFreshness<T extends WorldFreshness>(asset: T, now = Date.now()) {
   // Binance labels a completed 24/7 session by the UTC date on which it opened.
   // An OK fetch (or today's fetchedAt) does not prove yesterday's bar was published.
   if (asset.symbol === 'CRYPTO-BTCUSDT' && asset.asOf && (asset.status === 'ok' || asset.status === 'stale')) {
@@ -15,16 +17,31 @@ export function worldAssetFreshness<T extends Pick<WorldAsset, 'asOf' | 'symbol'
     const lag = lastCompleted - published;
     if (lag > 0) return `已落後 ${lag} 根 UTC 日 K，非即時報價`;
   }
+  if (asset.status === 'stale' && asset.symbol === 'FX-USDCNY' && asset.stalledThrough &&
+      asset.asOf && asset.stalledThrough > asset.asOf)
+    return `來源日 K 疑似停滯（截至 ${asset.stalledThrough}） · 沿用有效報價`;
   if (asset.status === 'stale') return '沿用有效報價';
+  // dueAt is the first due session, still inside the monitor's normal delay.
+  if (asset.status === 'ok' && asset.pendingClose?.lateAt && now >= Date.parse(asset.pendingClose.lateAt))
+    return '日線資料落後';
+  if (asset.status === 'ok' && asset.symbol === 'FX-USDCNY' && asset.marketLateAt)
+    return now >= Date.parse(asset.marketLateAt) ? '日線資料落後' : '';
   if (asset.asOf && now - Date.parse(asset.asOf) > 10 * 86_400_000) return '資料較舊';
   return '';
+}
+
+export function worldAssetNotice(asset: WorldFreshness, now = Date.now()) {
+  const freshness = worldAssetFreshness(asset, now);
+  if (asset.status === 'ok' && asset.pendingClose && asset.asOf && asset.pendingClose.date > asset.asOf)
+    return [`來源尚未提供 ${asset.pendingClose.date} 收盤價`, freshness].filter(Boolean).join(' · ');
+  return freshness;
 }
 
 export function worldQuoteStamp(symbol: string, session: Quote['researchSession'], now = Date.now()) {
   // Older cached quotes lack manifest provenance: never infer a date from retrieval/bar timestamps.
   if (!session?.asOf) return '資料日不詳';
-  const freshness = worldAssetFreshness({ ...session, symbol }, now);
-  return ['資料日 ' + session.asOf + (symbol === 'CRYPTO-BTCUSDT' ? ' UTC' : ''), freshness || '日線快照'].join(' · ');
+  const notice = worldAssetNotice({ ...session, symbol }, now);
+  return ['資料日 ' + session.asOf + (symbol === 'CRYPTO-BTCUSDT' ? ' UTC' : ''), notice || '日線快照'].join(' · ');
 }
 
 function quoteSource(asset: WorldAsset) {
@@ -84,6 +101,14 @@ export class WorldAssetProvider implements MarketDataProvider {
     if (!last || payload.bars.at(-1)?.[0] !== asset.asOf ||
         new Date(last.time * 1000).toISOString().slice(0, 10) !== asset.asOf || last.close !== asset.latest)
       throw new Error('K線與報價快照正在更新，請重新載入。');
+    // Legacy chart bookmarks request market OHLC, not the primary ECB line. A
+    // zero-volume single price carries no evidence of the day's trading range.
+    if (definition.id === 'usdcny') {
+      const confirmedRange = bars.filter(bar => bar.high !== bar.low || bar.volume > 0);
+      if (confirmedRange.at(-1) !== last)
+        throw new Error('美元／人民幣只有單一價格，沒有可核實的市場日 K；請至全球匯率查看 ECB 每日參考價折線。');
+      return { asset, bars: confirmedRange };
+    }
     return { asset, bars };
   }
 
@@ -105,7 +130,10 @@ export class WorldAssetProvider implements MarketDataProvider {
     // With only one source row there is no daily change; do not invent a previous close.
     if (previous === undefined) throw new Error('缺少前一日報價，暫無法計算漲跌。');
     return { symbol: worldAssetFor(symbol)!.symbol, price: last.close, change: last.close - previous, changePercent: (last.close / previous - 1) * 100,
-      researchSession: { asOf: asset.asOf, status: asset.status },
+      researchSession: { asOf: asset.asOf, status: asset.status,
+        ...(asset.pendingClose && { pendingClose: asset.pendingClose }),
+        ...(asset.stalledThrough && { stalledThrough: asset.stalledThrough }),
+        ...(asset.marketLateAt && { marketLateAt: asset.marketLateAt }) },
       asOf: last.time, retrievedAt: sourceRetrievedAt(asset), source: quoteSource(asset), dataState: 'delayed' };
   }
   async getQuote(symbol: string, signal?: AbortSignal) {

@@ -149,6 +149,41 @@ test('a plain page.route mock that served a request explains one refused TLS spe
 });
 
 
+test('a mocked request the page left behind explains its own refused TLS speculation, and no more', async ({ browser }) => {
+  const mockHost = 'atlas-left-behind.invalid';
+  const origin = `https://${mockHost}`;
+  const boundary = await networkBoundary();
+  const context = await browser.newContext({ proxy: boundary.proxy, serviceWorkers: 'block' });
+  const connect = () => new Promise<void>((resolve, reject) => {
+    request(boundary.proxy.server, { method: 'CONNECT', path: `${mockHost}:443` })
+      .once('error', reject)
+      .once('connect', (_response, socket) => { socket.destroy(); resolve(); }).end();
+  });
+  try {
+    await boundary.register(context);
+    const page = await context.newPage();
+    let asked = () => {};
+    const pending = new Promise<void>(resolve => { asked = resolve; });
+    await page.route(`${origin}/slow`, () => asked());    // the page leaves before the answer
+    await page.goto('about:blank');
+    await page.evaluate(url => { void fetch(url).catch(() => undefined); }, origin + '/slow');
+    await pending;
+    await connect();
+    await page.goto('about:blank?next');
+    expect(() => boundary.assertClean()).not.toThrow();
+    await connect();
+    expect(() => boundary.assertClean()).toThrow(`${mockHost} (TLS tunnel blocked before any path was sent) (1)`);
+    // An unmocked request keeps failing the run, also after the page has left.
+    await expect(page.evaluate(url => fetch(url).then(() => undefined), origin + '/unmatched')).rejects.toThrow();
+    await page.goto('about:blank?last');
+    expect(() => boundary.assertClean()).toThrow(`${mockHost}/unmatched (1)`);
+  } finally {
+    await context.close();
+    await boundary.close();
+  }
+});
+
+
 test('a browser resetting its refused TLS tunnel neither crashes the run nor goes unreported', async () => {
   const boundary = await networkBoundary();
   const port = Number(new URL(boundary.proxy.server).port);

@@ -539,6 +539,41 @@ class ReplaceDisagreementsTest(unittest.TestCase):
         self.assertEqual(rows, {"1101": [["2026Q3", "netIncome", "pending", "refetch"]]})
 
 
+class FourthQuarterEpsTest(unittest.TestCase):
+    """FinMind Q4 EPS that still contain earlier quarters; published figures of the named companies."""
+    ENDS = ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"]
+
+    def correct(self, eps, income, annual, source="finmind"):
+        document = {"annual": {"end": ["2025-12-31"], "values": {"epsBasic": [annual]}},
+                    "quarterly": {"end": self.ENDS, "src": ["finmind"] * 4, "fieldSrc": [None, None, None, {"epsBasic": source}],
+                                  "values": {"epsBasic": list(eps), "netIncome": [n and n * 1000 for n in income]}}}
+        changed = gaps.fourth_quarter_updates({"1": ("1.TW", document)}, NOW, lambda *_: None)
+        return document["quarterly"]["values"]["epsBasic"][3] if changed else None, document
+
+    def test_the_quarters_left_in_are_taken_out(self):
+        for name, eps, income, annual, expected in (
+                ("3583 2025: Q3 left in", (3.2, 2.85, 3.66, 7.77), (257326, 228855, 293908, 329723), 13.82, 4.11),
+                ("2474 2024: the full year", (6.73, 5.05, 2.1, 19.4), (4575569, 3435322, 1430066, 3757975), 19.4, 5.52),
+                ("6108 2024: a loss shown as a profit", (0.4, 1.36, 0.46, 0.93), (64000, 217000, 73000, -206000), 0.93, -1.29)):
+            with self.subTest(name):
+                value, document = self.correct(eps, income, annual)
+                self.assertEqual(value, expected)
+                self.assertEqual([(row["old"], row["new"], row["source"], row["reason"]) for row in document["sourceCorrections"]],
+                                 [(eps[3], expected, "FinMind", gaps.LEFT_IN)])
+                self.assertEqual(gaps.fourth_quarter_updates({"1": ("1.TW", document)}, NOW, lambda *_: None), set())
+
+    def test_other_differences_stay(self):
+        for name, eps, income, annual, source in (
+                ("agrees", (3.2, 2.85, 3.66, 4.11), (257326, 228855, 293908, 329723), 13.82, "finmind"),
+                ("stock dividend: Q4 is right on its own shares (1773)", (1.9, 1.6, 1.82, 1.8), (190000, 160000, 182000, 198000), 6.81, "finmind"),
+                ("share count moved in the year (8422)", (3.62, 3.33, 3.52, -9.18), (394000, 363000, 384000, 280000), 1.29, "finmind"),
+                ("no net income", (3.2, 2.85, 3.66, 7.77), (257326, None, 293908, 329723), 13.82, "finmind"),
+                ("no annual EPS", (3.2, 2.85, 3.66, 7.77), (257326, 228855, 293908, 329723), None, "finmind"),
+                ("a MOPS figure", (3.2, 2.85, 3.66, 7.77), (257326, 228855, 293908, 329723), 13.82, "mops")):
+            with self.subTest(name):
+                self.assertIsNone(self.correct(eps, income, annual, source)[0])
+
+
 class ClassifyTest(unittest.TestCase):
     """What each kind of gap is called; 1101 is the company with the gap."""
 

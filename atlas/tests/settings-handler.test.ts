@@ -1,4 +1,5 @@
 import { manageFugleSelfGrant } from '../../supabase/functions/_shared/fugleSelfGrant';
+import { createOwnerVolume } from '../../supabase/functions/user-settings/ownerVolume';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -110,7 +111,7 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
     format: 'cjs',
   }).code;
   runInNewContext(code, {
-      manageFugleSelfGrant, handleTradeReview,
+      manageFugleSelfGrant, createOwnerVolume, handleTradeReview,
     Deno: {
       env: {
         get: (name: string) => name === 'ADMIN_LINE_USER_ID' ? storageAccess.DEFAULT_ADMIN_LINE_ID : (name === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? (enabled ? '1' : '0') : name === 'ATLAS_STOCK_MA_RESET_ENABLED' ? (options.stockResetEnabled ? '1' : '0') : 'configured-test-value'),

@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { mockDeviceAccount } from './account-fixture';
-import { openListActions } from './archive-fixture';
+import { archives, openListActions } from './archive-fixture';
 import { directory, mockSite, yahooChart } from './mocks';
 import calendar from '../tests/fixtures/market-calendar.json' with { type: 'json' };
 
@@ -115,6 +115,82 @@ test('an outage in the current premarket can only expose yesterday’s post as h
   await expect(details).toContainText('非目前時段');
 });
 
+for (const signedOut of [true, false]) {
+  test(`NVDA labels the Dec 28 post trade while the Dec 24 daily close is shown (signedOut=${signedOut})`, async ({ page }) => {
+    // The owner's Taipei midday example. Both timestamps are still Dec 28 in New York.
+    const when = '2026-12-29T04:28:00Z';
+    await page.clock.install({ time: new Date(when) });
+    if (!signedOut) await mockDeviceAccount(page);
+    await mockSite(page);
+    await archives(page, ['NVDA'], () => [
+      { time: sec('2026-12-23T14:30:00Z'), open: 140, high: 143, low: 138, close: 140.86, volume: 100 },
+      { time: sec('2026-12-24T14:30:00Z'), open: 141, high: 142, low: 139, close: 141.83, volume: 200 },
+    ]);
+    await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+    await page.route('**/report/extended-quotes/NVDA.json', route => route.fulfill({ json: {
+      version: 1, symbol: 'NVDA', checkedAt: when, source: 'Yahoo 延長時段報價快照（非即時）',
+      pre: { status: 'unavailable' },
+      post: { status: 'ok', price: 141.81, asOf: '2026-12-29T00:59:58Z' },
+    } }));
+    let protectedRequests = 0;
+    await page.route('**/market-chart**', route => {
+      protectedRequests++;
+      return route.fulfill({ status: signedOut ? 401 : 503 });
+    });
+    await page.goto('./?page=chart&symbol=NVDA');
+    const regular = page.getByTestId('header-quote');
+    await expect(regular).toHaveAttribute('title', '紐約交易日 2026-12-24 收盤');
+    await expect(regular.locator('b')).toHaveText('141.83');
+    const line = page.getByTestId('extended-quotes-toggle');
+    await expect(line).toHaveText(`盤後${signedOut ? '快照' : ''} 141.81（12/28 19:59 紐約） · 12/28 收盤尚未載入`);
+    await expect(page.getByText('盤後價需登入才會即時更新')).toHaveCount(signedOut ? 1 : 0);
+    const box = (await line.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    if (signedOut) expect(protectedRequests).toBe(0);
+  });
+}
+
+test('an early premarket public snapshot reaches a guest NVDA chart without protected requests', async ({ page }) => {
+  const when = '2026-12-24T10:57:00Z';
+  await page.clock.install({ time: new Date(when) });
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+  let protectedRequests = 0;
+  await page.route('**/market-chart**', route => { protectedRequests++; return route.fulfill({ status: 401 }); });
+  await page.route('**/report/extended-quotes/NVDA.json', route => route.fulfill({ json: {
+    version: 1, symbol: 'NVDA', checkedAt: '2026-12-24T09:37:10Z', source: 'Yahoo 延長時段報價快照（非即時）',
+    pre: { status: 'ok', price: 142.13, asOf: '2026-12-24T09:36:00Z' },
+    post: { status: 'ok', price: 139.545, asOf: '2026-12-24T00:59:58Z' },
+  } }));
+  await page.goto('./?page=chart&symbol=NVDA');
+  const label = page.getByTestId('extended-quotes-toggle');
+  await expect(label).toContainText('盤前快照 142.13（04:36 紐約）');
+  await label.click();
+  const details = page.getByRole('region', { name: '盤前盤後報價', exact: true });
+  await expect(details).toContainText('12/23 19:59');
+  await expect(details).toContainText('歷史最近可用報價，非目前時段');
+  expect(protectedRequests).toBe(0);
+});
+
+test('signed-in chart shows the timestamped current premarket while minute bars are still on yesterday', async ({ page }) => {
+  await setup(page, 'NVDA');
+  await page.route('**/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('interval') !== '1m' || params.get('prepost') !== '1') return route.fallback();
+    const raw = yahooChart('NVDA', '1m'), row = raw.chart.result[0]!;
+    row.timestamp = [sec('2026-12-15T12:22:00Z'), sec('2026-12-16T00:59:00Z')];
+    row.indicators.quote = [{ open: [118, 117], high: [118, 117], low: [118, 117], close: [118, 117], volume: [50, 20] }];
+    Object.assign(row.meta, { preMarketPrice: 126.32, preMarketTime: sec('2026-12-16T12:34:00Z') });
+    return route.fulfill({ json: raw });
+  });
+  await page.goto('./?page=chart&symbol=NVDA');
+  const label = page.getByTestId('extended-quotes-toggle');
+  await expect(label).toContainText('盤前 126.32');
+  await expect(label).toContainText('07:34 紐約');
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('119.22');
+});
+
 test('a direct guest ANT chart accepts a retained post trade when the delayed calendar arrives', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-12-17T08:01:00Z') });
   await mockSite(page);
@@ -200,7 +276,9 @@ test('a guest watchlist shows a public post snapshot without starting protected 
   const price = row.getByTestId('board-extended-quote');
   await expect(price).toContainText('盤後快照 132.75');
   await expect(price).toHaveAttribute('title', /18:58紐約/);
-  await expect(row.getByText('盤後價需登入才會即時更新')).toBeVisible();
+  await expect(page.locator('.wb-list-notes')).toContainText('盤後價需登入才會即時更新');
+  await expect(row.getByText('盤後價需登入才會即時更新')).toHaveCount(0);
+  await expect(row).toHaveAccessibleName(/盤後價需登入才會即時更新/);
   await page.clock.fastForward(61_000);
   await expect(price).toContainText('盤後快照 132.75');
   expect(protectedRequests).toBe(0);
@@ -296,21 +374,39 @@ test('visible LINE watchlist rows pace one shared protected extended request at 
     row.indicators.quote = [{ open: [132.75], high: [132.75], low: [132.75], close: [132.75], volume: [20] }];
     return route.fulfill({ json: value });
   });
+  // The account is reverified every virtual minute. Waiting for a momentarily empty
+  // request set races a fetch whose promise has not reached the network yet: the
+  // next jump can abort that grant (15s timeout), then cancel the rotating quote.
+  const advanceToRefresh = async (ms: number) => {
+    const grant = page.waitForResponse(response => response.url().endsWith('/functions/v1/user-settings')
+      && response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'access.get');
+    await page.clock.fastForward(ms);
+    const response = await grant;
+    expect(response.status()).toBe(200);
+    expect(await response.finished()).toBeNull();
+  };
   await page.goto('./?page=watchlist');
   const rows = page.getByRole('list', { name: '自選行情列表' }).locator('.wb-row');
   await expect(rows).toHaveCount(5);
   await expect.poll(() => polls).toEqual(['ANT']);
   await expect(rows.first().getByTestId('board-extended-quote')).toContainText('132.75');
   // One shared list request roughly every three minutes in the postmarket, whatever the row count.
-  await page.clock.fastForward(61_000);
+  await advanceToRefresh(60_000);
   expect(polls).toEqual(['ANT']);
-  await page.clock.fastForward(90_000);
+  await advanceToRefresh(60_000);
+  await page.clock.fastForward(31_000);
   expect(polls).toEqual(['ANT']);
-  await page.clock.fastForward(30_000);
+  await advanceToRefresh(29_000);
   await expect.poll(() => polls.length).toBe(2);
   expect(polls[1]).not.toBe('ANT');
-  await page.clock.fastForward(181_000);
+  const updatedRows = rows.filter({ has: page.getByTestId('board-extended-quote').filter({ hasText: '132.75' }) });
+  await expect(updatedRows).toHaveCount(2);
+  await advanceToRefresh(60_000);
+  await advanceToRefresh(60_000);
+  expect(polls).toHaveLength(2);
+  await advanceToRefresh(60_000);
   await expect.poll(() => polls.length).toBe(3);
+  await expect(updatedRows).toHaveCount(3);
   expect(new Set(polls).size).toBe(3);
 });
 

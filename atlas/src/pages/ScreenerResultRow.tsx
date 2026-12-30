@@ -1,3 +1,4 @@
+import type { PatternRow } from '../report/chartPatterns';
 import { stockDisplayName } from '../ui/format';
 import { ScreenerSparkline } from './ScreenerSparkline';
 import { ScreenerDisplayMetrics, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
@@ -6,7 +7,7 @@ import { useId, useState, type MouseEvent } from 'react';
 import { itemStatusOf, type GroupItem } from '../report/schema';
 import { type PeFigures } from '../app/dataSources';
 import { ConsoleDialog } from '../ui/ConsoleDialog';
-import { STATUS_VIEW_LABELS, gateForPill, isRedundantRowNote, metricPill, type MetricPill, type PillContent } from './screenerItems';
+import { STATUS_VIEW_LABELS, gateForPill, isRedundantRowNote, metricPill, patternPill, type MetricPill, type PillContent } from './screenerItems';
 import { type FilterState, type FixedScreenerMas } from './screenerFilters';
 import { type GrowthFile } from '../fundamentals/GrowthProvider';
 import { displayTicker, formatPercent, formatPrice, formatRatio, maDistance, maValue, toneClass } from '../ui/format';
@@ -34,7 +35,7 @@ export function maBarScale(items: readonly GroupItem[]) {
 function MaBar({ distance, period, scale = 20 }: { distance: number | null; period?: number; scale?: number }) {
   const width = distance === null ? 0 : (Math.min(Math.abs(distance), scale) / scale) * 50;
   return (
-    <span className={`row-ma-bar ${toneClass(distance)}`} aria-hidden="true">
+    <span className={`row-ma-bar ${toneClass(distance, 1)}`} aria-hidden="true">
       <span className="ma-bar-track">
         <span className="ma-bar-fill" style={{ width: `${width}%` }} />
       </span>
@@ -59,6 +60,7 @@ export function Row({
   barScale,
   displayMode,
   hot,
+  patterns = [],
 }: {
   item: GroupItem;
   pe: PeFigures | undefined;
@@ -79,13 +81,15 @@ export function Row({
   displayMode: ScreenerDisplayMode;
   /** 美股熱門 only: state tag, main reason and the Yahoo badge. */
   hot?: HotNote;
+  /** The row's chart patterns that satisfy the applied pattern condition. */
+  patterns?: readonly PatternRow[];
 }) {
   const [growthDetail, setGrowthDetail] = useState<PillContent['growth']>();
   const tone = toneClass(item.changePct);
   const status = itemStatusOf(item);
   const ticker = <b>{displayTicker(item.symbol)}</b>;
-  const metricPills = (displayMode === 'default' ? pills : pills.filter((key) => key === 'ema20')).flatMap((key) => {
-    const pill = metricPill(item, key, growth, filters.turn, gateForPill(filters, key), key === 'ema20' && !filters.ema20 ? undefined : fixedMAs);
+  const metricPills = (displayMode === 'default' ? pills : pills.filter((key) => key === 'ema20' || key === 'kp')).flatMap((key) => {
+    const pill = key === 'kp' ? patternPill(patterns) : metricPill(item, key, growth, filters.turn, gateForPill(filters, key), key === 'ema20' && !filters.ema20 ? undefined : fixedMAs);
     return pill ? [{ key, pill }] : [];
   });
   // A failed row has no close, so its MA distances would only read "—".
@@ -104,7 +108,7 @@ export function Row({
   const ttmMissing = pe?.peTtmMissing;
   const hasPe = !!pe && (ttmMissing || pe.pe !== null || pe.peTtm !== null || pe.peTtmLoss || pe.peLoss);
   const peBasis = ttmMissing || pe?.peTtmLoss || pe?.peTtm != null ? '近四季' : '年度';
-  const peDescription = pe && (ttmMissing ? '近四季 EPS 資料不足' : hasPe ? [
+  const peDescription = pe && (ttmMissing ? pe.reason ?? '近四季 EPS 資料不足' : hasPe ? [
     `近四季本益比：${pe.peTtmLoss ? '虧損，不適用' : pe.peTtm === null ? '暫無資料' : formatRatio(pe.peTtm)}`,
     `${pe.fiscalYear == null ? '' : `${pe.fiscalYear} `}年度本益比：${pe.peLoss ? '虧損，不適用' : pe.pe === null ? '暫無資料' : formatRatio(pe.pe)}`,
   ].join('；') : pe.reason);
@@ -176,7 +180,7 @@ export function Row({
         ))}
         {compact && !shownPills.length && <MaBar distance={distances[0]?.distance ?? null} scale={barScale} period={cards ? distances[0]?.period : undefined} />}
         {compact && distances.map(({ period, distance }) => (
-          <span key={period} aria-hidden={cardLink || undefined} className={`ma-pill ${toneClass(distance)}`} title={`收盤相對 MA${period} 的乖離`}>
+          <span key={period} aria-hidden={cardLink || undefined} className={`ma-pill ${toneClass(distance, 1)}`} title={`收盤相對 MA${period} 的乖離`}>
             {cards ? '距 ' : ''}MA{period} {distance === null ? '—' : formatPercent(distance, 1)}
           </span>
         ))}

@@ -1,6 +1,6 @@
 name: MA Recommendations
 
-# 建議均線（ma-selector 的 production 選擇：SMA、規則 B＋短期 rescue；規則在 ma-selector repo，這裡不改）
+# 建議均線（ma-selector 的 production 選擇：SMA、規則 B＋短期 rescue；短期另加重雜訊與糾結、沿用舊線；規則在 ma-selector repo，這裡不改）
 # → docs/report/ma-selector/<ticker>.json＋index.json，Atlas 圖表的「建議均線」卡片讀這裡。
 # 股票清單＝台美股全市場（docs/report/universe.json 的 full 名單，約 7,200 檔）＋data/*.csv（略過 ^ 指數）；每檔重抓 Yahoo 5 年日K。
 # 分批：每月只重算三分之一（ma-selector 的 --shard K/3，K＝(月份−1) % 3，分批＝crc32(代號) % 3），每檔每 3 個月更新一次；
@@ -8,6 +8,7 @@ name: MA Recommendations
 # 每月 2 日台灣時間約 15:17（UTC 07:17）跑一次（排在 ma-selector 每月 1 日重建基準分佈之後）；GitHub 偶爾漏跑排程，
 # 所以 3 日同一時間再排一次備援：當月已有成功的正式執行（不含試跑）就直接略過；抓不到的股票沿用上一次的檔案，成功率 < 50% 時不寫檔。
 # GENERATED_BRANCH_MODE=1 時從 generated 分支還原舊檔、只發布 owner `ma`（.github/generated-paths.json）；否則照舊提交到 main。
+# 指數／商品（ma-selector 的 INSTRUMENTS，23 個）每次都全部重算：scripts/build_instrument_ma.py，檔案放同一個資料夾，不列入 index.json。
 # 手動填入 limit 時只試跑：強制不刪舊檔，輸出至 .cache/ma-trial，不發布或提交。
 run-name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.limit != '' && 'MA Recommendations（試跑）' || 'MA Recommendations' }}
 on:
@@ -71,7 +72,8 @@ jobs:
       - name: Checkout main
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: main
+          # A trial tests the scripts of the branch it was started from; publishing runs always use main.
+          ref: ${{ env.MA_TRIAL == 'true' && github.ref || 'main' }}
           persist-credentials: false
 
       - name: Restore generated inputs
@@ -91,7 +93,7 @@ jobs:
         with:
           repository: wudn9922/ma-selector
           # Verified main revision with the --shard / --no-prune interface.
-          ref: cdcdace4c47c3e60c635b1c24693c6416b5ea8fd
+          ref: 7216e669f73fef72b68cc35dd52a2c0b8bcc05b5
           persist-credentials: false
           path: _ma-selector
 
@@ -131,6 +133,10 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               out.write(f"prune={'1' if complete else '0'}\n")
           EOF
+      # Before the stock build: that step deletes files outside its stock list, and a failed symbol keeps its old file.
+      - name: Build index and commodity recommendations
+        run: python -u scripts/build_instrument_ma.py --selector _ma-selector --previous docs/report/ma-selector --out .cache/ma-instruments
+
       - name: Build recommendations
         env:
           LIMIT: ${{ github.event.inputs.limit }}
@@ -182,6 +188,13 @@ jobs:
           if d.get('refresh'): print(f"\n分批：{d['refresh']}（這次重算 {d.get('processed')} 檔）")
           for f in d['failed'][:30]: print(f"- {f['ticker']}：{f['reason']}")
           EOF
+
+      - name: Add index and commodity recommendations
+        run: |
+          OUTPUT_DIR=docs/report/ma-selector
+          if [ "$MA_TRIAL" = true ]; then OUTPUT_DIR=.cache/ma-trial; fi
+          find .cache/ma-instruments -name '*.json' -exec cp -t "$OUTPUT_DIR" {} +
+          echo "指數／商品：$(find .cache/ma-instruments -name '*.json' | wc -l) 檔" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload recommendation JSON for the isolated publisher
         id: upload_ma

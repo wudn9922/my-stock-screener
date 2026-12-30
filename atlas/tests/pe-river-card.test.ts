@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { emptySeries, parseFinancials } from '../src/fundamentals/FinancialHistory';
+import type { Valuation } from '../src/fundamentals/ValuationProvider';
 import { DAY_SECONDS, buildPeRiver, dateToSec, type PeRiverModel, type PriceBar } from '../src/fundamentals/peRiver';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 import { PeRiverPanel, type PriceLoad } from '../src/ui/financials/PeRiverCard';
@@ -59,6 +60,22 @@ describe('PeRiverPanel states', () => {
         expect(html).toContain('未能以符合條件的連續四季 EPS 計算 TTM，改採年度 EPS');
       }
     }
+  });
+
+  it('uses the shared US sign decision for the current summary while preserving historical bands', () => {
+    const valuation: Valuation = {
+      symbol: us.symbol, market: 'US', epsTtm: null, epsAnnual: 10, fiscalYear: 2025, asOf: '2025-10-01',
+      source: 'Yahoo Finance', basis: 'diluted', exchangePeTtm: null,
+      ttmSign: { status: 'unavailable', reason: 'source-quality', periodEnd: '2025-06-28', yahooEps: 4 },
+    };
+    const html = renderToStaticMarkup(createElement(PeRiverPanel, { history: us, load: ok(bars), valuation, defaultOpen: true }));
+    expect(html).toContain('近四季本益比：—（近四季 EPS 來源不一致）');
+    expect(html).not.toContain('fin-big-unit');
+    expect(html).not.toContain('相對歷史中位數（');
+    expect(html.match(/<li>/g)).toHaveLength(5);
+    const proven = { ...valuation, epsTtm: -1, ttmSign: { ...valuation.ttmSign!, status: 'verified' as const, reason: 'opposite-sign' as const } };
+    const loss = renderToStaticMarkup(createElement(PeRiverPanel, { history: us, load: ok(bars), valuation: proven }));
+    expect(loss).toContain('近四季本益比：虧損，本益比不適用');
   });
 
   it('says which newest quarter the river leaves out and why; silent when it is included', () => {

@@ -1,6 +1,6 @@
 import { expect, type Locator } from '@playwright/test';
 import { test } from '../e2e-support/test';
-import { chartExamples } from '../e2e-support/chart-inspection-fixture';
+import { chartExamples, settleTaiwanInspectionHeader } from '../e2e-support/chart-inspection-fixture';
 import { settleLayout } from './layout';
 import { holdChart } from '../e2e-support/candle-touch';
 
@@ -61,7 +61,8 @@ for (const [market, url] of [
     // Batch 23: the legend is always on the plot (latest candle), as an overlay.
     await expect(overlay).toBeVisible();
     await expect(host).not.toHaveAttribute('data-inspecting', '');
-    await settleLayout(page);
+    if (market === 'tw') await settleTaiwanInspectionHeader(page);
+    else await settleLayout(page);
     await screenshot('idle');
     expect(await overlay.evaluate(e => getComputedStyle(e).position)).toBe('absolute');
     expect(Math.abs((await host.boundingBox())!.y - (await page.locator('.chart-plot-frame').boundingBox())!.y)).toBeLessThanOrEqual(1);

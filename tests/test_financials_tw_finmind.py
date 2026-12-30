@@ -1169,6 +1169,79 @@ class CumulativeQuarterTest(unittest.TestCase):
         self.assertEqual(ftw.cumulative_fields({"2026Q1": [10, 0.1, 10, 0], "2026Q2": [1010, 1, 1010, 0]}, 2026, 2,
                                                {1: {"revenue": 10000}, 2: {"revenue": 1010000}}), {})
 
+    # 5439 2024 (NT$ thousand): tw.json has no net income before Q4, and FinMind's fourth "quarter" is the full year.
+    YTD_5439 = {"2024Q1": [923978, 1.08, None, 0], "2024Q2": [1926238, 2.05, None, 0], "2024Q3": [2983451, 2.5, None, 0],
+                "2024Q4": [4177705, 3.51, 326769, 0]}
+    INCOME_5439 = [99959000, 90258000, 42070000, 326769000]
+
+    def income_file(self, rows, eps=(1.08, 0.97, 0.45, 1.01), revenue=(923978000, 1002260000, 1057213000, 1194254000)):
+        document = {**quarter_document({"revenue": list(revenue), "netIncome": self.INCOME_5439, "epsBasic": list(eps)}, year=2024),
+                    "symbol": "5439.TWO"}
+        document["annual"] = {"end": ["2024-12-31"], "fy": [2024], "src": ["finmind"],
+                              "values": {"revenue": [4177705000], "netIncome": [559056000], "epsBasic": [3.51]}}
+        path = Path(self.tmp.name, "5439.TWO.json")
+        fin.write_atomic(str(path), document)
+        return ftw.cumulative_updates(self.tmp.name, {"5439": "5439.TWO"}, {"5439": rows}, set(), NOW, QUIET).get(str(path))
+
+    def test_a_full_year_income_stored_as_the_fourth_quarter_is_split_and_the_year_no_longer_counts_it_twice(self):
+        document = self.income_file(self.YTD_5439)
+        self.assertEqual(document["quarterly"]["values"]["netIncome"], [*self.INCOME_5439[:3], 94482000])
+        self.assertEqual(document["annual"]["values"]["netIncome"], [326769000])
+        self.assertEqual(document["annual"]["values"]["revenue"], [4177705000])
+        self.assertEqual([(row["period"], row["old"], row["new"], row["source"]) for row in document["sourceCorrections"]],
+                         [("quarterly", 326769000, 94482000, "MOPS"), ("annual", 559056000, 326769000, "MOPS")])
+        raw = {f"2024Q{q}": {"rev": 1, "ni": self.INCOME_5439[q - 1], "eps": (1.08, 0.97, 0.45, 1.01)[q - 1], "kind": 0}
+               for q in (1, 2, 3, 4)}
+        self.assertEqual(ftw.drop_cumulative(raw, "quarter", self.YTD_5439), {"2024Q4": ("netIncome",)})
+        self.assertEqual(raw["2024Q4"]["ni"], 94482000)
+
+    def test_a_full_year_income_needs_the_eps_behind_it(self):
+        rows = self.YTD_5439
+        self.assertIsNone(self.income_file({**rows, "2024Q4": [4177705, 3.51, 326700, 0]}))
+        self.assertIsNone(self.income_file({**rows, "2024Q4": [4177705, 3.51, 326769, ftw.tw.FLAG_OPENAPI]}))
+        self.assertIsNone(self.income_file(rows, eps=(1.08, 0.97, None, 1.01)))
+        self.assertIsNone(self.income_file(rows, eps=(0.01, -0.02, 0.03, 3.49)))       # the earlier incomes are what is wrong
+        # A cumulative revenue is repaired by its own proof first; the income follows in the next run.
+        document = self.income_file(rows, revenue=(923978000, 1002260000, 1057213000, 4177705000))
+        self.assertEqual(document["quarterly"]["values"]["revenue"][3], 1194254000)
+        self.assertEqual(document["quarterly"]["values"]["netIncome"], self.INCOME_5439)
+        self.assertEqual(document["annual"]["values"]["revenue"], [4177705000])
+
+    # 6763 2023 (NT$ thousand): tw.json only has the full year, and FinMind's third "quarter" is the nine-month income.
+    INCOME_6763 = [91994, 94803, 288595, 108228]
+
+    def in_year(self, income=None, eps=(5.09, 5.15, 5.53, 5.89), full=(1549005, 21.66, 396823, 0), quarter=3):
+        stored = {q: {"revenue": 388156000, "netIncome": n and n * 1000, "epsBasic": e}
+                  for q, n, e in zip((1, 2, 3, 4), income or self.INCOME_6763, eps, strict=True)}
+        return ftw.cumulative_fields({"2023Q4": list(full)}, 2023, quarter, stored)
+
+    def test_a_middle_quarter_is_split_when_the_official_year_shows_what_was_counted_twice(self):
+        self.assertEqual(self.in_year(), {"netIncome": 101798000})
+        self.assertEqual(sum(self.INCOME_6763) - 288595 + 101798, 396823)
+        self.assertEqual(self.in_year(quarter=2), {})                                         # only the quarter that explains it
+        self.assertEqual(self.in_year(income=[91994, 94803, 101798, 108228]), {})             # agrees with the year
+        self.assertEqual(self.in_year(income=[91994, 94803, 288605, 108228]), {})             # not exactly the earlier quarters
+        self.assertEqual(self.in_year(income=[91994, None, 288595, 108228]), {})
+        self.assertEqual(self.in_year(eps=(5.09, 5.15, 15.7, 5.89)), {})                      # its EPS is that of the stored amount
+        self.assertEqual(self.in_year(full=(1549005, 21.66, 396823, ftw.tw.FLAG_OPENAPI)), {})
+
+    def test_the_stored_year_follows_the_middle_quarter(self):
+        columns = {"revenue": [382264000, 375556000, 388156000, 403029000], "epsBasic": [5.09, 5.15, 5.53, 5.89],
+                   "netIncome": [value * 1000 for value in self.INCOME_6763]}
+        document = {**quarter_document(columns, year=2023), "symbol": "6763.TWO"}
+        document["annual"] = {"end": ["2023-12-31"], "fy": [2023], "src": ["finmind"], "values": {"netIncome": [583620000]}}
+        path = str(Path(self.tmp.name, "6763.TWO.json"))
+        fin.write_atomic(path, document)
+
+        def run():
+            return ftw.cumulative_updates(self.tmp.name, {"6763": "6763.TWO"}, {"6763": {"2023Q4": [1549005, 21.66, 396823, 0]}},
+                                          set(), NOW, QUIET)
+        repaired = run()[path]
+        self.assertEqual(repaired["quarterly"]["values"]["netIncome"], [91994000, 94803000, 101798000, 108228000])
+        self.assertEqual(repaired["annual"]["values"]["netIncome"], [396823000])
+        fin.write_atomic(path, repaired)
+        self.assertEqual(run(), {})
+
     def test_lines_that_do_not_add_up_on_the_cumulative_basis_stay(self):
         document = self.read()
         for field, value in (("costOfRevenue", 12892142000), ("pretaxIncome", 2151474000), ("taxProvision", 385437000)):

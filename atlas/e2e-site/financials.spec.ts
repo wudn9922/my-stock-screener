@@ -6,6 +6,7 @@ import { test } from '../e2e-support/test';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { mockSite, yahooChart } from './mocks';
 import { mockMissingTaiwanArchiveIndex } from './financials-fixture';
+import { mockForecastCalendar } from './volume-forecast-fixture';
 
 /** Synthetic financials files (made-up numbers in the builder's format), keyed by file name. */
 const fixtures: Record<string, string> = Object.fromEntries(
@@ -286,6 +287,14 @@ test('financial controls stay compact and the header scrolls away from the figur
     await page.evaluate(() => document.documentElement.style.removeProperty('font-size'));
     await page.setViewportSize(original);
     await settleLayout(page);
+    if (original.width >= 390) {
+      const query = head.locator('.fin-other-queries > summary');
+      expect(await query.evaluate((node) => {
+        const label = document.createRange();
+        label.selectNodeContents(node);
+        return new Set([...label.getClientRects()].map((box) => Math.round(box.top))).size;
+      })).toBe(1);
+    }
   }
   await expect(page.locator('.fin-other-queries')).not.toHaveAttribute('open');
   await expect(page.locator('.fin-notes')).not.toHaveAttribute('open');
@@ -1234,6 +1243,20 @@ test('Taiwan QuarterStrip on a 390px phone has one compact row without overflow'
   expect(overflowing).toBe(0);
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   await strip.screenshot({ path: info.outputPath('financials-strip-390.png') });
+  const changes = await strip.locator('.fin-quarter-change').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+  expect(Math.max(...changes)).toBeLessThan(24);
+  // The change line stays inside the cell's padding, a four-digit one too, down to the narrowest phone.
+  await strip.locator('.fin-quarter-change').last().evaluate((node) => { node.textContent = '年增 +1234.5pp'; });
+  for (const width of [390, 360, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await settleLayout(page);
+    const outside = await strip.locator('.fin-quarter-cell').evaluateAll((nodes) => nodes.map((node) => {
+      const line = document.createRange();
+      line.selectNodeContents(node.querySelector('.fin-quarter-change')!);
+      return line.getBoundingClientRect().right - (node.getBoundingClientRect().right - parseFloat(getComputedStyle(node).paddingRight));
+    }));
+    expect(Math.max(...outside), `${width}px`).toBeLessThanOrEqual(1);
+  }
 });
 
 test('quarterly chart attributes only the selected disclosed EPS to its 8-K filing', async ({ page }) => {
@@ -1488,6 +1511,30 @@ test('stock digest displays only current-symbol recent rows and hides missing da
   await expect(banner).toHaveCount(0);
 });
 
+test('stock digest ignores legacy reversals on listed and OTC Taiwan financial pages', async ({ page }) => {
+  const date = '2026-11-27';
+  await page.clock.setFixedTime(new Date(date + 'T17:00:00+08:00'));
+  const reports = Object.fromEntries(['2382.TW', '3105.TWO'].map(symbol =>
+    [symbol, JSON.stringify({ ...JSON.parse(fixtures['2330.TW']!), symbol })]));
+  await mockFinancials(page, {}, reports);
+  await mockForecastCalendar(page);
+  const legacy = [{ kind: 'foreign-reversal', date, direction: 'buy' }, { kind: 'trust-reversal', date, direction: 'sell' }];
+  await page.route('**/report/stock-digest.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: date + 'T00:00:00Z', stocks: {
+      '2382.TW': [...legacy, { kind: 'operating-margin', date, period: '2026Q3', before: 7, after: 11 }],
+      '3105.TWO': legacy,
+    },
+  } }));
+  const banner = page.getByRole('region', { name: '近期異動摘要' });
+  await page.goto('./?page=financials&symbol=2382.TW');
+  await expect(banner.locator('li')).toHaveText(['2026-11-27 · 2026Q3 營益率 7.0% → 11.0%（+4.0pp）']);
+  const response = page.waitForResponse(r => r.url().endsWith('/stock-digest.json'));
+  await page.goto('./?page=financials&symbol=3105.TWO');
+  await response;
+  await expect(page.locator('.fin-title')).toContainText('3105');
+  await expect(banner).toHaveCount(0);
+});
+
 test('Taiwan monthly revenue chart preserves gaps and reuses financial time controls', async ({ page }) => {
   await mockFinancials(page);
   const rows = ['2025-10', '2026-09', '2026-10'].map((month, i) => ({
@@ -1726,4 +1773,35 @@ test('latest SEC 10-Q supplement distinguishes an unfilled quarterly cash flow f
   );
   await cash.locator(':scope > summary').click();
   await expect(cash.locator('.fin-headline .fin-period')).toHaveText('FY2027 Q2');
+});
+
+test('a blank US statement cell has its reason one tap away, and a missing reason file changes nothing', async ({ page }, info) => {
+  const aapl = JSON.parse(fixtures.AAPL!) as { quarterly: { end: string[]; values: Record<string, (number | null)[]> } };
+  aapl.quarterly.values.revenue = aapl.quarterly.end.map(() => null);
+  aapl.quarterly.values.netIncome![aapl.quarterly.end.length - 1] = null;
+  const half = { ...JSON.parse(fixtures.AAPL!), symbol: 'NVO' } as typeof aapl;
+  for (const field of ['revenue', 'netIncome', 'epsBasic', 'epsDiluted', 'grossProfit', 'costOfRevenue', 'operatingCashFlow'])
+    half.quarterly.values[field] = half.quarterly.end.map(() => null);
+  await mockFinancials(page, {}, { AAPL: JSON.stringify(aapl), NVO: JSON.stringify(half) });
+  let ready = true;
+  await page.route('**/report/statement-gaps.json', (route) => ready ? route.fulfill({ json: {
+    version: 1, asOf: '2026-12-22',
+    texts: { a: '銀行只申報細項，沒有總營收', b: '等 SEC 更新', c: 'SEC 只有這家公司的半年報數字，沒有單季' },
+    companies: { AAPL: { gaps: { a: ['q:*:revenue'], b: [`q:${aapl.quarterly.end.at(-1)}:netIncome`] } }, NVO: { freq: 'c' } },
+  } }) : route.fulfill({ status: 404 }));
+  await page.goto('./?page=financials&symbol=AAPL&view=table');
+  const note = page.locator('.fin-gap-note');
+  await note.locator('summary').click();
+  await expect(note).toContainText('為什麼有空白（2 項）');
+  await expect(note).toContainText('銀行只申報細項，沒有總營收。');
+  await expect(note).toContainText('等 SEC 更新。');
+  await note.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath('gap-note.png') });
+  await page.goto('./?page=financials&symbol=NVO');
+  await expect(page.locator('.fin-quarter')).toContainText('SEC 只有這家公司的半年報數字，沒有單季。');
+  await page.screenshot({ path: info.outputPath('gap-half.png') });
+  ready = false;
+  await page.goto('./?page=financials&symbol=AAPL&view=table');
+  await expect(page.locator('.fin-table')).toBeVisible();
+  await expect(note).toHaveCount(0);
 });

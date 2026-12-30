@@ -7,6 +7,7 @@ import type { PageProps } from './pageProps';
 import { ChartAttribution, ReportGate, TrendBadge } from './ReportGate';
 import { MARKET_KEYS, type IndexStatus, type MarketKey, type Report } from '../report/schema';
 import { LineTextCard } from '../ui/LineTextCard';
+import { trendPresentation } from '../ui/marketPresentation';
 import { NewsDigestCard } from '../ui/NewsDigestCard';
 import { BreadthCard } from '../ui/BreadthCard';
 import { BreakoutCard } from '../ui/BreakoutCard';
@@ -16,13 +17,13 @@ import { MarginTemperatureCard } from '../ui/MarginTemperatureCard';
 import { SignalOverview } from '../ui/SignalOverview';
 import { SignalOverviewSlot } from '../ui/signalOverviewSlot';
 import { useCompactLayout } from '../ui/useCompactLayout';
-import { marketIndexTick } from '../chart/MarketTimeLabels';
 import { MiniChart } from '../ui/MiniChart';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
 import { formatDateTime, formatPercent, formatPrice, maDistance, maValue, toneClass } from '../ui/format';
 import { serializeRoute } from '../app/routes';
 import type { BarResult } from '../market-data/MarketDataProvider';
 import { indexCardPrice } from './indexCardPrice';
+import { readableScoreLines, reportScoreDate } from './indexScore';
 import { useLiveQuote } from '../ui/useLiveQuote';
 import { reportIndicatorDate } from './taiwanIndexObservation';
 import { marketIndexPeriods, useIndexMaParameters } from '../cloud/indexMaParameters';
@@ -44,11 +45,12 @@ function singleMaPosition(index: Pick<IndexStatus, 'close' | 'maValues'> & { maL
 
 // The daily summary describes the report close, not the intraday quote on the card.
 function marketSummary(text: string, indices: IndexStatus[]) {
-  return text.replace(/^(.*)\n([ \t]*├[ \t]*)均線[:：].*\(.*\/1MA - (\d+)\)$/gm, (original, title: string, prefix: string, period: string) => {
+  const single = text.replace(/^(.*)\n([ \t]*├[ \t]*)均線[:：].*\(.*\/1MA - (\d+)\)$/gm, (original, title: string, prefix: string, period: string) => {
     const index = indices.find(item => title.trim().endsWith(' ' + item.name) && item.maList[0] === Number(period));
     const position = index && singleMaPosition(index);
     return position ? `${title}\n${prefix}${position}` : original;
   });
+  return readableScoreLines(single);
 }
 
 function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: () => void }) {
@@ -65,6 +67,9 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
   const position = singleMaPosition(index);
   const distanceHint = indicatorDate
     ? '乖離依卡片顯示價格重算；均線值、趨勢與評分來自日報。' : undefined;
+  // index_trend.py neutralizes a line touched in at least 3 of the last 5 bars.
+  // Today's price and the report's final MA values alone cannot reproduce that score.
+  const scoreDate = reportScoreDate(reported.asOf);
   const observationId = useId();
   const tone = toneClass(index.changePct);
   // Phone and tablet draw ▲/▼ plus the unsigned value; the signed text stays for the desktop card.
@@ -94,7 +99,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
       <TrendBadge trend={index.trend} label={index.trendLabel} />
       {indicatorDate && <small className="index-card-observation index-indicator-date">{indicatorDate}</small>}
       </a>
-      <MiniChart symbol={index.symbol} onInitialDaily={setInitialDaily} ariaLabel={`${index.name} 日 K 圖`} height={244} tickMarkFormatter={marketIndexTick} maPeriods={index.maList} interactive showVolume live />
+      <MiniChart symbol={index.symbol} onInitialDaily={setInitialDaily} ariaLabel={`${index.name} 日 K 圖`} height={244} marketMonthTicks maPeriods={index.maList} interactive showVolume live />
       <div className="index-card-foot">
         <span className="ma-legend" title={distanceHint}>
           {index.maList.length ? (
@@ -104,7 +109,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
                 <span key={period} className="ma-chip">
                   <i style={{ background: indicatorColors[i % indicatorColors.length] }} aria-hidden="true" />
                   <span className="ma-chip-label"><span className="ma-chip-prefix">距 </span>MA{period}</span>
-                  {distance !== null && <em className={toneClass(distance)}>{formatPercent(distance, 1)}</em>}
+                  {distance !== null && <em className={toneClass(distance, 1)}>{formatPercent(distance, 1)}</em>}
                 </span>
               );
             })
@@ -112,10 +117,11 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
             <span className="muted-text">未設定均線（顯示預設 EMA20）</span>
           )}
         </span>
-        <span className="index-score">
+        <span className="index-score" title={position ? undefined : '日報的均線評分：高於均線加 1 分，低於均線減 1 分；貼近或反覆碰到均線不計分。'}>
           {position ? <b>{position}</b> : <>
             {index.scoreLabel && <b>{index.scoreLabel}</b>}
             {index.score !== null && index.scoreMax ? ` ${index.score > 0 ? '+' : ''}${index.score}/${index.scoreMax}` : ''}
+            {(index.scoreLabel || (index.score !== null && !!index.scoreMax)) && <small>（{scoreDate}）</small>}
           </>}
         </span>
       </div>
@@ -138,6 +144,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
   const meta = MARKET_META[market];
   const compact = useCompactLayout();
   const [overview, setOverview] = useState<HTMLElement | null>(null);
+  const [inactiveWarning, setInactiveWarning] = useState(false);
   const hasSignals = market === 'tw' || market === 'us';
   const { sources, asOf } = sourceSummary(data?.indices ?? []);
   const summaryDates = [...new Set(data?.indices.map(index => index.asOf).filter(Boolean).map(date => formatDateTime(date, false)))];
@@ -160,7 +167,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
     <SignalOverviewSlot value={overview}>
     {/* data-index-remainder: how many index cards the last desktop row holds, so the LINE summary fills the rest. */}
     <div className="markets-layout" data-index-remainder={data.indices.length % 3}>
-      {hasSignals && !compact && <SignalOverview key={market} market={market} ref={setOverview} />}
+      {hasSignals && !compact && <SignalOverview key={market} market={market} inactiveWarning={inactiveWarning} ref={setOverview} />}
       <section className="markets-main" aria-label={`${data.name || meta.name}指數`}>
         <div className="section-bar">
           <h2>
@@ -197,7 +204,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
       <aside className="markets-side">
         {hasSignals && (
           <>
-            <MarketWarningCard key={market} market={market} />
+            <MarketWarningCard key={market} market={market} onInactive={setInactiveWarning} />
             <BreakoutWarningCard key={`bw-${market}`} market={market} />
             <BreakoutCard market={market} />
             <BreadthCard market={market} />
@@ -205,7 +212,8 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
         )}
         <LineTextCard title={`${data.flag || meta.flag} ${data.name || meta.name} LINE 摘要`}
           text={marketSummary(data.lineText, data.indices)}
-          reportDate={summaryDates.join('、') || formatDateTime(report.reportDate, false)} />
+          indexTrends={new Map(data.indices.map(index => [index.name, trendPresentation(index.trend, index.trendLabel).text]))}
+          reportDate={formatDateTime(asOf || report.reportDate, false)} reportDays={summaryDates} />
         {market === 'us' && <NewsDigestCard />}
         <HelpDisclosure label="資料來源">
           <p>資料來源：{sources.length ? sources.join('、') : '每日量化報告'}

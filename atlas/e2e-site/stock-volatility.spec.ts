@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
-import { dailyBars, mockSite, yahooChart, NO_LIVE_QUOTES } from './mocks';
+import { dailyBars, mockSite, yahooChart, NO_LIVE_QUOTES, isPriceChartRequest } from './mocks';
 import { closeStockMenu, openStockMenu } from '../e2e/site-helpers';
 
 // Deliberately simple synthetic prices: 20 TRs of 4, then one overnight gap with TR=12.
@@ -34,7 +34,7 @@ test.beforeEach(({ page }) => mockMarketLogin(page));
 test('daily volatility and independent volume analysis stay beside recommendations without following quote or chart timeframe', async ({ page }, testInfo) => {
   await mockSite(page);
   const intervals: string[] = [];
-  await page.route('https://edge.test/functions/v1/market-chart**', (route) => {
+  await page.route(isPriceChartRequest, (route) => {
     const url = new URL(route.request().url());
     if (url.searchParams.has('quotes')) return route.fulfill({ json: NO_LIVE_QUOTES });
     const symbol = url.searchParams.get('symbol')!;
@@ -130,7 +130,7 @@ test('switching symbols clears old values; short history shows no invented volat
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route('https://edge.test/functions/v1/market-chart**', async (route) => {
+  await page.route(isPriceChartRequest, async (route) => {
     const url = new URL(route.request().url());
     if (url.searchParams.has('quotes')) return route.fulfill({ json: NO_LIVE_QUOTES });
     const symbol = url.searchParams.get('symbol')!;
@@ -139,7 +139,10 @@ test('switching symbols clears old values; short history shows no invented volat
       json: fixture(symbol, symbol === 'NVDA' ? 20 : 22),
     });
   });
-  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const [privateFlow] = await Promise.all([
+    page.waitForResponse('**/market-chart?listedFlow=2330.TW'), page.goto('./?page=chart&symbol=2330.TW&tf=1D'),
+  ]);
+  expect(privateFlow.status()).toBe(403); // The Yahoo volatility fixture did not answer this request.
   await expect(page.getByTestId('stock-volatility').locator('[data-volatility-value]')).toHaveText(['4.00%', '4.00%']);
   await page.getByRole('button', { name: /切換股票（目前/ }).click();
   const input = page.getByRole('dialog', { name: '搜尋股票' }).getByRole('combobox', { name: '搜尋股票' });
@@ -157,7 +160,7 @@ test('switching symbols clears old values; short history shows no invented volat
 
 test('daily request failure leaves the weekly chart usable and shows unavailable values', async ({ page }) => {
   await mockSite(page);
-  await page.route('https://edge.test/functions/v1/market-chart**', (route) => {
+  await page.route(isPriceChartRequest, (route) => {
     const url = new URL(route.request().url());
     if (url.searchParams.has('quotes')) return route.fulfill({ json: NO_LIVE_QUOTES });
     return url.searchParams.get('interval') === '1d'

@@ -40,10 +40,12 @@ test('tiles view: periods, relative mode and parent filter', async ({ page }) =>
   // AI applications are fifth by 3-month return; both views share that ordering, separately from momentum.
   await expect(page.locator('.theme-tile').nth(4)).toContainText('AI應用軟體');
   const rank = page.locator('.theme-tile').nth(4).locator('.tile-rank');
-  await expect(rank).toHaveText('63日相對 #5');
+  await expect(rank).toHaveText('#5');
+  await expect(page.locator('.theme-tile').nth(4)).toHaveAccessibleName(/63日相對SPY.*所選指標第 5 名/);
   await expect(rank).toHaveAttribute('title', '排序：63日相對報酬');
   await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '絕對報酬' }).click();
-  await expect(rank).toHaveText('63日報酬 #5');
+  await expect(rank).toHaveText('#5');
+  await expect(page.locator('.theme-tile').nth(4)).toHaveAccessibleName(/63日報酬.*所選指標第 5 名/);
   await expect(rank).toHaveAttribute('title', '排序：63日報酬');
   const tileName = await page.locator('.theme-tile .tile-name').first().innerText();
   await expect(page.locator('.themes-cards .card-title b').first()).toContainText(tileName);
@@ -123,7 +125,8 @@ test('market tabs switch between the US and Taiwan themes and reset the view', a
   await tabs.getByRole('tab', { name: /台股/ }).click();
   await expect(page).toHaveURL(/page=themes&market=tw$/);
   await expect(page.locator('.theme-tile')).toHaveCount(8);
-  await expect(page.locator('.site-data-footer .page-sub')).toContainText('基準 加權指數');
+  await expect(page.getByTestId('tw-theme-data-date')).toContainText('基準 加權指數');
+  await expect(page.locator('.site-data-footer .page-sub')).toHaveText('台股 8 個題材');
   await expect(page.locator('.themes-legend')).toContainText('大盤 加權指數');
   await expect(page.getByRole('group', { name: '產業大類' }).getByRole('button', { name: /全部/ })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '相對加權指數' }).click();
@@ -231,7 +234,9 @@ test('batch 13 themes share the selected metric order, accessible controls and o
   const tile = await rankList.first().innerText();
   await expect(page.locator('.themes-cards .card-title b').first()).toHaveText(tile);
   await expect(page.locator('.themes-table tbody th b').first()).toHaveText(tile);
-  await expect(page.locator('.tile-rank').first()).toContainText('相對 #1');
+  await expect(page.locator('.tile-rank').first()).toHaveText('#1');
+  await expect(page.locator('.tile-rank').first()).toHaveAttribute('title', '排序：21日相對報酬');
+  await expect(page.locator('.theme-tile').first()).toHaveAccessibleName(/21日相對加權指數.*所選指標第 1 名/);
   await expect(page.locator('.themes-page .page-foot')).not.toContainText('資料日');
   await expect(page.locator('.market-head-date, .site-topbar .report-date')).toBeHidden();
   if (info.project.name === 'desktop-chromium') {

@@ -200,8 +200,10 @@ class ExtractionTest(unittest.TestCase):
         for name in ("operatingIncomeReported", "fcfYahoo"):
             self.assertNotIn(name, a["2024-09-28"])
         payload = facts()           # DebtCurrent next to the noncurrent part replaces LongTermDebtCurrent
-        payload["facts"]["us-gaap"]["DebtCurrent"] = {"units": {"USD": [
-            {"end": "2024-09-28", "val": 15 * B, "form": "10-K", "filed": "2024-11-07", "accn": "k"}]}}
+        gaap = payload["facts"]["us-gaap"]          # ... of the same filing
+        original = next(r for r in gaap["LongTermDebtNoncurrent"]["units"]["USD"]
+                        if r["end"] == "2024-09-28" and r["form"] == "10-K")
+        gaap["DebtCurrent"] = {"units": {"USD": [{**original, "val": 15 * B}]}}
         a2 = {p["end"]: p["values"] for p in sec.extract_periods(payload).annual}
         self.assertEqual(a2["2024-09-28"]["totalDebt"], 105 * B)
 

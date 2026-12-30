@@ -279,21 +279,6 @@ def read_csv(path, **kwargs):
     return usable_frame(frame, Path(path).stem)
 
 
-_ASIA_INDEX_CALENDARS = {"^N225": "XTKS", "^KS11": "XKRX", "^HSI": "XHKG"}
-
-
-@lru_cache(maxsize=16)
-def _index_cutoff(exchange, day):
-    # Only the current session needs a calendar lookup. Keep the same half-hour
-    # settlement buffer as for New York, including half-days and DST changes.
-    import exchange_calendars as xcals
-
-    calendar = xcals.get_calendar(exchange, start=f"{day.year - 1}-12-01", end=f"{day.year + 1}-01-31")
-    if not calendar.is_session(day.isoformat()):
-        return None
-    return calendar.session_close(day.isoformat()) + pd.Timedelta(minutes=30)
-
-
 def session_complete(day, symbol, now=None, zone=None):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -302,13 +287,17 @@ def session_complete(day, symbol, now=None, zone=None):
         return shanghai_session_done(day, now)
     if symbol == SYDNEY_INDEX:
         return sydney_session_done(pd.Timestamp(day).date().isoformat(), now)
-    if not zone and symbol in _ASIA_INDEX_CALENDARS:
+    if not zone and INDEX_METADATA.get(symbol, {}).get("bucket") == "global":
+        from scripts.recent_daily_sessions import close_schedule, foreign_index_exchange
         session_day = pd.Timestamp(day).date()
         today = now.astimezone(ZoneInfo(INDEX_METADATA[symbol]["timezone"])).date()
         if session_day != today:
             return session_day < today
-        cutoff = _index_cutoff(_ASIA_INDEX_CALENDARS[symbol], today)
-        return cutoff is not None and now >= cutoff
+        exchange = foreign_index_exchange(symbol)
+        if not exchange:
+            return False
+        close = close_schedule(exchange, today).get(pd.Timestamp(today))
+        return close is not None and now >= close + pd.Timedelta(minutes=30)
     tw = symbol.endswith((".TW", ".TWO")) or symbol in ("^TWII", "^TWOII")
     local = now.astimezone(ZoneInfo(zone or ("Asia/Taipei" if tw else "America/New_York")))
     day = pd.Timestamp(day).date()

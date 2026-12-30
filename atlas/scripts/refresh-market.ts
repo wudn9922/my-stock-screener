@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import { fetch, EnvHttpProxyAgent } from 'undici';
-import { normalizeYahooCalendarResponse, normalizeYahooResponse, normalizeYahooEvents } from '../src/market-data/YahooNormalizer';
+import { normalizeYahooCalendarResponse, normalizeYahooHourlyResponse, normalizeYahooResponse, normalizeYahooEvents } from '../src/market-data/YahooNormalizer';
 import { yahooIntervals } from '../src/market-data/YahooIntervals';
 import { getMarketProfile, normalizeSymbol, sessionDate } from '../src/market-data/MarketDataProvider';
 import { snapshotSchema, type MarketSnapshot } from '../src/market-data/SnapshotSchema';
@@ -52,6 +52,12 @@ async function atomic(path: string, value: unknown) {
   await writeFile(`${path}.tmp`, JSON.stringify(value));
   await rename(`${path}.tmp`, path);
 }
+async function fetchInterval(symbol: string, config: {interval: string; range: string}) {
+  const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${config.interval}&range=${config.range}&events=div%2Csplits&includePrePost=false`;
+  const response = await fetch(url, { dispatcher, signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'Mozilla/5.0 AtlasResearchTerminal/1.0' } });
+  if (!response.ok) throw new Error(`Yahoo HTTP ${response.status}`);
+  return response.json();
+}
 try {
   for (const symbol of selected) {
     const market = getMarketProfile(symbol);
@@ -61,20 +67,26 @@ try {
     // a refresh fails, retain the entire old snapshot with its old timestamps.
     const results: MarketSnapshot['results'] = {};
     const errors: Record<string, string> = {};
-    let dailyRaw: unknown;
+    let dailyRaw: unknown, halfHourlyRaw: unknown;
     const nativePeriodRaw: Partial<Record<'1W' | '1M', unknown>> = {};
     const configuredIntervals = Object.entries(yahooIntervals).filter(([timeframe]) => collected.includes(timeframe));
     const collectionOrder = [...configuredIntervals.filter(([timeframe]) => timeframe !== '1D'), ...configuredIntervals.filter(([timeframe]) => timeframe === '1D')];
     for (const [timeframe, config] of collectionOrder) {
       try {
-        const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${config.interval}&range=${config.range}&events=div%2Csplits&includePrePost=false`;
-        const response = await fetch(url, { dispatcher, signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'Mozilla/5.0 AtlasResearchTerminal/1.0' } });
-        if (!response.ok) throw new Error(`Yahoo HTTP ${response.status}`);
-        const raw: unknown = await response.json();
+        const raw: unknown = await fetchInterval(symbol, config);
         if (timeframe === '1W' || timeframe === '1M') {
           nativePeriodRaw[timeframe] = raw;
         } else {
-          const result = normalizeYahooResponse(raw, Date.now() / 1000, timeframe as keyof typeof yahooIntervals, symbol);
+          if (timeframe === '30m') halfHourlyRaw = raw;
+          // 30m normally precedes 1H: reuse this run, never an old snapshot. In an
+          // hourly-only run fetch once only if a verified half-day bucket is missing.
+          const result = timeframe === '1H'
+            ? await normalizeYahooHourlyResponse(raw, Date.now() / 1000, symbol, async () => {
+                if (collected.includes('30m')) return halfHourlyRaw;
+                await new Promise(resolve => setTimeout(resolve, 750));
+                return fetchInterval(symbol, yahooIntervals['30m']);
+              })
+            : normalizeYahooResponse(raw, Date.now() / 1000, timeframe as keyof typeof yahooIntervals, symbol);
           results[timeframe as keyof typeof yahooIntervals] = result as MarketSnapshot['results']['1D'];
           if (timeframe === '1D') dailyRaw = raw;
         }

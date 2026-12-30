@@ -44,6 +44,7 @@ import margin_temperature
 from output_guard import OutputRejected, require, retain_count, unique_keys
 from market_retention import InsufficientCoverage, retained
 from scripts import indicator_liquidity as liquidity
+from scripts.analytical_cash_series import signal_frame
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = 1
@@ -90,7 +91,7 @@ def load_bars(root, market, symbol):
     return df[df.index.day_of_week < 5].astype(float)
 
 
-def stock_events(bars, calendar, market, methods):
+def stock_events(bars, calendar, market, methods, *, cash_boundaries=()):
     """一檔股票的已完成突破 → [(訊號日, 方法, 五日守住是否成功)]。異常跳價處重新起算，不用未來資料。"""
     bars = bars[(bars.Volume > 0) & (bars.Close > 0) & (bars.High > 0) & (bars.Low > 0)].copy()
     if len(bars) < 60:
@@ -101,6 +102,12 @@ def stock_events(bars, calendar, market, methods):
     positions = {d: i for i, d in enumerate(days)}
     out = []
     jumps = bars.Close.pct_change().abs() > PARAMS["jumpLimit"] + 1e-9
+    # Keep past signals, but never bridge a missing/corrected dividend
+    # basis. A five-day horizon crossing that boundary is missing, not a loss.
+    for boundary in cash_boundaries:
+        i = int(bars.index.searchsorted(boundary))
+        if i < len(bars):
+            jumps.iloc[i] = True
     for _, seg in bars.groupby(jumps.cumsum()):
         if len(seg) <= 40:
             continue
@@ -349,10 +356,14 @@ def _work(args):
         bars = load_bars(root, market, symbol)
         if bars.empty:
             raise ValueError('empty archived bars')
-        bars = bars.loc[:calendar[-1]]
+        # A backfill can reach years before the index: those bars have no session to be placed on.
+        bars = bars.loc[calendar[0]:calendar[-1]]
+        if bars.empty:
+            raise ValueError('no archived bars within the index history')
         volumes = liquidity.raw_volume(bars).reindex(volume_calendar)
         states = liquidity.classify_volume(volumes, market)
-        events = [event for event in stock_events(bars, calendar, market, methods)
+        decisions, boundaries = signal_frame(bars, symbol, market)
+        events = [event for event in stock_events(decisions, calendar, market, methods, cash_boundaries=boundaries)
                   if states.get(event[0]) == liquidity.QUALIFIED]
         return bars.index[-1], events, int(states.get(calendar[-1], liquidity.UNKNOWN)), bool(volumes.get(calendar[-1], np.nan) > 0)
     except Exception as exc:  # noqa: BLE001 - one broken file must not stop the market

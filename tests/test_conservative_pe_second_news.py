@@ -42,6 +42,64 @@ class SecondNewsTests(unittest.TestCase):
     def read(self, google, answer, **kwargs):
         return m.news_items(session(google, answer), "TS", "US", "Test Inc.", TODAY, **kwargs)
 
+    def test_taiwan_meeting_dates_alone_are_not_news(self):
+        for name, date in (("合機", "2026-11-19"), ("建碁", "2026-12-18")):
+            title = f"{name} {date} 法說會"
+            source = session(rss([(title, TODAY)]).get.return_value,
+                             bing([(title, 0, "https://news.example.com/date", name + "公告")]))
+            self.assertEqual(m.news_items(source, "1234.TW", "TW", name, TODAY), [])
+
+    def test_taiwan_briefing_keeps_latest_extract_without_taking_risk_slots(self):
+        def feed(topic, titles):
+            return bing([(title, 1, f"https://news.example.com/{topic}/{i}", title)
+                         for i, title in enumerate(titles)])
+
+        notices = feed("sales", [f"合機{1 + i % 12}月營收{topic}" for i, topic in enumerate((
+            "創歷史新高", "年增一成", "受惠銅價走強", "淡季不淡", "成長動能持續", "回溫", "超越預期", "改寫同期紀錄",
+            "出貨暢旺", "基期墊高", "月減兩成", "海外占比大增", "電纜需求旺盛", "新廠貢獻", "外銷轉強", "再攀高峰"))])
+        latest = "合機法說會揭露新廠折舊增加"
+        calls = bing([("合機法說展望明年訂單", 3, "https://news.example.com/bare", ""),
+                      (latest, 20, "https://news.example.com/latest", "合機說明折舊金額"),
+                      ("合機法說會分享擴產計畫", 22, "https://news.example.com/older", "合機擴產"),
+                      ("建碁法說會客戶延後拉貨", 1, "https://news.example.com/other", "建碁說明")])
+        answers = {"合機 財報 營收": notices, "合機 法說會": calls,
+                   "合機 訴訟 調查": feed("legal", ["合機專利訴訟判決", "合機污染案遭裁罰"]),
+                   "合機 競爭 市占": feed("rivals", ["合機面對海外競爭", "合機電纜市占受挑戰", "合機對手增產"])}
+        source = Mock()
+        source.get.side_effect = lambda url, params, **kw: answers.get(params["q"], bing([]))
+        for days, size in ((30, 8), (m.FIRST_LOOKBACK_DAYS, 16)):
+            source.reset_mock()
+            news = m.news_items(source, "1234.TW", "TW", "合機", TODAY, days=days)
+            self.assertEqual(len(news), size)
+            self.assertEqual([row["title"] for row in news if "法說" in row["title"]], [latest])
+            self.assertEqual([row["title"] for row in news[:4]],
+                             ["合機專利訴訟判決", "合機面對海外競爭", "合機污染案遭裁罰", "合機電纜市占受挑戰"])
+            queries = [c.kwargs["params"]["q"] for c in source.get.call_args_list if "bing.com" in c.args[0]]
+            self.assertEqual(queries, ["合機 財報 營收", "合機 訴訟 調查", "合機 競爭 市占", "合機 毛利率 衰退", "合機 法說會"])
+        public = dict(PUBLIC, market="TW", symbol="1234.TW", companyName="合機")
+        self.assertIn("do not turn the briefing into a risk", m.build_prompt(public, news, None)[0])
+
+    def test_a_bare_briefing_does_not_trigger_a_second_request(self):
+        source = Mock()
+        title = "合機法說會透露客戶延後拉貨"
+        call = bing([(title, 1, "https://news.example.com/briefing", "")])
+        source.get.side_effect = lambda url, params, **kw: call if params["q"] == "合機 法說會" else bing([])
+        row, = m.news_items(source, "1234.TW", "TW", "合機", TODAY)
+        self.assertEqual(row["title"], title)
+        self.assertEqual(source.get.call_count, 8)  # three Google searches and five Bing searches
+
+    def test_briefing_is_optional_and_never_searched_for_us_stocks(self):
+        source = Mock()
+        monthly = bing([("合機11月營收創高", 2, "https://news.example.com/sales", "合機營收")])
+        source.get.side_effect = lambda url, params, **kw: DOWN if params["q"] == "合機 法說會" else monthly
+        news = m.news_items(source, "1234.TW", "TW", "合機", TODAY)
+        self.assertEqual([row["title"] for row in news], ["合機11月營收創高"])
+        self.assertEqual(source.get.call_count, 8)
+        source = session(DOWN, bing([FINE]))
+        m.news_items(source, "TS", "US", "Test Inc.", TODAY)
+        queries = [c.kwargs["params"]["q"] for c in source.get.call_args_list if "bing.com" in c.args[0]]
+        self.assertEqual(queries, ["Test earnings guidance", "Test lawsuit investigation", "Test competition risk", '"Test"'])
+
     def test_a_google_outage_is_covered_and_links_the_publisher(self):
         row, = self.read(DOWN, bing([FINE]))
         self.assertEqual((row["url"], row["publisher"], row["date"]),

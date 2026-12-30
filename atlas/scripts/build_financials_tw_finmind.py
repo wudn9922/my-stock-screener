@@ -54,7 +54,10 @@ other income lines shown to be cumulative with it are emptied (cumulative_lines)
 FinMind answer before it is used (drop_cumulative). A newest quarter that disagrees with MOPS otherwise is only
 fetched again (mops_disagreements); revenue / net income that the other quarters prove wrong, or that FinMind repeats
 after the final MOPS page, becomes the MOPS quarter (gaps.replace_disagreements), and
-the EPS with a corrected net income when one share count explains the year (gaps.correct_eps).
+the EPS with a corrected net income when one share count explains the year (gaps.correct_eps). A Q4 EPS that provably
+still contains earlier quarters of the year becomes annual - Q1..Q3 (gaps.fourth_quarter_updates).
+Annual conflicts: replay audited cumulative corrections or verify the restated Q1 against the next Q1 comparative,
+Q2 single and all later YTDs (tw_annual_reconciliation). --dry-run --comparative-dir replays saved t164sb04 HTML.
 
 Gaps: every null or absent cell of the last 20 quarters and 10 years is classified after each run
 (tw_statement_gaps.py: settled / pending / needs a person, with the reason). A gap only FinMind can close makes the
@@ -84,6 +87,9 @@ import build_growth as growth
 from build_valuation_us import read_json, write_atomic
 import apply_tw_historical_eps as audited_eps
 import tw_statement_gaps as gaps
+import tw_annual_reconciliation as reconciliation
+import tw_quarterly_revenue as revenue_review
+import recent_tw_insurance as insurance
 from finmind_client import (HOURLY_LIMIT, AuthError, BudgetHttp, BudgetUsedUp, FinMindError, Http, LimitReached,
                             RateLimited, fetch_rows, request_interval)
 
@@ -183,6 +189,14 @@ def hits_of(dataset, type_name, origin):
     name = canon(origin)
     found = []
     for field, rank, names, types, must, excludes in RULES[dataset]:
+        # A provider code cannot turn a net finance or cash payment line into gross expense.
+        if field == INTEREST_FIELD and rank == 1 and name not in ("", "利息費用", "InterestExpense"):
+            continue
+        # FinMind uses the GrossProfit code for other financial statement formats, too.
+        # An explicit conflicting origin label is not an income-statement gross profit.
+        if field == "grossProfit" and name and (("毛利" not in name and "毛損" not in name and name.lower() != "grossprofit")
+                                               or any(x in name for x in ("毛利率", "每股", "部門"))):
+            continue
         if (name and name in names) or (type_name and type_name in types and not any(word in name for word in excludes)):
             found.append((field, rank))
         elif must and name and all(any(word in name for word in group) for group in must) \
@@ -496,6 +510,10 @@ def answer_periods(stock, modes, official_annual, rows, document=None):
                 stock["pl"][season][{"revenue": "rev", "netIncome": "ni", "epsBasic": "eps"}[field]] = value
             repaired[season] = tuple({*repaired.get(season, ()), *values})
     annual, quarterly, flags = derive(stock, modes, official_annual)
+    # An official EPS cannot settle a disagreement in the underlying annual amounts.
+    for year, values in annual.items():
+        if (official_annual or {}).get(year) is not None and reconciliation.conflict(values, rows.get(f"{year}Q4")):
+            values.pop("epsBasic", None)  # write_stock preserves the previous EPS when present
     annual, quarterly = periods_of(annual, quarterly)
     for item in quarterly:
         # MOPS figures, not FinMind's: the stored cell stays, or mops_quarter_updates fills it with its own provenance.
@@ -525,7 +543,7 @@ def is_quarter_sum(quarters, year, eps):
             and fmo.stable_share_count(eps_q, ni_q))
 
 
-def official_eps_updates(out_dir, official_annual, now, log=print):
+def official_eps_updates(out_dir, official_annual, now, log=print, official_rows=None):
     """Plan edits to existing Taiwan annual EPS, without writing files or contacting FinMind."""
     updates, years = {}, {}
     comparable, disagreements = set(), set()
@@ -554,6 +572,10 @@ def official_eps_updates(out_dir, official_annual, now, log=print):
             year = fin.fiscal_year(end)
             official = official_annual[code].get(year)
             if official is None:
+                continue
+            # Never introduce an EPS from a conflicting official income statement on its own.
+            row = (official_rows or {}).get(code, {}).get(f"{year}Q4")
+            if row and reconciliation.conflict({f: col[i] for f, col in values.items() if f in MOPS_FIELDS}, row):
                 continue
             old, official = eps_column[i], round(official, 4)
             prior = latest.get(end, {})
@@ -625,6 +647,53 @@ def ytd_amounts(rows, year, quarter, field):
     return pair[0][at] * 1000, pair[1][at] * 1000
 
 
+def cumulative_income(rows, year, quarter, stored):
+    """
+    The real single-quarter net income when the stored one is the MOPS year-to-date amount but MOPS has no net income for
+    the quarter before (its older rows carry none), else None: 5439 2024Q4 326,769 is the full year, next to 232,287 of
+    Q1..Q3. The year-to-date EPS less the stored EPS of the earlier quarters must fit the difference and not the amount. A revenue that is
+    cumulative too means the whole column is: that needs the full proof of cumulative_fields.
+    """
+    entry, before = (rows.get(tw.season_key(year, q)) for q in (quarter, quarter - 1))
+    if (quarter < 2 or entry is None or entry[1] is None or not entry[2] or entry[3] & tw.FLAG_OPENAPI
+            or (before is not None and before[2] is not None)):
+        return None
+    now, earlier = entry[2] * 1000, [stored.get(q, {}) for q in range(1, quarter)]
+    income, eps = ([values.get(field) for values in earlier] for field in ("netIncome", "epsBasic"))
+    single, revenue = (stored.get(quarter, {}).get(field) for field in ("netIncome", "revenue"))
+    if revenue is not None and entry[0] is not None and abs(revenue - entry[0] * 1000) <= 1000:
+        return None
+    if single is None or None in income or None in eps or abs(single - now) > 1000 or fin.annual_basis_matches(now, now - sum(income)):
+        return None
+    published, value = entry[1] - sum(eps), now - sum(income)
+
+    def off(amount):
+        return abs(amount * entry[1] / now - published)
+
+    return fin.clean_value(value) if off(now) > 4 * off(value) + fmo.Q4_EPS_ROUNDING else None
+
+
+def cumulative_in_year(rows, year, quarter, stored):
+    """
+    The same for a Q2 or Q3 whose own year-to-date income MOPS lacks, or None: the four stored quarters exceed the MOPS
+    full year by exactly what came before this quarter (1240 2019: 210,998 - 136,277 = Q1 + Q2, so Q3 holds nine months),
+    by that of no other quarter, and the quarter's EPS fits the difference and not the stored amount.
+    """
+    entry, values = rows.get(tw.season_key(year, 4)), [stored.get(q, {}) for q in (1, 2, 3, 4)]
+    income, eps = [item.get("netIncome") for item in values], values[quarter - 1].get("epsBasic")
+    if quarter not in (2, 3) or None in income or eps is None or entry is None or not entry[1] or not entry[2] or entry[3] & tw.FLAG_OPENAPI:
+        return None
+    own, revenue = rows.get(tw.season_key(year, quarter)), values[quarter - 1].get("revenue")
+    if own and own[0] is not None and revenue is not None and abs(revenue - own[0] * 1000) <= 1000:
+        return None             # the revenue is cumulative too: cumulative_fields' full proof
+    excess, total = sum(income) - entry[2] * 1000, entry[2] * 1000
+    if abs(excess) <= max(1_000_000, 0.02 * abs(total)) or [k for k in (2, 3, 4) if abs(sum(income[:k - 1]) - excess) <= 4000] != [quarter]:
+        return None
+    value = income[quarter - 1] - excess
+    before, after = (abs(amount * entry[1] / total - eps) for amount in (income[quarter - 1], value))
+    return fin.clean_value(value) if before > 2 * after else None
+
+
 def cumulative_fields(rows, year, quarter, stored):
     """
     {field: the real single quarter} for the revenue / net income of `stored` ({quarter: values}) that is provably
@@ -641,6 +710,10 @@ def cumulative_fields(rows, year, quarter, stored):
         if (abs(singles[-1] - now) <= 1000 and abs(sum(singles[:-1]) - before) <= 1000 * quarter
                 and not fin.annual_basis_matches(now, now - before) and (field != "revenue" or now >= before)):
             result[field] = fin.clean_value(now - before)
+    for proof in (cumulative_income, cumulative_in_year) if "netIncome" not in result else ():
+        if (value := proof(rows, year, quarter, stored)) is not None:
+            result["netIncome"] = value
+            break
     return result
 
 
@@ -678,7 +751,7 @@ def drop_cumulative(pl, mode, rows):
     """
     repaired = {}
     for year, quarters in by_year(pl).items() if mode in ("quarter", "q4annual") else ():
-        stored = {q: {"revenue": row.get("rev"), "netIncome": row.get("ni"), **{line: row.get(line) for line in PL_LINES}}
+        stored = {q: {"revenue": row.get("rev"), "netIncome": row.get("ni"), "epsBasic": row.get("eps"), **{line: row.get(line) for line in PL_LINES}}
                   for q, row in quarters.items()}
         for q in sorted(quarters):
             if q == 4 and mode == "q4annual":
@@ -810,7 +883,7 @@ def mops_quarter_values(year, quarter, rows, stored, financial=False, splits=())
 
 
 def cumulative_updates(out_dir, listing, official_rows, financial, now, log=print):
-    """Plan the repair of stored cumulative "quarters" (newest gaps.QUARTERS) → {path: document}."""
+    """Plan the repair of stored cumulative "quarters", and of the years that added them up → {path: document}."""
     updates, cells = {}, Counter()
     for code, symbol in sorted(listing.items()):
         rows = official_rows.get(code)
@@ -823,12 +896,13 @@ def cumulative_updates(out_dir, listing, official_rows, financial, now, log=prin
         section = document.get("quarterly") or {}
         ends, columns = section.get("end", []), section.get("values") or {}
         stored = {end: {field: column[i] for field, column in columns.items()} for i, end in enumerate(ends)}
-        for i in range(max(0, len(ends) - gaps.QUARTERS), len(ends)):
+        annual = document.get("annual") or {}
+        for i in range(len(ends)):
             season = tw.parse_season(fmo.season_of(ends[i]) or "")
             if (section.get("src") or ["yahoo"] * len(ends))[i] != SRC or not season:
                 continue
             year, quarter = season
-            of_year = {q: stored.get(tw.quarter_end(year, q).isoformat(), {}) for q in range(1, quarter + 1)}
+            of_year = {q: stored.get(tw.quarter_end(year, q).isoformat(), {}) for q in (1, 2, 3, 4)}
             singles = cumulative_fields(rows, year, quarter, of_year)
             if not singles:
                 continue
@@ -843,6 +917,19 @@ def cumulative_updates(out_dir, listing, official_rows, financial, now, log=prin
                      "seenAt": now.isoformat(), "source": "MOPS", "reason": gaps.CUMULATIVE_QUARTER})
                 columns[field][i] = stored[ends[i]][field] = value
                 cells[field] += 1
+            for field, value in singles.items():
+                before, year_end = document["sourceCorrections"][-1 - list(changes)[::-1].index(field)]["old"], f"{year}-12-31"
+                column, quarters = (annual.get("values") or {}).get(field), [
+                    stored.get(tw.quarter_end(year, q).isoformat(), {}).get(field) for q in (1, 2, 3, 4)]
+                at = annual["end"].index(year_end) if year_end in annual.get("end", []) else None
+                if (at is None or not column or None in quarters or column[at] is None
+                        or abs(column[at] - (sum(quarters) - value + before)) > 4000):
+                    continue
+                document["sourceCorrections"].append(
+                    {"period": "annual", "end": year_end, "field": field, "old": column[at], "new": sum(quarters),
+                     "seenAt": now.isoformat(), "source": "MOPS", "reason": gaps.CUMULATIVE_QUARTER})
+                column[at] = sum(quarters)
+                cells["annual " + field] += 1
             updates[path] = document
     log(f"Cumulative quarters repaired from MOPS: {json.dumps(dict(cells))} in {len(updates)} files")
     return updates
@@ -900,12 +987,19 @@ def mops_quarter_updates(out_dir, listing, official_rows, financial, now, log=pr
     return updates, held_rows
 
 
+def guard_interest(document, previous=None):
+    import interest_expense
+    interest_expense.protect(document, previous)
+    interest_expense.review(document, None, datetime.now(timezone.utc).date().isoformat())
+
+
 def merge_interest(document, amounts, differences, *, previous=None):
     """Update only the interest column and its field provenance on existing periods."""
     if (document.get("market") != "TW" or document.get("currency") != "TWD"
             or any("financial-sector-format" in record.get("quality", {}).get("issues", [])
                    for record in (document, previous or {}))):
         return False
+    before = copy.deepcopy(document) if previous is None else None
     changed = False
     for kind, incoming in amounts.items():
         section = document.get(kind) or {}
@@ -961,6 +1055,10 @@ def merge_interest(document, amounts, differences, *, previous=None):
             section["values"][INTEREST_FIELD] = values
             section["fieldSrc"] = sources
             changed = True
+    if changed:
+        guard_interest(document, previous)
+        if document == before:
+            return False
     return changed
 
 
@@ -1033,7 +1131,7 @@ def write_history(out_dir, symbol, parsed, modes, official, now, include_interes
         return "unchanged"
     protected = {(item.get("period"), item.get("end"), item.get("field"))
                  for item in previous.get("sourceCorrections") or () if isinstance(item, dict)}
-    document = dict(previous)
+    document = copy.deepcopy(previous)
     for kind, items in (("annual", annual), ("quarterly", quarterly)):
         for item in items:
             year, quarter = fin.fiscal_quarter(item["end"], 12)
@@ -1045,6 +1143,7 @@ def write_history(out_dir, symbol, parsed, modes, official, now, include_interes
         section = merge_historical_section(previous.get(kind), items, kind, protected)
         if section is not None:
             document[kind] = section
+    guard_interest(document, previous)
     if document == previous:
         return "unchanged"
     write_atomic(path, document)
@@ -1129,6 +1228,16 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, intere
                                                          field: stored_sources[field]}
             mops_values = {field: value for field, value in stored_period["values"].items()
                            if stored_sources.get(field, stored_period["src"]) == "mops"}
+            original_revenue = stored_period["extra"].get("insuranceRevenueProof")
+            if (frequency == "quarterly" and isinstance(original_revenue, dict)
+                    and original_revenue.get("end") == item["end"]
+                    and original_revenue.get("value") is not None
+                    and original_revenue["value"] == mops_values.get("revenue")):
+                # A later FinMind read must retain not just the 41101 amount but
+                # the original filing/column that documents its IFRS 17 basis.
+                item["extra"]["insuranceRevenueProof"] = copy.deepcopy(original_revenue)
+                if stored_period["extra"].get("yearBasis"):
+                    item["extra"]["yearBasis"] = dict(stored_period["extra"]["yearBasis"])
             if mops_values:
                 item["values"].update(mops_values)
                 if item["src"] != "mops":
@@ -1172,8 +1281,9 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, intere
     if sections:
         for name, value in sections["other"].items():
             document.setdefault(name, value)
-    if interest is not None:
-        merge_interest(document, interest, differences if differences is not None else Counter(), previous=previous)
+    if interest is None or not merge_interest(document, interest, differences if differences is not None else Counter(),
+                                              previous=previous):
+        guard_interest(document, previous)
     audited_eps.preserve(previous, document, symbol)
     if previous is not None:
         audit = list(previous.get('sourceCorrections', []))
@@ -1448,6 +1558,33 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     replaced, waiting = gaps.replace_disagreements(documents, evidence, financial, disagreements(), now, log, monthly)
     eps_changed, eps_held = gaps.correct_eps(documents, evidence, mops_quarter_eps, MOPS_EPS_TOLERANCE, now, log)
     changed |= replaced | eps_changed | gaps.annual_updates(documents, evidence, financial, now, log)
+    changed |= gaps.fourth_quarter_updates(documents, now, log)
+    online = write and getattr(args, "mops_statements", False)
+    read = reconciliation.reports((mops_http or tw.Http()) if online else None,
+                                  getattr(args, "comparative_dir", None) if not write else None, deadline, sleep, clock)
+    # Reserve at most one of the existing four original-report reads for an
+    # insurer, rather than starving all insurers behind open reconciliations.
+    insurance_budget = 1
+
+    def read_insurance(*values, **kwargs):
+        nonlocal insurance_budget
+        if online:
+            if not insurance_budget:
+                raise ValueError("insurance source budget exhausted")
+            insurance_budget -= 1
+        return read(*values, **kwargs)
+
+    insurance_changed, insurance_held = insurance.fill(
+        documents, read_insurance if online or getattr(args, "comparative_dir", None) else None, today,
+        insurance.load_receipts()["taiwan"])
+    changed |= insurance_changed
+    # Share the remaining MOPS budget and allow fully offline reconciliation.
+    changed |= reconciliation.reconcile(documents, evidence, financial, read, now, log)
+    revenue_changed, revenue_counts, _ = revenue_review.review(
+        documents, monthly, revenue_review.load_receipts(), today.isoformat(),
+        read=read if online or getattr(args, "comparative_dir", None) else None)
+    changed |= revenue_changed
+    log(f"Taiwan monthly-vs-quarterly revenue: {dict(revenue_counts)}")
     scan = gaps.Scan(documents, evidence, state["mopsPages"])
     if write and getattr(args, "mops_statements", False) and scan():
         try:
@@ -1462,7 +1599,7 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     held = {(codes[symbol], season, field): gaps.HELD[reason] for symbol, season, field, reason in held_rows
             if reason in gaps.HELD}
     state["mopsPages"] = gaps.prune_pages(state["mopsPages"], scan)
-    found = gaps.classify(documents, evidence, {**held, **refused, **waiting, **eps_held},
+    found = gaps.classify(documents, evidence, {**held, **refused, **waiting, **eps_held, **insurance_held},
                           disagreements() | set(eps_held))
     # --tickers runs look at some stocks only; the others keep their record while they are in the listing.
     state["gaps"] = {**{code: row for code, row in state["gaps"].items() if code in state["fetch"] and code not in listing},
@@ -1479,15 +1616,16 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     report_dir = args.report_dir
     out_dir = args.out_dir or os.path.join(report_dir, "financials")
     official_dry_run = getattr(args, "official_eps_dry_run", False)
-    official, official_annual = None, {}
+    official, official_annual, official_rows = None, {}, {}
     if official_dry_run or not (args.dry_run or args.probe):
         official = read_json(os.path.join(report_dir, "fundamentals", growth.TW_FILE))
         official_annual = fmo.official_annual_eps(official)
+        official_rows = mops_rows(official)
         if official_dry_run and not official_annual:
             log("::error::no official annual EPS in fundamentals/tw.json")
             return 1
         try:
-            updates = official_eps_updates(out_dir, official_annual, now, log)
+            updates = official_eps_updates(out_dir, official_annual, now, log, official_rows)
         except OfficialEpsMismatch as error:
             log(f"::error::{error}")
             return 1
@@ -1511,8 +1649,8 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
         log(f"::error::{state_path}: {error}; not touched (fix or delete it)")
         return 1
     token = token if token is not None else (os.environ.get("FINMIND_TOKEN") or "").strip() or None
-    official_rows = mops_rows(official if official is not None
-                              else read_json(os.path.join(report_dir, "fundamentals", growth.TW_FILE)))
+    if official is None:
+        official_rows = mops_rows(read_json(os.path.join(report_dir, "fundamentals", growth.TW_FILE)))
     if args.dry_run:
         forced = set(args.tickers or ())
         unknown = sorted(forced - set(listing))
@@ -1583,7 +1721,9 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     official_deadline = clock() + args.budget
     # The gaps of the last run show whether the MOPS reports are needed: FinMind leaves them their time.
     official_due = getattr(args, "mops_statements", False) and gaps.open_codes(state["gaps"], ("mops-unread",))
-    deadline = official_deadline - (min(gaps.MOPS_BUDGET, args.budget / 4) if official_due else 0)
+    # Leave time for a pair of company reports even if no balance/cash-flow gaps were open.
+    reserve = gaps.MOPS_BUDGET if official_due else (60 if getattr(args, "mops_statements", False) else 0)
+    deadline = official_deadline - min(reserve, args.budget / 4)
     http = http or BudgetHttp(deadline, clock)
     next_at = clock()
     outcomes, held, unmatched = Counter(), [], Counter()
@@ -1785,10 +1925,12 @@ def parse_args(argv=None):
     parser.add_argument("--probe", type=lambda text: [part.strip().upper() for part in text.split(",") if part.strip()],
                         default=None, help="print every type / origin_name of the three datasets for these stocks")
     parser.add_argument("--dry-run", action="store_true", help="offline: stocks and requests the next run would make")
+    parser.add_argument("--comparative-dir", type=Path,
+                        help="--dry-run only: replay MOPS t164sb04 CODE-ROC_YEAR-QQ.html files")
     parser.add_argument("--official-eps-dry-run", action="store_true",
                         help="offline: report annual EPS edits from saved MOPS Q4 data without writing files")
     parser.add_argument("--mops-statements", action="store_true",
-                        help="request the MOPS balance sheet / cash flow summary reports that open gaps need")
+                        help="request MOPS comparisons for annual conflicts and balance sheet / cash flow gap reports")
     parser.add_argument("--only-after-backfill", action="store_true",
                         help="do not fetch until BACKFILL_SHARE of the listed stocks are fetched (the daily workflow: "
                              "the first full backfill is a manual run and must not race it for the quota or files)")

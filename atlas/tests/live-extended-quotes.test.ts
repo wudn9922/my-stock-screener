@@ -119,6 +119,27 @@ describe('extended price from 1-minute prepost bars', () => {
     expect(extendedFromChart(chart([['2026-12-10T21:00:00Z', 101, 5]], { postMarketPrice: 103, postMarketTime: sec('2026-12-10T21:05:00Z') }), 'AAPL', retrieved, calendar)?.post?.price).toBe(101);
   });
 
+  it.each([
+    ['pre', '2026-12-24T10:55:00Z', '2026-12-24T10:57:00Z'],
+    ['post', '2026-12-24T18:03:00Z', '2026-12-24T18:04:00Z'], // early close
+  ] as const)('keeps today’s %s quote when the minute array still ends yesterday', async (mode, observed, now) => {
+    const calendar = await publishedCalendar();
+    const raw = chart([['2026-12-23T11:00:00Z', 98, 75], ['2026-12-24T00:59:00Z', 101, 100]], {
+      [mode + 'MarketPrice']: 105, [mode + 'MarketTime']: sec(observed),
+    });
+    expect(extendedFromChart(raw, 'AAPL', sec(now), calendar)).toEqual({
+      symbol: 'AAPL', retrievedAt: sec(now), [mode]: { price: 105, asOf: sec(observed), source: LIVE_EXTENDED_SOURCE },
+    });
+  });
+
+  it('reads a dated quote without manufacturing minute bars when indicators are absent', async () => {
+    const calendar = await publishedCalendar();
+    const at = sec('2026-12-24T10:55:00Z');
+    const result = { meta: { symbol: 'AAPL', preMarketTime: at, preMarketPrice: 105 } };
+    expect(extendedFromChart({ chart: { result: [result] } }, 'AAPL', at + 60, calendar)?.pre)
+      .toEqual({ price: 105, asOf: at, source: LIVE_EXTENDED_SOURCE });
+  });
+
   it('ignores extended bars from an earlier New York date in the same response', async () => {
     const calendar = await publishedCalendar();
     const raw = chart([['2026-12-09T22:00:00Z', 95, 10], ['2026-12-10T10:00:00Z', 98, 5]]);

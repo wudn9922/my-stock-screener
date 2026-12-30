@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseFinancials } from '../src/fundamentals/FinancialHistory';
-import { barLayout, barPath, labelPlan, labelWidth } from '../src/ui/financials/barGeometry';
+import { barLayout, barPath, labelPlan, labelsThatFit, labelWidth } from '../src/ui/financials/barGeometry';
 import {
   buildView,
   cagrText,
@@ -191,6 +191,12 @@ describe('bar geometry', () => {
     const quarterly = labelPlan(['1', '5', '2', '9', '3'], 28, 'extremes', [1, 5, 2, 9, 3], 1);
     expect([...quarterly.indices].sort()).toEqual([0, 1, 3, 4]);
   });
+
+  it('leaves out a label that would touch a more important one', () => {
+    const labels = [0, 20, 40, 100].map((x) => ({ x, width: 30 }));
+    expect(labelsThatFit(labels, [3, 2, 1, 0])).toEqual(new Set([3, 2, 0]));
+    expect(labelsThatFit(labels, [1, 3, 2, 0])).toEqual(new Set([1, 3]));
+  });
 });
 
 
@@ -207,4 +213,59 @@ it('identifies each card’s real fiscal period and both actual endpoints of EPS
   expect(metricPeriodText(view, 'revenue')).toBe('FY2027 Q3');
   expect(metricPeriodText(view, 'operatingCashFlow')).toBe('FY2027 Q3 此欄位尚無資料，顯示 FY2027 Q2');
   expect(cagrPeriods(view.metrics.eps.cagr, view.labels)).toBe('FY2026 Q3 – FY2027 Q3');
+});
+
+describe('SEC revenue comparisons on the stock page', () => {
+  it.each([
+    ['HGTY', '2025-09-30', '2026-09-30', 391417000, 354242000, -9.5],
+    ['JEF', '2025-08-31', '2026-08-31', 2047432000, 2221934000, 8.5],
+  ] as const)('compares the same presentation for %s and rejects a stale receipt', (symbol, baseEnd, end, stored, value, expected) => {
+    const raw = JSON.parse(readFileSync(resolve(import.meta.dirname, 'fixtures/financials/us-full.json'), 'utf8'));
+    raw.symbol = symbol;
+    raw.quarterly = {
+      end: [baseEnd, end], fy: [2025, 2026], fq: [3, 3], src: ['sec', 'sec'], values: { revenue: [stored, value] },
+    };
+    const read = () => {
+      const result = parseFinancials(raw);
+      if (result.status !== 'ok') throw new Error(symbol);
+      return buildView(result.data, 'quarterly').metrics.revenue.changes.at(-1)?.value;
+    };
+    expect(read()).toBeCloseTo(expected, 1);
+    raw.quarterly.yearBasis = [{ revenueScope: 'earlier' }, null];
+    raw.quarterly.values.revenue[0] = 114000000;
+    expect(read()).toBeNull();
+    raw.quarterly.revenueComparison = [null, { baseEnd, end, stored: 114000000, value, comparable: stored }];
+    expect(read()).toBeCloseTo(expected, 1);
+    raw.quarterly.revenueComparison[1].stored += 1;
+    expect(read()).toBeNull();
+  });
+
+  it('does not compare or chain insurance revenue under IFRS 17 with the revenue of earlier years', () => {
+    const ends = ['2024-09-30', '2025-09-30', '2026-09-30'];
+    const raw = {
+      version: 1, symbol: '2816.TW', market: 'TW', currency: 'TWD', source: 'finmind', generatedAt: '2026-12-30T00:00:00Z', fyEndMonth: 12,
+      annual: { end: ['2025-12-31'], fy: [2025], fq: [null], src: ['finmind'], values: { netIncome: [1] } },
+      quarterly: {
+        end: ends, fy: [2024, 2025, 2026], fq: [3, 3, 3], src: ['finmind', 'finmind', 'finmind'],
+        values: { revenue: [2_700_000, 2_946_000, 3_864_000], netIncome: [300_000, 373_000, 510_000] },
+        yearBasis: null as unknown,
+      },
+    };
+    const metrics = () => {
+      const result = parseFinancials(raw);
+      if (result.status !== 'ok') throw new Error('unreadable');
+      return buildView(result.data, 'quarterly').metrics;
+    };
+    expect(metrics().revenue.yoy!.value).toBeCloseTo(31.2, 1);
+    raw.quarterly.yearBasis = [null, null, { revenueScope: 'ifrs17-insurance' }];
+    const { revenue, netMargin, netIncome } = metrics();
+    expect(revenue.values).toEqual(raw.quarterly.values.revenue);
+    expect(revenue.yoy).toMatchObject({ value: null, reason: '營收的計算方式改變，不能直接比較' });
+    expect(revenue.cagr!.value).toBeNull();
+    expect(revenue.results[2]!.notes.join()).toContain('保險收入');
+    expect(revenue.results[1]!.notes).toEqual([]);
+    expect(netMargin.yoy!.value).toBeNull();
+    expect(netMargin.changes[1]!.value).not.toBeNull();
+    expect(netIncome.yoy!.value).toBeCloseTo(36.7, 1);
+  });
 });

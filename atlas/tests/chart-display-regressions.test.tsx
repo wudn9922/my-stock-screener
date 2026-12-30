@@ -54,6 +54,26 @@ it('distinguishes full costs from quoted-only market value and neutralises tiny 
   expect(html).not.toContain('-0.00 TWD');
 });
 
+it('lists only the markets in use in the holdings total', () => {
+  const render = (symbol: string, market: 'TW' | 'US' | 'CRYPTO', costCurrency: 'TWD' | 'USD' | 'USDT', pending = false) => {
+    const holding: Holding = { accountId: 'a', id: 'h', market, symbol, quantity: '1', averageCost: '100', costCurrency,
+      source: 'manual', updatedAt: '2026-12-11T00:00:00Z' };
+    const result = valueHolding(holding, { price: '110', previous: null, source: 'test', asOf: holding.updatedAt });
+    return renderToStaticMarkup(<HoldingsTotals rows={[{ holding, result }]} futures={[]} rates={[]} pending={pending} hidden={0} />);
+  };
+  const tw = render('2330.TW', 'TW', 'TWD');
+  expect(tw).toContain('台股總計');
+  expect(tw).not.toContain('美股總計');
+  expect(tw).not.toContain('無 USDT/TWD 匯率');
+  const us = render('NVDA', 'US', 'USD');
+  expect(us).toContain('美股總計');
+  expect(us).not.toContain('台股總計');
+  expect(us).not.toContain('無 USDT/TWD 匯率');
+  expect(render('BTC/USDT', 'CRYPTO', 'USDT')).toContain('USDT 分列總計');
+  // An account that is still loading may turn out to hold the other market.
+  expect(render('2330.TW', 'TW', 'TWD', true)).toContain('美股總計');
+});
+
 it('keeps the previous P/E across price changes only for the same symbol', () => {
   const previous = { symbol: 'AAPL', result: { peTtm: 22 } as PeFigures };
   expect(figuresForSymbol(previous, 'AAPL')?.peTtm).toBe(22);

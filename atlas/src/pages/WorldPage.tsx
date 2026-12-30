@@ -59,7 +59,33 @@ import './worldPage.css';
 
 // The rates research view loads only when opened; it has its own data and does not use the daily report.
 const JapanRatesView = lazy(() => import('./JapanRatesView'));
-const RatesView = lazy(() => import('./RatesView'));
+const RatesView = lazy(async () => {
+  const [{ default: RatesBody }, { loadRates }] = await Promise.all([import('./RatesView'), import('../report/rates')]);
+  type Failure = Exclude<Awaited<ReturnType<typeof loadRates>>, { status: 'ok' }>;
+  // The header and body join the same inflight request (or the same session cache).
+  // Retry both readers together, including when no daily report is available.
+  function DatedRates({ onDate, ...props }: Pick<PageProps, 'navigate' | 'openChart'> & { onDate: (day: string | null) => void }) {
+    const [attempt, setAttempt] = useState(0);
+    const [failure, setFailure] = useState<Failure | null>(null);
+    useEffect(() => {
+      let active = true;
+      void loadRates().then(result => {
+        if (!active) return;
+        if (result.status === 'ok') onDate(result.data.asOf);
+        else setFailure(result);
+      });
+      return () => { active = false; onDate(null); };
+    }, [onDate, attempt]);
+    if (failure) {
+      const missing = failure.status === 'missing';
+      return <PageState kind={missing ? 'empty' : 'error'} title={missing ? '資料尚未產生' : '美債利率資料暫時無法顯示'}
+        message={missing ? '美債與利率資料還沒有產生，每日排程執行後就會出現。' : failure.message}
+        onRetry={() => { setFailure(null); setAttempt(value => value + 1); }} />;
+    }
+    return <RatesBody {...props} />;
+  }
+  return { default: DatedRates };
+});
 const WorldAssetsView = lazy(() => import('./WorldAssetsView'));
 
 /** Categorical slots validated for the dark chart surface (fixed order; color follows the index). */
@@ -272,23 +298,25 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
       const { load, history, archiveDate, final, comparison } = marketData[index.symbol]!;
       const perf: PerformanceRow | null = comparison?.status === 'ready' ? performanceRow(comparison.bars) : null;
       const performanceDay = worldSessionDay(index.symbol, perf?.asOf);
-      const selectedDay = final?.day ?? worldCloseDayFloor(index, history, archiveDate);
+      const close = worldIndexClose(index, history, archiveDate);
+      // Compare the two displayed observations, not the archive manifest or the page's report date.
+      // A missing close has no day, even if the report carries an asOf for another field.
+      const closeDay = final?.day ?? (close.last == null ? null : worldCloseDayFloor(index, history, archiveDate));
       const bars = load?.status === 'ready' ? load.bars : [];
       const repeated = !final && ['^STOXX50E','^BSESN'].includes(index.symbol) &&
         repeatedDailyCandle(bars.at(-2), bars.at(-1));
       return {
         index,
         position,
-        archiveDate,
         name: index.name,
         status: load?.status ?? 'loading',
-        ...worldIndexClose(index, history, archiveDate),
+        ...close,
         ...worldIndexDayReturn(index, history, archiveDate),
         ...(final ? { ...final, dayStamp: final.stamp } : repeated ? { r1d: null, dayStamp: null }
           : worldRoundedDailyMove(index, history, archiveDate, repeated) ?? {}),
         closeTitle: final && 'sourceDayOnly' in final ? `完成日 K 資料日 ${final.day} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
         repeated,
-        performanceThrough: performanceDay && selectedDay && performanceDay < selectedDay ? performanceDay : null,
+        performanceThrough: performanceDay && closeDay && performanceDay !== closeDay && [perf?.r1w, perf?.r1m, perf?.ytd].some(value => value != null) ? performanceDay : null,
         r1w: perf?.r1w ?? null,
         r1m: perf?.r1m ?? null,
         ytd: perf?.ytd ?? null,
@@ -445,7 +473,8 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                       <i style={{ background: seriesStyle(row.position, row.index.symbol).color }} aria-hidden="true" />
                       <span>
                         <b>{row.name}</b>
-                        <small>{row.index.symbol}{row.archiveDate ? ' · 資料至 ' + row.archiveDate : ''}</small>
+                        <small>{row.index.symbol}</small>
+                        {row.performanceThrough && <small>週月年報酬算到 <time dateTime={row.performanceThrough}>{row.performanceThrough}</time></small>}
                       </span>
                     </span>
                   </th>
@@ -490,7 +519,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
           </table>
         </div>
         <HelpDisclosure label="報酬計算說明">
-          報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。標有「資料至」的列，1週／1月／今年報酬取自歷史封存。封存日期比日報新時，收盤與 1 日漲跌優先採用封存日 K，缺值的欄位沿用日報。趨勢標籤來自每日報告。{trendBasis}
+          報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。週、月、今年報酬和收盤快照不同日時，另列報酬計算到哪一天。封存日期比日報新時，收盤與 1 日漲跌優先採用封存日 K，缺值的欄位沿用日報。趨勢標籤來自每日報告。{trendBasis}
         </HelpDisclosure>
       </section>
     </>
@@ -500,14 +529,21 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
 export default function WorldPage({ report, reload, navigate, openChart, view }: PageProps & { view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds' }) {
   // US Treasuries and rates are the default view; `view: 'indices'` shows the world indices.
   const rates = !view;
+  const [ratesDay, setRatesDay] = useState<string | null>(null);
   const assets = view === 'commodities' || view === 'fx';
+  const reportDay = report.status === 'ok' ? report.report.reportDate : null;
+  const treasuryDay = rates ? ratesDay : null;
   return (
     <div className="page world-page">
       <div className="page-head world-page-head">
         <div>
           <h2 className="page-title world-view-title">{rates ? '美債與利率' : view === 'jp-bonds' ? '日本國債利差' : view === 'commodities' ? '原物料' : view === 'fx' ? '匯率' : '世界指數'}</h2>
-          {rates && report.status === 'ok' && report.report.reportDate && (
-            <p className="page-sub">每日報告日 <time dateTime={report.report.reportDate}>{formatDateTime(report.report.reportDate, false)}</time> · 美債觀測日另列</p>
+          {view !== 'indices' && (treasuryDay || reportDay) && (
+            <p className="page-sub">
+              {treasuryDay && <>美債資料日 <time dateTime={treasuryDay}>{treasuryDay.replaceAll('-', '/')}</time></>}
+              {treasuryDay && reportDay && treasuryDay !== reportDay && ' · '}
+              {reportDay && reportDay !== treasuryDay && <>每日報告日 <time dateTime={reportDay}>{formatDateTime(reportDay, false)}</time></>}
+            </p>
           )}
           {view === 'indices' && report.status === 'ok' && (
             <PageFooterNote><p className="page-sub">
@@ -536,7 +572,7 @@ export default function WorldPage({ report, reload, navigate, openChart, view }:
       ) : rates ? (
         // Outside ReportGate: the rates data is separate from the daily report.
         <Suspense fallback={<PageState kind="loading" title="載入中…" />}>
-          <RatesView navigate={navigate} openChart={openChart} />
+          <RatesView navigate={navigate} openChart={openChart} onDate={setRatesDay} />
         </Suspense>
       ) : (
         <ReportGate report={report} reload={reload}>

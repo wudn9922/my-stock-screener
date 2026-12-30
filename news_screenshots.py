@@ -33,6 +33,9 @@ NEWS_STATE_PATH = "docs/news/state.json"
 NEWS_RETENTION_DAYS = int(os.environ.get("NEWS_RETENTION_DAYS", "30"))
 # 同一來源連續失敗時，只在第 1 次和第 7 次補充診斷。
 NEWS_FAILURE_NOTICE_ATTEMPTS = (1, 7)
+# Skip entire scheduled attempts, not just the screenshot: the archive index can be unavailable too.
+BARRONS_PAUSE_AFTER_FAILURES = 2
+BARRONS_PROBE_INTERVAL = timedelta(hours=72)
 NEWS_FAILURE_DETAILS = {
     "archive-too-old": "近期存檔已過期",
     "archive-unavailable": "沒有可用存檔",
@@ -98,7 +101,19 @@ def detect_blocked_page(page, response):
     return None
 
 
-def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
+class ArchiveAccessRefused(RuntimeError):
+    pass
+
+
+def _check_archive_response(response, site):
+    # An actual refusal from the index is not the same as a non-200 *archived* row.
+    # Do not retry it, switch APIs or navigate to the publisher.
+    if site == "barrons.com" and response.status_code in (401, 403, 429):
+        raise ArchiveAccessRefused(f"Wayback 索引拒絕請求：HTTP {response.status_code}")
+    response.raise_for_status()
+
+
+def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None, probe=False):
     """
     用 CDX 選取期限內最新的 200 HTML 存檔，失敗時退回 available API。
 
@@ -109,6 +124,7 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
     if max_age_hours is None:
         max_age_hours = WAYBACK_MAX_AGE_HOURS
 
+    tries = 1 if probe else 3
     now = datetime.now(timezone.utc)
     cdx_params = {
         "url": site,
@@ -119,10 +135,10 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
     }
     # 不在伺服器端過濾狀態與 MIME，才能記錄跳過了幾筆較新的壞存檔及原因。
     cdx_rows = None
-    for attempt in range(1, 4):
+    for attempt in range(1, tries + 1):
         try:
             response = requests.get(WAYBACK_CDX_API, params=cdx_params, timeout=30)
-            response.raise_for_status()
+            _check_archive_response(response, site)
             data = response.json()
             if not isinstance(data, list) or (data and (
                 data[0] != ["timestamp", "statuscode", "mimetype"]
@@ -131,9 +147,11 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
                 raise ValueError("CDX 回傳格式錯誤")
             cdx_rows = data[1:]
             break
+        except ArchiveAccessRefused:
+            raise
         except Exception as e:
-            print(f"Wayback CDX 查詢第 {attempt}/3 次失敗：{e}")
-            if attempt < 3:
+            print(f"Wayback CDX 查詢第 {attempt}/{tries} 次失敗：{e}")
+            if attempt < tries:
                 time.sleep(5)
 
     captures = []
@@ -195,14 +213,14 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
     closest = None
     last_error = None
 
-    for attempt in range(1, 4):
+    for attempt in range(1, tries + 1):
         try:
             response = requests.get(
                 WAYBACK_AVAILABLE_API,
                 params=params,
                 timeout=30,
             )
-            response.raise_for_status()
+            _check_archive_response(response, site)
 
             data = response.json()
             closest = (
@@ -210,11 +228,13 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
             ).get("closest")
             break
 
+        except ArchiveAccessRefused:
+            raise
         except Exception as e:
             last_error = e
-            print(f"Wayback 查詢第 {attempt}/3 次失敗：{e}")
+            print(f"Wayback 查詢第 {attempt}/{tries} 次失敗：{e}")
 
-            if attempt < 3:
+            if attempt < tries:
                 time.sleep(5)
 
     if not closest:
@@ -249,7 +269,7 @@ def get_wayback_snapshot(site, page_url, max_age_hours=None, *, backup=None):
         exact = None
         try:
             response = requests.get(WAYBACK_AVAILABLE_API, params={**params, "url": page_url}, timeout=15)
-            response.raise_for_status()
+            _check_archive_response(response, site)
             exact = (response.json().get("archived_snapshots") or {}).get("closest")
             alternate = str(exact.get("timestamp", ""))
             alternate_time = datetime.strptime(alternate, "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
@@ -286,7 +306,7 @@ def _navigation_failure(reason):
         return "archive-too-old"
     if "Wayback 沒有" in reason or "Wayback 最近存檔不可用" in reason:
         return "archive-unavailable"
-    http = re.fullmatch(r"(?:回放請求失敗|網站回傳防機器人驗證頁)：HTTP ([45]\d{2})", reason)
+    http = re.fullmatch(r"(?:回放請求失敗|Wayback 索引拒絕請求|網站回傳防機器人驗證頁)：HTTP ([45]\d{2})", reason)
     if http:
         return {
             "401": "access-denied", "403": "access-denied",
@@ -304,13 +324,13 @@ def _navigation_failure(reason):
     return "capture-failed"
 
 
-def _navigate(page, page_url, snapshot_time, backup):
+def _navigate(page, page_url, snapshot_time, backup, *, probe=False):
     """Retry only transient Wayback transport failures, never denied pages."""
     for attempt in (1, 2):
         try:
             return page.goto(page_url, timeout=90000, wait_until="domcontentloaded"), snapshot_time
         except Exception as exc:
-            if not snapshot_time or attempt == 2 or _navigation_failure(str(exc)) == "capture-failed":
+            if probe or not snapshot_time or attempt == 2 or _navigation_failure(str(exc)) not in {"connection-reset", "timeout"}:
                 raise
             if backup:
                 page_url, snapshot_time = backup[0]
@@ -377,6 +397,10 @@ def prepare_news_items(captured_items, failures, now, state, news_dir=NEWS_DIR):
     for item in captured_items:
         entry = sources.setdefault(item["name"], {})
         digest = file_sha256(item["path"])
+        if item["name"] == "Barron's":
+            # A verified capture can be identical and therefore not published again.
+            entry["lastCaptureAt"] = now.isoformat()
+            entry["lastCaptureSnapshot"] = item.get("snapshot")
         if entry.get("sha256") == digest:
             print(f"{item['name']} 截圖與上次送出的相同，今日不重複發送。")
             no_news.append({"name": item["name"], "reason": "same", "streak": 0})
@@ -492,7 +516,23 @@ def publish_screenshots(captured_items):
         )
 
 
-def capture_and_upload_screenshots(state=None):
+def barrons_next_probe(entry):
+    """Uses existing published v1 state as well as new failures; skipped slots never advance the clock."""
+    if not isinstance(entry, dict):
+        return None
+    streak = entry.get("failStreak")
+    if not isinstance(streak, int) or streak <= 0 or (
+        streak < BARRONS_PAUSE_AFTER_FAILURES and entry.get("failureCode") not in {"access-denied", "replay-rate-limited"}
+    ):
+        return None
+    try:
+        failed = datetime.fromisoformat(entry["lastFailure"])
+        return failed + BARRONS_PROBE_INTERVAL if failed.tzinfo is not None else None
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
+def capture_and_upload_screenshots(state=None, *, now=None):
     """
     截取 WSJ 與 Barron's 首頁（向下捲動後），存成 JPEG。
 
@@ -526,6 +566,12 @@ def capture_and_upload_screenshots(state=None):
         },
     ]
 
+    now = now or datetime.now(timezone.utc)
+    next_probe = barrons_next_probe((state or {}).get("sources", {}).get("Barron's", {}))
+    if next_probe and next_probe > now:
+        targets = [t for t in targets if t["name"] != "Barron's"]
+        print(f"Barron's 截圖暫停；{next_probe.isoformat()} 後的既有排程才查公開存檔。")
+
     captured_items = []
     failures = []
 
@@ -549,14 +595,15 @@ def capture_and_upload_screenshots(state=None):
 
             for target in targets:
                 try:
+                    probe = target["name"] == "Barron's" and next_probe is not None
                     backup = []
                     page_url, snapshot_time = get_wayback_snapshot(
-                        target["wayback_site"], target["url"], backup=backup,
+                        target["wayback_site"], target["url"], backup=backup, probe=probe,
                     )
 
                     print(f"正在進入 {target['name']} 首頁...")
 
-                    response, snapshot_time = _navigate(page, page_url, snapshot_time, backup)
+                    response, snapshot_time = _navigate(page, page_url, snapshot_time, backup, probe=probe)
 
                     # 等候網頁主要內容及延遲載入區塊
                     page.wait_for_timeout(6000)
@@ -662,7 +709,7 @@ def capture_prepare_and_publish(now=None):
     """
     now = now or datetime.now(timezone.utc)
     state = load_news_state()
-    captured_items, failures = capture_and_upload_screenshots(state)
+    captured_items, failures = capture_and_upload_screenshots(state, now=now)
     for failure in failures:
         print(
             f"::warning title={failure['name']} 截圖失敗::"

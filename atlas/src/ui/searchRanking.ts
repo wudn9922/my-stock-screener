@@ -25,3 +25,25 @@ export function matchLocalSymbols(query: string, symbols: readonly LocalSymbol[]
     .slice(0, limit)
     .map((entry) => entry.item);
 }
+
+/** Landing suggestions are personal, deterministic and never duplicate a recently opened listing. */
+export function idleSearchGroups(
+  recents: readonly LocalSymbol[], lists: readonly (readonly string[])[], directory: readonly LocalSymbol[],
+) {
+  const seen = new Set<string>();
+  const recent: LocalSymbol[] = [];
+  for (const row of recents) {
+    if (seen.has(row.symbol)) continue;
+    seen.add(row.symbol);
+    recent.push(row);
+    if (recent.length === 5) break;
+  }
+  const favorites: LocalSymbol[] = [];
+  for (const list of lists) for (const symbol of list) {
+    if (seen.has(symbol)) continue;
+    seen.add(symbol);
+    favorites.push({ symbol, name: directory.find(row => row.symbol === symbol)?.name ?? symbol });
+    if (favorites.length === 5) return { recent, favorites };
+  }
+  return { recent, favorites };
+}

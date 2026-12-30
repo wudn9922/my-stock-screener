@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import requests
 
 from breakout_alert import drawing_alerts
+from breakout_alert.volume_forecast import VolumeForecast
 from breakout_alert.web_push import (
     PUSH_TIMEOUT_SECONDS,
     Delivery,
@@ -32,7 +33,8 @@ ENV = {
 }
 BREAKOUT = dict(
     ticker="2330.TW", display_name="台積電", group_name="台股權值", ma_period=20, ma_value=1000,
-    ma_values={"20": 1000}, price=1050, volume_ratio=1.35, direction="breakout_up", session_date="2026-12-17", session_market="TW",
+    ma_values={"20": 1000}, price=1050, volume_ratio=1.35, direction="breakout_up",
+    volume_forecast=VolumeForecast(rvol20=1.35, valid_days=20, market="TW", continuous_only=True), session_date="2026-12-17", session_market="TW",
 )
 
 
@@ -168,10 +170,19 @@ class WebPushTests(unittest.TestCase):
             "action": "push.notifyStable",
             "line_user_id": USER,
             "title": "🚨 2330.TW 台積電 向上突破 MA20",
-            "body": "現價 1,050.00（距 MA20 +5.00%）｜量比 1.35",
+            "body": "現價 1,050.00（距 MA20 +5.00%）｜20日同期 1.35 倍（不含集合競價）",
             "url": "https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&tf=1D&symbol=2330.TW",
             "tag": "2330.TW:ma20",
+            "volume": {"symbol": "2330.TW", "text": "20日同期 1.35 倍（不含集合競價）"},
         })
+
+    def test_only_taiwan_stocks_mark_the_volume_text_the_owner_may_get_replaced(self):
+        for forecast in (BREAKOUT["volume_forecast"], None):
+            message = breakout_message(**{**BREAKOUT, "volume_forecast": forecast})
+            self.assertTrue(message["body"].endswith(message["volume"]["text"]))
+            self.assertEqual(bool(message["volume"]["text"]), forecast is not None)
+        for ticker in ("NVDA", "^TWII", "0050.TW"):
+            self.assertNotIn("volume", breakout_message(**{**BREAKOUT, "ticker": ticker, "volume_forecast": None}))
 
     def test_push_survives_discord_false_or_exception_without_exposing_error(self):
         for discord in (FakeDiscord(sent=False), FakeDiscord(error=RuntimeError("fixture-private-error"))):
@@ -227,7 +238,7 @@ class WebPushTests(unittest.TestCase):
 
     def test_messages_encode_symbols_and_use_drawing_timeframe(self):
         self.assertEqual(push_chart_url("^TWII"), "https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&tf=1D&symbol=%5ETWII")
-        down = breakout_message(**{**BREAKOUT, "direction": "breakout_down", "display_name": "", "volume_ratio": None})
+        down = breakout_message(**{**BREAKOUT, "direction": "breakout_down", "display_name": "", "volume_forecast": None})
         self.assertEqual(down["title"], "⚠️ 2330.TW 向下跌破 MA20")
         self.assertEqual(down["body"], "現價 1,050.00（距 MA20 +5.00%）")
         line = drawing_message(ticker="NVDA", symbol="NVDA", display_name="NVIDIA", label="水平線", level=180,

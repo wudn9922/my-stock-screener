@@ -9,6 +9,7 @@ import {
 import { useCompactLayout } from './useCompactLayout';
 import { TimeChart, type ChartLine, type ChartScale } from './rates/TimeChart';
 import { expiredWarningSummary } from './marketPresentation';
+import { RetailLeverageLine } from './RetailLeverageLine';
 import { SignalTile } from './SignalOverview';
 import { signalCardId } from './signalOverviewSlot';
 import './breakoutWarning.css';
@@ -280,5 +281,6 @@ export function BreakoutWarningCard({ market }: { market: 'tw' | 'us' }) {
     <h2>突破達成率警示 <small>{market === 'tw' ? '台股' : '美股'}</small></h2>
     {ready ? <WarningBody key={market} data={result.data!} market={report} marketKey={market} />
       : <p className="muted-text" role="status">{result?.error ?? (result ? '此市場的突破達成率警示尚未產生。' : '正在載入突破達成率警示…')}</p>}
+    {ready && market === 'tw' && <RetailLeverageLine />}
   </section>;
 }

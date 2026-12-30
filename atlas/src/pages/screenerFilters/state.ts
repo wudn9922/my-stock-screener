@@ -1,5 +1,6 @@
 import { LT_VOLUME } from '../screenerLabels';
 import ambushV2 from '../../../../config/ambush-v2.json' with { type: 'json' };
+import type { ChartPatterns, PatternFilter } from '../../report/chartPatterns';
 import type { InsiderBuys } from '../../report/insiderBuys';
 import type { MonthlyRevenueFile } from '../../report/monthlyRevenue';
 import type { GroupItem } from '../../report/schema';
@@ -85,6 +86,8 @@ export interface FilterState {
   dayVol?: number | null;
   amt?: number | null;
   insiderCluster?: boolean;
+  /** K 線型態 of the last close; null/absent means unrestricted. */
+  kp?: PatternFilter | null;
   fq?: 'partial' | 'good' | null;
   fqeps?: boolean;
   /** ATR% ≤ N (metrics.atrPct); optional for saved conditions, null/absent means unrestricted. */
@@ -231,8 +234,8 @@ export interface FixedScreenerMa {
 }
 export type FixedScreenerMas = Readonly<Record<string, FixedScreenerMa>>;
 
-export type FilterKey = VolatilityKey | 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'dayVol' | 'amt' | 'fq' | 'fqeps' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3' | 'insiderCluster';
-export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'dayVol', 'amt', 'fq', 'fqeps', ...VOLATILITY_FILTERS.map(({ key }) => key), 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3', 'insiderCluster'];
+export type FilterKey = VolatilityKey | 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'dayVol' | 'amt' | 'fq' | 'fqeps' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3' | 'insiderCluster' | 'kp';
+export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'dayVol', 'amt', 'fq', 'fqeps', ...VOLATILITY_FILTERS.map(({ key }) => key), 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3', 'insiderCluster', 'kp'];
 /** SMA distances are no longer a filter, but the trend flags still need them; their availability is tracked too. */
 export type TrendMaKey = 'ma20' | 'ma50' | 'ma200';
 
@@ -246,6 +249,8 @@ export interface FilterContext {
   growth?: GrowthFile | null;
   monthlyRevenue?: MonthlyRevenueFile | null;
   insiderBuys?: InsiderBuys | null;
+  /** Undefined while loading; null when unavailable. */
+  chartPatterns?: ChartPatterns | null;
   /** True while the growth data is being fetched. */
   growthLoading?: boolean;
   /** Undefined while loading; null when the valuation market file could not be read. */

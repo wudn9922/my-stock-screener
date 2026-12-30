@@ -392,7 +392,7 @@ def warrant_publication_issue(fetch, now):
 
 PUBLISHED_ARTIFACTS = {
     'financials-index': ('財報歷史索引', 'docs/report/financials/index.json', {1}, 'items', timedelta(days=7)),
-    'ma-index': ('建議均線索引', 'docs/report/ma-selector/index.json', {2, 3}, None, timedelta(days=35)),
+    'ma-index': ('建議均線索引', 'docs/report/ma-selector/index.json', {2, 3, 4, 5}, None, timedelta(days=35)),
     'pe-stress': ('保守本益比壓力測試快照', 'docs/report/conservative-pe-stress.json', {1}, 'rows', timedelta(days=4)),
 }
 
@@ -501,6 +501,25 @@ def daily_report_issue(runs, now):
 
 
 DELIVERY_ISSUE = 'external-delivery'
+
+
+def cross_check_issues(status, previous):
+    """
+    {key: summary} for figures that suddenly contradict each other in more stocks (statement_crosscheck.py). Told once
+    per rise: a key an earlier notice holds is left out, and the end of a rise is no recovery worth a message.
+    """
+    document = status.get('statementCrossCheck') if isinstance(status, dict) else None
+    problems = previous.get('problems') if isinstance(previous, dict) else None
+    known = problems if isinstance(problems, dict) else {}
+    result = {}
+    for item in (document.get('checks') or []) if isinstance(document, dict) else []:
+        alert = item.get('alert') if isinstance(item, dict) else None
+        if not isinstance(alert, dict) or not iso_day(alert.get('since')):
+            continue
+        key = f"statement-check:{item.get('id')}:{alert['since']}"
+        if key not in known:
+            result[key] = f"{item.get('label')}：從 {alert.get('from')} 檔變成 {item.get('off')} 檔，請看網站「資料狀態」的數字核對"
+    return result
 
 
 def external_delivery_issue(observations):
@@ -689,6 +708,7 @@ def main(argv=None):
     issues.update(report_issues)
     checked.update(report_checked)
     previous = read_json(args.state_dir / 'state.json')
+    issues.update(cross_check_issues(github_json(repo, ref, 'docs/report/data-status.json', token), previous))
     today = now.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
     fetch = scheduled_workflow_guard.github_request(repo, token)
     warrant_issues, warrant_checked = warrant_publication_issue(fetch, now)

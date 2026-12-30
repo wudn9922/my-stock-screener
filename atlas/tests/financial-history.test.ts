@@ -109,7 +109,8 @@ describe('parseFinancials', () => {
     expect(data.annual.end).toEqual(['2021-12-31', '2022-12-31', '2023-12-31']);
     // The later duplicate of 2023-12-31 wins.
     expect(data.annual.values.revenue).toEqual([80, 90, 110]);
-    expect(data.annual.values.capex).toEqual([4, 3, 6]);
+    // Loading a file no longer turns a signed raw value into an assumed outflow.
+    expect(data.annual.values.capex).toEqual([4, 3, -6]);
     expect(data.annual.values.netIncome).toEqual([8, 9, null]);
     expect(data.annual.fy).toEqual([2021, 2022, 2023]);
     expect(data.annual.src).toEqual(['sec', 'yahoo', 'sec']);

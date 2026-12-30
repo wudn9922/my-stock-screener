@@ -57,6 +57,9 @@ test('chart header P/E uses the restated trailing EPS (5.74, not the reported 6.
   await mockMarketLogin(page); // quotes come from market-chart, which needs a LINE login
   await mockSite(page);
   await routeFile(page);
+  await page.route('**/audits/financials/basis-review-symbols.json', route => route.fulfill({
+    json: { version: 1, checkedOn: '2026-11-22', symbols: { '2755.TWO': { count: 2, latest: '2023-12-31' } } },
+  }));
   const tw = {
     ...valuation.TW,
     items: { ...valuation.TW.items, '2755.TWO': { epsTtm: 6.42, epsAnnual: 6.44, fiscalYear: 2025, exchangePeTtm: 12.3, epsTtmCalculated: 5.7437, epsTtmCalculation: 'restated', epsAnnualRestated: 5.1666, epsNote: '本益比以目前股數的還原 EPS（依配股追溯調整）計算：近四季 EPS 公告 6.42 → 還原 5.74；2025 年 EPS 公告 6.44 → 還原 5.17', asOf: '2026-10-07', source: 'TPEx' } },
@@ -73,6 +76,7 @@ test('chart header P/E uses the restated trailing EPS (5.74, not the reported 6.
   await expect(valuationBox).not.toContainText('12.3');
   await page.getByTestId('valuation-help-toggle').click();
   await expect(page.getByTestId('valuation-eps-note')).toContainText('近四季 EPS 公告 6.42 → 還原 5.74');
+  await expect(page.getByTestId('valuation-basis-review')).toHaveText('EPS 待核對：歷史財報有 2 期尚待確認（最近一期 2023-12-31）。');
   if (testInfo.project.name === 'iphone-webkit') {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: testInfo.outputPath('tw-pe-restated-390.png') });

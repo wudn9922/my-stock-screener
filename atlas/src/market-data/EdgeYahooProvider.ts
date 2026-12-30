@@ -1,5 +1,5 @@
 import { fugleVolumeEvidence, isTwForecastSymbol, isForecastSymbol, yahooVolumeEvidence } from './volumeForecastFeed';
-import { usGridStart } from './usIntradayGrid';
+import { usGridMinutes, usGridStart } from './usIntradayGrid';
 import { annotateRealtime, supportsTwRealtime, realtimeMeta } from './twRealtime';
 import { indexZone } from './foreignIndex';
 import {
@@ -20,10 +20,12 @@ import {
   normalizeYahooCalendarResponse,
   normalizeYahooEvents,
   normalizeYahooResponse,
+  normalizeYahooHourlyResponse,
   YAHOO_SOURCE,
 } from './YahooNormalizer';
 import { EDGE_YAHOO_SOURCE } from './YahooSource';
-import { isIndexSymbol, SESSION_CLOSE_SOURCE_QUALIFIER } from './MarketProfile';
+import { marketCalendar } from './MarketCalendar';
+import { isIndexSymbol, SESSION_CLOSE_SOURCE_QUALIFIER, US_SYMBOL_REGEX } from './MarketProfile';
 import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess, type MarketProxyAccess } from './marketProxyAccess';
 
 /** User-facing provenance of every result served through the Supabase `market-chart` function. */
@@ -353,6 +355,24 @@ export class EdgeYahooProvider implements MarketDataProvider {
 
   private async nativeBars(symbol: string, timeframe: Exclude<YahooTimeframe, '1W' | '1M'>, signal?: AbortSignal): Promise<BarResult> {
     const { entry } = await this.fetchRaw(symbol, timeframe, signal);
+    const token = this.access.token();
+    // The app starts its calendar read independently. A faster raw-cache hit must not
+    // turn a known historical half-day into a guess; do not start a new request here.
+    if (usGridMinutes(timeframe) && US_SYMBOL_REGEX.test(symbol) && getMarketProfile(symbol).market === 'US' && marketCalendar.pendingRead)
+      await marketCalendar.pendingRead;
+    signal?.throwIfAborted();
+    if (timeframe === '1H') {
+      try {
+        const result = await normalizeYahooHourlyResponse(entry.raw, entry.retrievedAt, symbol,
+          async () => (await this.fetchRaw(symbol, '30m', signal)).entry.raw);
+        signal?.throwIfAborted();
+        if (token !== this.access.token()) throw new DOMException('Account changed', 'AbortError');
+        return result;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') throw err;
+        return this.validated(symbol, () => { throw err; });
+      }
+    }
     return this.validated(symbol, () => normalizeYahooResponse(entry.raw, entry.retrievedAt, timeframe, symbol));
   }
 

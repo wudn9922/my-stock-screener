@@ -119,6 +119,9 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   // https://www.mexc.com/announcements/new-listings?page=258
   ['AMDLSTOCK', 'AMDL'], ['CISTOCK', 'CI'], ['MAGSSTOCK', 'MAGS'], ['MDLNSTOCK', 'MDLN'],
   ['NIOSTOCK', 'NIO'], ['SSPCSTOCK', 'SSPC'],
+  // AT&T: the base asset of this contract is AT&T Inc. (NYSE:T).
+  // https://defillama.com/rwa/perps/contract/mexc:tstock_usdt
+  ['TSTOCK', 'T'],
   // Exact contracts from the MEXC futures listings:
   // https://www.mexc.com/futures/PYPLSTOCK_USDT
   // https://www.mexc.com/futures/IWM_USDT
@@ -189,6 +192,17 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   // ARGXSTOCK deliberately remains unmapped: both Nasdaq ADSs and Brussels ordinary
   // shares use ARGX; the MEXC listing has not established which market is referenced.
   ['LAESSTOCK', 'LAES'], ['QBTSSTOCK', 'QBTS'],
+  // Confirmed ordinary shares: exact MEXC href, company and US listing agree.
+  // https://www.mexc.com/announcements/article/first-in-market-17827791540446 (Wolfspeed, NYSE:WOLF)
+  // https://www.mexc.com/announcements/article/first-in-market-17827791540466 (Tenable, Nasdaq:TENB)
+  // https://www.mexc.com/announcements/article/first-in-market-17827791540341 (ATI Inc., NYSE:ATI)
+  ['WOLFSTOCK', 'WOLF'], ['TENBSTOCK', 'TENB'], ['ATISTOCK', 'ATI'],
+  // Dec 14–16 ETF trading-table hrefs. These are the exact bare futures IDs,
+  // not the same-named spot coins; IVV keeps Atlas's existing S&P 500 view.
+  // https://www.mexc.com/announcements/article/first-in-market-17827791540341 (KRE)
+  // https://www.mexc.com/announcements/article/mexc-to-list-vxus-stock-futures-on-dec-15-17827791540379
+  // https://www.mexc.com/announcements/article/mexc-to-list-ivv-stock-futures-on-dec-16-17827791540392
+  ['KRE', 'KRE'], ['VXUS', 'VXUS'], ['IVV', 'IVV'],
   // TWSE/TPEx primary shares named in the MEXC listings (not US ADR substitutes).
   // https://www.mexc.com/announcements/article/first-in-market-17827791538885
   // https://www.mexc.com/announcements/article/first-in-market-17827791538949
@@ -197,6 +211,12 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   ['KINSUSSTOCK', '3189.TW'], ['YAGEOSTOCK', '2327.TW'], ['NANYAPLSTSTOCK', '1303.TW'],
   ['NANYAPCBSTOCK', '8046.TW'], ['ZHENDINGSTOCK', '4958.TW'], ['AVCSTOCK', '3017.TW'],
   ['INNOLUXSTOCK', '3481.TW'], ['GOLDCIRSTOCK', '2368.TW'], ['TUCSTOCK', '6274.TWO'],
+  // MEXC tags each as a Taiwan stock, and its price matched that day's close at the USD/TWD rate within 2%
+  // (2026-12-25; e.g. TSMC 64.25 × 32.984 = 2,119 against 2,120, so not the US ADR).
+  ['TSMCSTOCK', '2330.TW'], ['MEDIATEKSTOCK', '2454.TW'], ['FOXCONNSTOCK', '2317.TW'],
+  ['DELTAELECSTOCK', '2308.TW'], ['ASESTOCK', '3711.TW'], ['NANYATECHSTOCK', '2408.TW'],
+  ['WINBONDSTOCK', '2344.TW'], ['ALCHIPSTOCK', '3661.TW'], ['GUCSTOCK', '3443.TW'],
+  ['BIZLINKSTOCK', '3665.TW'], ['ELITEMATSTOCK', '2383.TW'],
 ]);
 
 export function mexcUnderlying(market: 'spot' | 'futures', pair: string): string | null {

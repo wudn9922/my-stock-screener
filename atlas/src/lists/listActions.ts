@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { AppStore } from '../app/AppStore';
 import { accessState } from '../auth/access';
 import { getStorageContextKey, userStorage } from '../auth/storage';
@@ -7,9 +7,12 @@ import { saveStockParameters } from '../cloud/saveStockParameters';
 import { settingsApi, type ParameterGroup, type ParameterStock } from '../cloud/settingsApi';
 import { stockParameterRows } from '../cloud/stockParameters';
 import { stockParametersChanged } from '../cloud/useStockParameters';
+import { isIndexSymbol } from '../market-data/MarketProfile';
 import { fetchMaRecommendation, recommendedPeriods } from '../report/maRecommendation';
 import { UNIVERSE_GROUP_KEYS } from '../report/universe';
 import { createWatchlist, type SavedWatchlist } from '../watchlists/model';
+import type { CloudWatchlist } from '../watchlists/cloud';
+import { cloudRestoreSession } from '../watchlists/restore';
 import { watchlistStore } from '../watchlists/store';
 import { watchlistCloudSync } from '../watchlists/sync';
 import {
@@ -54,6 +57,8 @@ export function useKnownCustomGroupCount() {
 const recommendations = new Map<string, Promise<number[] | null>>();
 /** The 「建議均線」 file for this symbol (the same ma-selector JSON the chart card reads), cached per page load. */
 export function recommendedMas(symbol: string): Promise<number[] | null> {
+  // Lists keep their own defaults for indices and assets: those picks are not validated yet.
+  if (isIndexSymbol(symbol)) return Promise.resolve(null);
   let pending = recommendations.get(symbol);
   if (!pending) {
     pending = fetchMaRecommendation(symbol).then((result) => (result.status === 'ok' ? recommendedPeriods(result.data) : null)).catch(() => null);
@@ -147,10 +152,55 @@ export async function deleteList(list: UnifiedList): Promise<void> {
     return;
   }
   if (list.watchlistId) {
+    const context = getStorageContextKey();
+    const access = accessState.getSnapshot();
     await watchlistCloudSync(watchlistStore()).remove(list.watchlistId);
+    if (context === getStorageContextKey() && access.storageMode === 'cloud' && access.userId)
+      cloudRestoreSession.forget(access.userId, list.watchlistId);
     return;
   }
   throw new Error('此清單不能刪除。');
+}
+
+type CatalogResult = { context: string; attempt: number } & (
+  { rows: CloudWatchlist[]; error?: never } | { error: string; rows?: never }
+);
+
+/** List reads are private to this open manager/auth epoch. Opening the catalog is
+ * read-only: linking/restoring a remote definition must remain an explicit action. */
+export function useCloudListCatalog(active: boolean) {
+  const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
+  const allowed = access.ready && access.settled && access.storageMode === 'cloud' && !!access.userId;
+  const context = getStorageContextKey();
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<CatalogResult>();
+  const request = useRef<{ context: string; attempt: number; rows: Promise<CloudWatchlist[]> } | null>(null);
+  useEffect(() => {
+    if (!allowed) { request.current = null; return; }
+    if (!active) return;
+    let current = true;
+    if (!request.current || request.current.context !== context || request.current.attempt !== attempt) {
+      const rows = settingsApi<CloudWatchlist[]>('watchlists.list', {}, undefined, context)
+        .then(value => {
+          if (!Array.isArray(value) || value.some(row => !row || typeof row.id !== 'string' || typeof row.updated_at !== 'string'))
+            throw new Error('清單資料格式無法辨識。');
+          return value;
+        });
+      request.current = { context, attempt, rows };
+    }
+    void request.current.rows.then(rows => {
+      if (current && context === getStorageContextKey()) setResult({ context, attempt, rows });
+    }, error => {
+      if (current && context === getStorageContextKey()) setResult({
+        context, attempt, error: error instanceof Error ? error.message : '連線暫時失敗。',
+      });
+    });
+    return () => { current = false; };
+  }, [active, allowed, context, attempt]);
+  // Hide the previous identity's rows in the same render, not after a cleanup effect.
+  const own = allowed && result?.context === context && result.attempt === attempt ? result : undefined;
+  return { allowed, context, userId: access.userId, loading: allowed && !own, rows: own?.rows ?? [], error: own?.error,
+    retry: () => { if (own?.error && context === getStorageContextKey()) setAttempt(n => n + 1); } };
 }
 
 /** Groups, stock rows, saved watchlists and (when given) chart favourites as one list set for this account. */

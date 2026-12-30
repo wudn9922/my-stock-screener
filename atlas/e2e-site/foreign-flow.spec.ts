@@ -1,7 +1,7 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { researchFixtureBody } from './research-fixtures';
-import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
+import { accessEnvelope, DEVICE_USER_ID, SECOND_USER_ID, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { dailyBars, mockSite, yahooChart } from './mocks';
 import { restoreViewRange } from '../src/chart/ChartPreferences';
 import { expectForeignChartAboveDock, settleLayout } from './layout';
@@ -13,8 +13,7 @@ test.use({ screenshot: 'off' });
 
 const candlePrice = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-// The default NO_LIVE_QUOTES fixture lacks a row, which is not an access
-// decision. Return a valid quote without a listedFlow grant for this symbol.
+// A normal quote may be returned without a flow grant; only the separate flow response decides access.
 async function mockPublicListedQuote(page: Page) {
   await page.route('**/market-chart?quotes=2330.TW', route => route.fulfill({
     json: { results: { '2330.TW': yahooChart('2330.TW', '1d') }, errors: {} },
@@ -235,9 +234,9 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     await expect(header).toContainText(`O ${sample.open}`);
   }
   await pickFlowTimeframe(page, '1W', isMobile);
-  await expect(flow).toHaveCount(0);
+  await expect(paneLegend).toContainText('外資（週）');
   await pickFlowTimeframe(page, '1M', isMobile);
-  await expect(flow).toHaveCount(0);
+  await expect(paneLegend).toContainText('外資（月）');
   await switchStock(page, '2330.TW');
   // The ticker appears before the listed stock and fixed dock have settled.
   // Prove this is the new stock's daily chart and that its pane was mounted.
@@ -245,7 +244,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await expect(flow).toBeVisible();
   await expect(page.getByRole('dialog', { name: '搜尋股票' })).toBeHidden();
   await pickFlowTimeframe(page, '1W', isMobile);
-  await expect(flow).toHaveCount(0);
+  await expect(flow).toContainText('授權待確認');
   await pickFlowTimeframe(page, '1D', isMobile);
   await expect(flow).toBeVisible();
   await openForeignDetails(flow);
@@ -854,7 +853,7 @@ test('[foreign-flow] official total shares use the existing pane and keep dates 
   await expect(flow).not.toContainText('1,040,103');
 });
 
-// The first chart request is asynchronous and precedes the personal series.
+// Observe the personal endpoint directly; quotes are an independent feed.
 async function openPersonalChart(page: Page) {
   await page.route('**/market-chart?quotes=*', route => {
     const symbols = new URL(route.request().url()).searchParams.get('quotes')!.split(',');
@@ -914,10 +913,11 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
     await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[i]!.replaceAll('-', '/')} 外資 ${amount} · 持股 80,10${i} 張`);
   }
   await page.getByRole('button', { name: '週期 1W', exact: true }).click();
-  await expect(region).toHaveCount(0);
+  await expect(region.locator('.foreign-pane-readout')).toContainText('2026/10/05 外資（週）');
+  await expect(panes).toHaveCount(2); // price with volume, paired flow/holding
   await page.getByRole('button', { name: '週期 1M', exact: true }).click();
-  await expect(region).toHaveCount(0);
-  await expect(panes).toHaveCount(1);
+  await expect(region.locator('.foreign-pane-readout')).toContainText('2026/10 外資（月）');
+  await expect(panes).toHaveCount(2);
   for (const tf of ['5m', '15m', '30m', '1H']) {
     await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
     await expect(region).toHaveCount(0);
@@ -972,6 +972,38 @@ test('[foreign-flow] B18 K1: licensed flow caption fits a line without repeating
         expect(box.height).toBeLessThanOrEqual(17);
       }
     }
+  } finally { await page.close(); }
+});
+
+test('[foreign-flow] on a phone the listed holding line stays below the readout in its pane', async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL, deviceScaleFactor: 1, viewport: { width: 390, height: 844 } });
+  try {
+    await mockDeviceAccount(page);
+    await mockSite(page);
+    const days = dailyBars('2330.TW').slice(-200).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+    // The highest holdings are the latest ones, to the right of the readout's text.
+    await page.route('**/market-chart?listedFlow=2330.TW', route => route.fulfill({ json: {
+      symbol: '2330.TW', status: 'ok',
+      flow: days.map((date, i) => ({ date, net: i % 2 ? 9502000 : -9502000 })),
+      holdings: days.map((date, i) => ({ date, count: i < 160 ? 17000000000 : 18000000000, pct: 67.39 })),
+    } }));
+    await openPersonalChart(page);
+    await expect(page.getByRole('region', { name: '外資買賣超' }).locator('.foreign-pane-readout')).toContainText('持股');
+    await settleLayout(page);
+    const lineTop = () => page.locator('[data-atlas-pane="foreign"]').evaluate(row => {
+      let top = Infinity;
+      for (const canvas of row.querySelectorAll<HTMLCanvasElement>('td:nth-child(2) canvas')) {
+        const left = Math.floor(canvas.width * .88), width = canvas.width - left;
+        const { data } = canvas.getContext('2d')!.getImageData(left, 0, width, canvas.height);
+        for (let i = 0; i < data.length; i += 4) {
+          // Only the holding line is this blue; grid lines are far darker.
+          if (data[i + 3]! > 200 && data[i + 2]! > 200 && data[i + 2]! - data[i]! > 80) top = Math.min(top, Math.floor(i / 4 / width) / canvas.height);
+        }
+      }
+      return top;
+    });
+    await expect.poll(lineTop).toBeLessThan(1);
+    expect(await lineTop()).toBeGreaterThan(.28);
   } finally { await page.close(); }
 });
 
@@ -1042,7 +1074,9 @@ test('[foreign-flow] quota and empty do not appear as zero; hidden listed indica
   if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '管理指標', exact: true }).click();
   await control.uncheck();
   await expect(flow).toHaveCount(0);
-  await page.reload();
+  // A document reload alone is not a mounted, signed-in chart. Wait for its own
+  // fresh quote, not the private request the disabled indicator must never send.
+  await Promise.all([page.waitForResponse('**/market-chart?quotes=*'), page.reload()]);
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await expect(flow).toHaveCount(0);
   expect(requests).toBe(2);
@@ -1076,7 +1110,7 @@ test('[foreign-flow] a signed-out visitor cannot inherit the previous private ch
   expect(queries).toBe(1);
 });
 
-test('[foreign-flow] pending quote and listed payload never flash denial; errors are not permissions', async ({ page }) => {
+test('[foreign-flow] a slow or failed quote cannot delay listed data or announce a false denial', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockSite(page);
   await page.addInitScript(() => {
@@ -1091,30 +1125,112 @@ test('[foreign-flow] pending quote and listed payload never flash denial; errors
   const quoteReady = new Promise<void>(resolve => { releaseQuote = resolve; });
   const flowReady = new Promise<void>(resolve => { releaseFlow = resolve; });
   await page.route('**/market-chart?quotes=*', async route => {
-    const symbols = new URL(route.request().url()).searchParams.get('quotes')!.split(',');
-    if (symbols.includes('2317.TW')) return route.fulfill({ status: 500, json: {} });
     await quoteReady;
-    return route.fulfill({ json: { listedFlow: true, errors: {},
-      results: Object.fromEntries(symbols.map(symbol => [symbol, yahooChart(symbol, '1d')])) } });
+    return route.fulfill({ status: 500, json: {} });
   });
   await page.route('**/market-chart?listedFlow=*', async route => {
+    const symbol = new URL(route.request().url()).searchParams.get('listedFlow')!;
     await flowReady;
-    return route.fulfill({ json: { symbol: '2330.TW', status: 'empty' } });
+    return route.fulfill({ json: { symbol, status: 'ok', flow: [
+      { date: '2026-10-08', net: symbol === '2330.TW' ? 12345000 : 23000 },
+    ], holdings: [] } });
   });
   const flow = page.getByRole('region', { name: '外資買賣超' });
-  const loading = flow.getByRole('status');
-  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-  await expect(loading).toHaveText('上市外資買賣超載入中…');
-  const pending = page.waitForRequest('**/market-chart?listedFlow=2330.TW');
-  releaseQuote();
-  await pending;
-  await expect(loading).toHaveText('上市外資買賣超載入中…');
-  releaseFlow();
-  await expect(flow).toContainText('期間無外資買賣超紀錄');
+  try {
+    await Promise.all([
+      page.waitForRequest('**/market-chart?quotes=*'),
+      page.waitForRequest('**/market-chart?listedFlow=2330.TW'),
+      page.goto('./?page=chart&symbol=2330.TW&tf=1D'),
+    ]);
+    await expect(flow.getByRole('status')).toHaveText('上市外資買賣超載入中…');
+    releaseFlow();
+    await expect(flow.locator('.foreign-pane-readout')).toContainText('+12,345 張');
+    const failed = page.waitForResponse(r => r.url().includes('market-chart?quotes=') && r.status() === 500);
+    releaseQuote();
+    await failed;
+    await expect(flow.locator('.foreign-pane-readout')).toContainText('+12,345 張');
+    await switchStock(page, '2317.TW');
+    await expect(flow.locator('.foreign-pane-readout')).toContainText('+23 張');
+    await expect(flow).not.toContainText('12,345');
+    await expect(page.locator('html')).not.toHaveAttribute('data-denial-seen', 'true');
+  } finally { releaseQuote(); releaseFlow(); }
+});
+
+test('[foreign-flow] a denial follows the signed-in account across stocks, not the next account', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  await page.route('**/functions/v1/user-settings', route => {
+    const body = route.request().postDataJSON();
+    if (body.action !== 'access.get') return route.fallback();
+    return route.fulfill({ json: accessEnvelope(body.idToken === 'token-B' ? SECOND_USER_ID : DEVICE_USER_ID) });
+  });
+  const calls: string[] = [];
+  let releaseB!: () => void;
+  const answerB = new Promise<void>(resolve => { releaseB = resolve; });
+  await page.route('**/market-chart?listedFlow=*', async route => {
+    const symbol = new URL(route.request().url()).searchParams.get('listedFlow')!;
+    const token = route.request().headers()['x-atlas-token'];
+    calls.push(token + ':' + symbol);
+    if (token === 'token-B') {
+      await answerB;
+      return route.fulfill({ status: 403, json: { status: 'denied' } });
+    }
+    return route.fulfill({ json: { symbol, status: 'ok', flow: [{ date: '2026-10-08', net: 65432000 }], holdings: [] } });
+  });
+  const identity = (id: string, token: string) => page.evaluate(([id, token]) => {
+    const session = window as unknown as { __lineAccount: string; __lineToken: string };
+    session.__lineAccount = id; session.__lineToken = token;
+    window.dispatchEvent(new Event('focus'));
+  }, [id, token] as const);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  try {
+    // Establish A's real response and chart before checking its readout or changing
+    // identity. A document load alone can precede the lazy chart and pane.
+    await Promise.all([page.waitForResponse('**/market-chart?listedFlow=2330.TW'), page.goto('./?page=chart&symbol=2330.TW&tf=1D')]);
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+    await expect(flow.locator('.foreign-pane-readout')).toContainText('+65,432 張');
+    await Promise.all([page.waitForRequest('**/market-chart?listedFlow=2330.TW'), identity(SECOND_USER_ID, 'token-B')]);
+    await expect(flow.getByRole('status')).toHaveText('上市外資買賣超載入中…');
+    await expect(flow).not.toContainText('65,432');
+    await expect(page.getByTestId('chart').locator('[data-atlas-pane="foreign"]')).toHaveCount(0);
+    releaseB();
+    await expect(flow).toContainText('授權待確認');
+    await switchStock(page, '2317.TW');
+    await expect(flow).toContainText('授權待確認');
+    await switchStock(page, '2454.TW');
+    await expect(flow).toContainText('授權待確認');
+    expect(calls).toEqual(['test-token:2330.TW', 'token-B:2330.TW']);
+    await identity(DEVICE_USER_ID, 'test-token');
+    await expect(flow.locator('.foreign-pane-readout')).toContainText('+65,432 張');
+    expect(calls).toEqual(['test-token:2330.TW', 'token-B:2330.TW', 'test-token:2454.TW']);
+  } finally { releaseB(); }
+});
+
+test('[foreign-flow] a private endpoint 401 shows the permission notice without retry', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  let calls = 0;
+  await page.route('**/market-chart?listedFlow=*', route => {
+    calls++;
+    return route.fulfill({ status: 401, json: { code: 'LOGIN_REQUIRED' } });
+  });
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  const [refused] = await Promise.all([page.waitForResponse('**/market-chart?listedFlow=2330.TW'), page.goto('./?page=chart&symbol=2330.TW&tf=1D')]);
+  expect(refused.status()).toBe(401);
+  await expect(flow).toContainText('授權待確認');
+  await expect(flow.getByRole('button', { name: '重試' })).toHaveCount(0);
   await switchStock(page, '2317.TW');
-  await expect(flow).toContainText('上市外資買賣超暫時無法讀取');
-  await expect(flow).not.toContainText('FinMind');
-  await expect(page.locator('html')).not.toHaveAttribute('data-denial-seen', 'true');
+  await expect(flow).toContainText('授權待確認');
+  expect(calls).toBe(1);
+});
+
+test('[foreign-flow] a fresh signed-out chart sends no private request', async ({ page }) => {
+  await mockSite(page);
+  const calls: string[] = [];
+  page.on('request', req => { if (new URL(req.url()).searchParams.has('listedFlow')) calls.push(req.url()); });
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1W');
+  await expect(page.getByRole('region', { name: '外資買賣超' })).toContainText('授權待確認');
+  expect(calls).toEqual([]);
 });
 
 test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visible time axis above the dock', async ({ page }, info) => {
@@ -1215,13 +1331,13 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
   await page.setViewportSize({ width: 600, height: 992 });
   await settleLayout(page);
   if (info.project.name === 'desktop-chromium') await page.screenshot({path: info.outputPath('pwa-b15-07-tpex-flow-600.png')});
-  for (const tf of ['1W','5m']) {
-    await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
-    await expect(otcFlow).toHaveCount(0);
-    await expect(page.getByText('外資買賣超僅提供日線')).toHaveCount(0);
-  }
+  await page.getByRole('button', { name: '週期 1W', exact: true }).click();
+  await expect(otcFlow.locator('.foreign-pane-readout')).toContainText('2026/10/05 外資（週）');
+  await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+  await expect(otcFlow).toHaveCount(0);
+  await expect(page.getByText('外資買賣超僅提供日線')).toHaveCount(0);
   await openPanel(page, 'indicators');
-  await expect(page.getByRole('checkbox', {name:'外資買賣超（僅日線）'})).toBeDisabled();
+  await expect(page.getByRole('checkbox', {name:'外資買賣超（僅日、週、月線）'})).toBeDisabled();
   if (info.project.name === 'desktop-chromium') await page.screenshot({path: info.outputPath('pwa-b15-10-tpex-non-daily-600.png')});
   await closePanel(page);
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();

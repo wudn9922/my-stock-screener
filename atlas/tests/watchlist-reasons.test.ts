@@ -46,6 +46,16 @@ describe('watchlist transition evidence', () => {
     expect(reasons.exited.AAPL.title).toContain('未列入手動');
     expect(reasons.entered.NVDA.title).toContain('本次在手動');
   });
+  it('keeps every hand-picked symbol of an unfiltered list, also one outside the common-share market data', () => {
+    const manual = createWatchlist({ name: '手動', market: 'TW', group: 'universe-tw', filters: '', kind: 'manual', symbols: ['2330.TW', '0050.TW'] });
+    const items = [row('2317.TW'), { ...row('2330.TW'), name: '台積電' }];
+    const members = evaluateWatchlist(manual, items, undefined);
+    expect(members).toEqual([{ symbol: '2330.TW', name: '台積電' }, { symbol: '0050.TW', name: '0050.TW' }]);
+    const reasons = explainWatchlistChanges(visit(manual, ['2330.TW'], members.map(member => member.symbol)), manual, items, { market: 'TW' });
+    expect(reasons.entered['0050.TW'].title).toBe('本次在手動清單內');
+    // With a condition, an unknown symbol still must not count as having left.
+    expect(() => evaluateWatchlist({ ...manual, filters: 'rs:80' }, items, undefined)).toThrow('保留上次');
+  });
   it('does not treat an individual missing metric as a passing condition', () => {
     const list = listOf('rs:80');
     const items = [row('AAPL', { rsRank: null }), row('NVDA')];

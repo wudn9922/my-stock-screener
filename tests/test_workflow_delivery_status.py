@@ -207,12 +207,12 @@ class DeliveryStatus(TestCase):
 
     def test_retained_market_extras_slot_is_native_only(self):
         workflow = "market-extras.yml"
-        native = stamp("2026-12-04T03:17:00Z")
+        native = stamp("2026-12-04T09:17:00Z")
         earlier = stamp("2026-12-04T01:41:00Z")
-        now = stamp("2026-12-04T04:55:00Z")
+        now = stamp("2026-12-04T11:05:00Z")
         self.assertEqual(guard.clock_for(workflow).containing_slot(now), native)
         self.assertEqual(guard.clock_for(workflow, external=True).containing_slot(now), earlier)
-        self.assertEqual(guard.cron_for_slot(workflow, native), "17 3 * * 2-6")
+        self.assertEqual(guard.cron_for_slot(workflow, native), "17 9 * * 1-5")
         self.assertNotIn(native, monitor.matured_slots(workflow, now))
 
     def test_native_market_extras_run_holds_only_its_own_matured_slot(self):

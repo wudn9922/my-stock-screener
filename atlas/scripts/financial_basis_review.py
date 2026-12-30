@@ -186,11 +186,15 @@ def update_index(out, now):
     state, index = read_index(out)
     if state != "ok":
         return None
-    records, _ = read_documents(out)
+    records, bad = read_documents(out)
+    if bad or set(index.get("items", {})) - {s for s,_ in records}:
+        raise ValueError("Incomplete financial statement inputs; retain the previously published review")
     if not records:
         return None
     report_dir = Path(os.environ.get("ATLAS_REPORT_DIR") or Path(out).parent)
     finding = diagnostics(records, now, financial_issuers(read_json(report_dir / "universe.json")))
+    from financial_basis_publication import publish
+    finding["reconciliation"] = publish(report_dir, records, finding, now.date().isoformat())
     index["financialBasisDiagnostics"] = finding
     write_atomic(str(Path(out) / "index.json"), index)
     return finding["counts"]

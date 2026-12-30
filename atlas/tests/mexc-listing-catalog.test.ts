@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { holdingChartTarget, mexcChartTarget } from '../src/holdings/chartTarget';
+import { holdingChartTarget, mexcChartTarget, targetLabel } from '../src/holdings/chartTarget';
+import { parseMexcCatalog } from '../src/holdings/mexcCatalog';
+import { worldAssetFor } from '../src/market-data/worldAssets';
 
 // Trading Pair href identifiers independently checked in MEXC's May/November/December
 // listing announcements and the BRKB contract page. Keep the underlying explicit.
@@ -67,11 +69,49 @@ describe('charts opened from the MEXC holdings catalog', () => {
     ['futures', 'BABAHKSTOCK_USDT'], ['futures', 'USDE_USDT'], ['spot', 'STX/USDT'],
     ['futures', 'EOG_USDT'], ['futures', 'PAYC_USDT'], ['futures', 'NOTREALSTOCK_USDT'],
     ['spot', 'EOGSTOCK/USDT'], ['spot', 'CVX/USDT'], ['spot', 'SOON/USDT'], ['spot', 'SATS/USDT'],
-    ['futures', 'BTC_USDT'], ['spot', 'BTC/USDT'], ['futures', 'NOK_USDT'], ['spot', 'NOK/USDT'],
+    ['futures', 'SOL_USDT'], ['spot', 'XAU/USDT'], ['futures', 'NOK_USDT'], ['spot', 'NOK/USDT'],
     ['futures', 'NOKON_USDT'], ['futures', 'INFQSTOCK_USDT'], ['futures', 'VXX_USDT'], ['futures', 'JEPQ_USDT'],
     ['futures', 'ARGXSTOCK_USDT'], ['futures', 'ARGX_USDT'], ['spot', 'ARGXSTOCK/USDT'],
   ] as const)('keeps %s %s on its own exchange chart', (market, pair) => {
     expect(mexcChartTarget(market, pair)).toEqual({ kind: 'mexc', market, pair });
+  });
+});
+
+describe('contracts resolved without a reviewed row', () => {
+  const stocks = new Set(['ALKS', 'BB', 'BF-B', 'ARGX', 'SO', 'NOK', 'PCVX', 'BABA']);
+  const open = (pair: string, catalog?: Parameters<typeof mexcChartTarget>[2]) => mexcChartTarget('futures', pair, catalog, stocks);
+  it('opens a stock perpetual listed after the last catalogue from the US stock directory', () => {
+    expect(mexcChartTarget('futures', 'ALKSSTOCK_USDT')?.kind).toBe('mexc');
+    expect(open('ALKSSTOCK_USDT')).toEqual({ kind: 'chart', symbol: 'ALKS' });
+    expect(open('BFBSTOCK_USDT')).toEqual({ kind: 'chart', symbol: 'BF-B' });
+    // A reviewed underlying outranks the directory: BBSTOCK and the Taiwan names keep their own rows.
+    expect(mexcChartTarget('futures', 'AVCSTOCK_USDT', null, new Set(['AVC']))).toEqual({ kind: 'chart', symbol: '3017.TW' });
+  });
+  it.each(['BB_USDT', 'NOK_USDT', 'SO_USDT', 'ARGXSTOCK_USDT', 'NOTREALSTOCK_USDT', 'BABAHKSTOCK_USDT', 'STOCK_USDT'])(
+    'never guesses a stock for %s', pair => expect(open(pair)).toEqual({ kind: 'mexc', market: 'futures', pair }));
+  it('applies the designator to perpetuals only', () => {
+    expect(mexcChartTarget('spot', 'ALKSSTOCK/USDT', null, stocks)?.kind).toBe('mexc');
+    expect(holdingChartTarget({ market: 'CRYPTO', symbol: 'SOON/USDT' }, 'mexc', null, stocks)?.kind).toBe('mexc');
+  });
+  it('lets the published catalogue decide first', () => {
+    const catalog = parseMexcCatalog({ version: 1, asOf: '2026-12-19', rows: [
+      { market: 'futures', pair: 'ARGXSTOCK_USDT', symbol: 'ARGX' }, { market: 'futures', pair: 'PCVXSTOCK_USDT', symbol: null },
+    ], unlinked: [{ pair: 'SOSTOCK_USDT' }, { pair: 'BABASTOCK_USDT' }, { pair: 'ALKSSTOCK_USDT', name: 'X', tags: [] }, null, { pair: 7 }] });
+    expect(open('ARGXSTOCK_USDT', catalog)).toEqual({ kind: 'chart', symbol: 'ARGX' });
+    expect(open('PCVXSTOCK_USDT', catalog)).toBeNull(); // a recycled instrument
+    expect(open('ALKSSTOCK_USDT', catalog)?.kind).toBe('mexc'); // the job read it and it is not this US stock
+    expect(open('BABASTOCK_USDT', catalog)).toEqual({ kind: 'chart', symbol: 'BABA' }); // a reviewed row still wins
+    expect(open('NOKSTOCK_USDT', catalog)).toEqual({ kind: 'chart', symbol: 'NOK' });
+  });
+  it.each([
+    ['futures', 'XAU_USDT', 'CMD-GOLD', '黃金'], ['futures', 'XAUT_USDT', 'CMD-GOLD', '黃金'], ['spot', 'XAUT/USDT', 'CMD-GOLD', '黃金'],
+    ['futures', 'SILVER_USDT', 'CMD-SILVER', '白銀'], ['futures', 'COPPER_USDT', 'CMD-COPPER', '銅'],
+    ['futures', 'USOIL_USDT', 'CMD-WTI', 'WTI 原油'], ['futures', 'UKOIL_USDT', 'CMD-BRENT', '布蘭特原油'],
+    ['futures', 'BTC_USDT', 'CRYPTO-BTCUSDT', 'BTC/USDT'], ['spot', 'BTC/USDT', 'CRYPTO-BTCUSDT', 'BTC/USDT'],
+  ] as const)('opens the existing Atlas chart for %s %s', (market, pair, source, name) => {
+    const target = mexcChartTarget(market, pair);
+    expect(target?.kind === 'chart' && worldAssetFor(target.symbol)?.sourceSymbol).toBe(source);
+    expect(targetLabel(target)).toBe(`開啟 ${name} 圖表`);
   });
 });
 

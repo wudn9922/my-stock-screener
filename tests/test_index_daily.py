@@ -167,6 +167,31 @@ class IndexDailyTests(unittest.TestCase):
         self.assertEqual(result.sources['SOXX']['priceBasis'],'split-adjusted')
         self.assertFalse(result.sources['SOXX']['dividendAdjusted'])
 
+    def test_archive_tail_supplies_the_closed_session_yahoo_returns_empty(self):
+        frame = bars()
+        empty = frame.copy()
+        empty.iloc[-1] = np.nan
+        archived = frame.copy()
+        archived.iloc[-1] = [101., 103., 100., 102., 0.]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive_for(root, '^IXIC', archived)
+            plain, _, _ = self.read(['^IXIC'], Mock(return_value=empty), root)
+            self.assertTrue(np.isnan(plain['^IXIC'].Close.iloc[-1]))
+            result, sleep, logs = self.read(['^IXIC'], Mock(return_value=empty), root, archive_tail=True)
+            self.assertEqual(result['^IXIC'].index[-1], pd.Timestamp('2026-11-04'))
+            self.assertEqual(len(result['^IXIC']), len(frame))
+            self.assertEqual(result['^IXIC'].Close.iloc[-1], 102)
+            self.assertTrue(np.isnan(result['^IXIC'].Volume.iloc[-1]))  # placeholder 0
+            self.assertEqual(result.sources['^IXIC']['lastDate'], '2026-11-04')
+            self.assertEqual(sleep.call_count, 0)
+            self.assertIn('2026-11-04', logs[-1])
+            # A different price basis is not spliced on, and neither is a complete Yahoo series replaced.
+            result, _, _ = self.read(['^IXIC'], Mock(return_value=empty * 2), root, archive_tail=True)
+            self.assertEqual(result.sources['^IXIC']['lastDate'], '2026-11-03')
+            result, _, _ = self.read(['^IXIC'], Mock(return_value=frame), root, archive_tail=True)
+            pd.testing.assert_frame_equal(result['^IXIC'], frame, check_freq=False)
+
 
 if __name__ == '__main__':
     unittest.main()

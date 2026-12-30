@@ -276,6 +276,40 @@ class MarketRotationTests(unittest.TestCase):
                 report, out, sec = self.market(tmp, companies, as_of=as_of)
                 self.assertEqual(rotation.run(report, out, NOW, sec)["requested"], requested)
 
+    def test_the_nightly_archive_lifts_the_company_limits(self):
+        companies = {f"CASE{i}": (f"{i + 1:010d}", 1, "2026-07-31") for i in range(5)}
+        for archive, requested in ((None, 2), (Mock(spec=rotation.FactsArchive, names=set()), 5)):
+            with self.subTest(archive=archive), TemporaryDirectory() as tmp, patch.object(rotation, "MAX_FACTS", 2):
+                report, out, sec = self.market(tmp, companies)
+                sec.archive = archive
+                self.assertEqual(rotation.run(report, out, NOW, sec)["requested"], requested)
+
+    def test_a_company_behind_is_read_again_every_night_from_the_archive(self):
+        for archive, requested in ((None, 0), (Mock(spec=rotation.FactsArchive, names=set()), 1)):
+            with self.subTest(archive=archive), TemporaryDirectory() as tmp:
+                report, out, sec = self.market(tmp, {"LATE": ("0000000001", 1, "2026-04-30")})
+                late = json.loads((out / "LATE.json").read_text())
+                late["quarterly"]["end"] = ["2026-04-30"]
+                (out / "LATE.json").write_text(json.dumps(late))
+                sec.archive, sec.company_facts.side_effect = archive, None
+                sec.company_facts.return_value = None
+                self.assertEqual(rotation.run(report, out, NOW, sec)["requested"], 1)
+                self.assertEqual(rotation.run(report, out, NOW + timedelta(days=1), sec)["requested"], requested)
+
+    def test_a_new_correction_rule_looks_at_every_file_once(self):
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, {"DONE": ("0000000001", 1, "2026-04-30")})
+            sec.archive, sec.company_facts.side_effect = Mock(spec=rotation.FactsArchive, names=set()), None
+            sec.company_facts.return_value = None
+            asked = []
+            for rules in (1, 1, 2, 2):
+                index = json.loads((out / "index.json").read_text())
+                index["items"].setdefault("DONE", {})[rotation.ATTEMPT] = NOW.date().isoformat()
+                (out / "index.json").write_text(json.dumps(index))
+                with patch.object(rotation, "CORRECTION_RULES", rules), patch.object(rotation.history, "due", return_value=False):
+                    asked.append(rotation.run(report, out, NOW, sec)["requested"])
+            self.assertEqual(asked, [1, 0, 1, 0])
+
     def test_share_classes_of_one_issuer_use_one_request(self):
         with TemporaryDirectory() as tmp:
             report, out, sec = self.market(tmp, {"HEI": ("0000000005", 9, END), "OTHER": ("0000000006", 8, END),
@@ -339,9 +373,8 @@ class MarketRotationTests(unittest.TestCase):
             self.assertEqual((second["healed"], second["updated"], second["gaps"]["unchecked"]), (1, 2, 0))
             self.assertEqual(json.loads((out / "HOLE.json").read_text())["annual"]["values"]["epsDiluted"], [1, 1])
             saved = json.loads((out / "index.json").read_text())[fin.SEC_GAPS_KEY]
-            self.assertEqual(saved["items"]["HOLE"], {"on": NOW.date().isoformat(), "gaps": {
-                "no-concept": [f"{kind}:*:{name}" for kind in "qa" for name in ("totalAssets", "equity",
-                                                                               "operatingCashFlow")]}})
+            self.assertEqual(saved["items"]["HOLE"], {"on": NOW.date().isoformat(), "lineRules": rotation.history.RULES["lineRules"][0], "gaps": {
+                "no-concept": [f"{kind}:*:totalAssets,equity,operatingCashFlow" for kind in "aq"]}})
             self.assertEqual(list(saved["items"]["NOCIK"]["gaps"]), ["no-sec-ticker"])
             self.assertGreater(second["gaps"]["needsPerson"], 0)
 
@@ -387,6 +420,17 @@ class MarketRotationTests(unittest.TestCase):
                 items = json.loads((out / "index.json").read_text())["items"]
                 self.assertEqual(items["CASE0"][rotation.OUTCOME], "advanced")
                 self.assertNotIn(rotation.ATTEMPT, items["CASE1"])      # still due next time
+
+    def test_a_file_that_gained_figures_is_asked_again_until_nothing_is_added(self):
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, {"CASE0": ("0000000001", 9, END)})
+            sec.archive = Mock(spec=rotation.FactsArchive, names=set())
+            asked = []
+            for _ in range(3):
+                rotation.run(report, out, NOW, sec)
+                asked.append((sec.company_facts.call_count, json.loads(
+                    (out / "index.json").read_text())[rotation.fin.OLDER_PERIODS_KEY]["asked"]))
+            self.assertEqual(asked, [(1, []), (2, ["CASE0"]), (2, ["CASE0"])])
 
     def test_a_run_killed_midway_keeps_finished_files_and_checkpoints(self):
         companies = {f"CASE{i}": (f"{i + 1:010d}", 9 - i, END) for i in range(5)}

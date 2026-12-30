@@ -39,6 +39,7 @@ YEARS = 10
 SETTLED_DAYS = 3 * fmo.SLOW_RECHECK_DAYS
 NONE, PENDING, PERSON = "none", "pending", "person"
 REASONS = {
+    "insurance-filing-unverified": PENDING,  # The IFRS 17 service result is not the missing insurance revenue.
     "not-filed": NONE,              # MOPS lists every company's report of the season; this company has none
     "half-year": NONE,              # no report for the quarter before, so the year-to-date figure is no single quarter
     "no-source": NONE,              # older than tw.json, or a line only FinMind has: FinMind answered without it
@@ -66,6 +67,7 @@ HELD = {
     "negative revenue": "negative-revenue", "cell already corrected": "corrected-cell",
 }
 CUMULATIVE_QUARTER = "cumulative value stored as a quarter"     # cumulative_updates' reason
+LEFT_IN = "FinMind fourth quarter contains earlier quarters"
 WRONG_QUARTER = "FinMind quarter contradicts MOPS"      # sourceCorrections reason; the cell is not given back to FinMind
 INCOME = ("revenue", "pretaxIncome", "netIncome", "epsBasic")
 BALANCE = ("totalAssets", "equity", "cash")
@@ -642,6 +644,38 @@ def correct_eps(documents, evidence, quarter_eps, tolerance, now, log):
     return changed, held
 
 
+def fourth_quarter_updates(documents, now, log):
+    """FinMind Q4 EPS that still contain earlier quarters of the year (fmo.fourth_quarter_eps) → {code}. The cell stays
+    FinMind's: the value is the stored annual EPS less Q1..Q3."""
+    changed, count = set(), 0
+    for code, (_, document) in documents.items():
+        annual, section = document.get("annual") or {}, document.get("quarterly") or {}
+        ends, columns = section.get("end") or [], section.get("values") or {}
+        eps, income = columns.get("epsBasic") or [], columns.get("netIncome") or []
+        full_year = dict(zip(annual.get("end") or [], (annual.get("values") or {}).get("epsBasic") or [], strict=False))
+        for i, end in enumerate(ends):
+            year = int(end[:4])
+            if (i < 3 or full_year.get(end) is None or min(len(eps), len(income)) <= i
+                    or ends[i - 3:i + 1] != [tw.quarter_end(year, q).isoformat() for q in (1, 2, 3, 4)]
+                    or ((section.get("fieldSrc") or {i: None})[i] or {}).get(
+                        "epsBasic", (section.get("src") or {i: "yahoo"})[i]) != "finmind"):
+                continue
+            value = fmo.fourth_quarter_eps(dict(zip((1, 2, 3, 4), eps[i - 3:i + 1], strict=True)),
+                                           dict(zip((1, 2, 3, 4), income[i - 3:i + 1], strict=True)), full_year[end])
+            if value is None:
+                continue
+            rows = document.setdefault("sourceCorrections", [])
+            if not any(isinstance(row, dict) and (row.get("end"), row.get("reason"), row.get("new")) == (end, LEFT_IN, value)
+                       for row in rows):
+                rows.append({"period": "quarterly", "end": end, "field": "epsBasic", "old": eps[i], "new": value,
+                             "seenAt": now.isoformat(), "source": "FinMind", "reason": LEFT_IN})
+            eps[i] = value
+            changed.add(code)
+            count += 1
+    log(f"Fourth-quarter EPS with earlier quarters left in: {count} corrected in {len(changed)} files")
+    return changed
+
+
 def replace(document, period, end, field, value, now):
     """One stored cell → the MOPS value, with provenance."""
     section = document[period]
@@ -679,6 +713,8 @@ def unfiled(evidence, code, season, stored, kind="pl"):
         return None
     before = shift(season, -1)
     filed = evidence.filed(code, before)
+    if season.endswith("Q4") and evidence.filed(code, season) is True and filed is None and before not in stored:
+        return "mops-unread"  # Annual was filed; missing Q3 page coverage is not proof no Q3 was filed.
     return "half-year" if filed is False or (filed is None and before not in stored) else None
 
 
@@ -715,7 +751,7 @@ def quarter_rows(code, evidence, stored, sources, held, disagreements):
             if reason is None:
                 reason = held.get((code, season, field))
                 if sources[season] != "finmind":
-                    reason = "no-source" if asked else "refetch"
+                    reason = reason or ("no-source" if asked else "refetch")
                 elif reason is None and not evidence.final(season):
                     reason = "filing-open"
                 elif reason is None and not asked:

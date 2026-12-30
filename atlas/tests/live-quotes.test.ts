@@ -130,8 +130,8 @@ describe('LiveQuoteFeed', () => {
   afterEach(() => vi.useRealTimers());
 
   const days = tradingDays().slice(-3);
-  function setup(inSession = true) {
-    let now = Date.UTC(2026, 10, 3, 16);
+  function setup(inSession = true, initial = Date.UTC(2026, 10, 3, 16)) {
+    let now = initial;
     const urls: string[] = [];
     let respond: (symbols: string[]) => Response | Promise<Response> = (symbols) =>
       Response.json({ results: Object.fromEntries(symbols.map((s) => [s, yahooPayload(s, days, [10, 11, 12 + urls.length])])), errors: {} });
@@ -149,6 +149,54 @@ describe('LiveQuoteFeed', () => {
       setResponse: (next: typeof respond) => { respond = next; },
     };
   }
+
+  it('after grace only the opened Taiwan chart retries a stale trade; a final 13:30 print ends the wait', async () => {
+    const wall = Date.parse('2026-12-28T13:46:00+08:00'), ticker = '2382.TW';
+    const {feed,urls,advance,setResponse} = setup(false,wall);
+    let final = false;
+    setResponse(symbols => Response.json({results:Object.fromEntries(symbols.map(symbol=>{
+      const ts = Date.parse('2026-12-28T09:00:00+08:00') / 1000, close = final ? 295.5 : 286;
+      const data = yahooPayload(symbol,[ts-4*DAY,ts],[296,close]);
+      Object.assign(data.chart.result[0]!.meta,{currency:'TWD',exchangeTimezoneName:'Asia/Taipei',
+        regularMarketDayHigh:close+1,regularMarketDayLow:close-1,
+        regularMarketTime:Date.parse('2026-12-28T'+(final?'13:30':'13:12')+':00+08:00')/1000});
+      return [symbol,data];
+    }))}));
+    const a = feed.subscribe(ticker,()=>{}, {awaitTaiwanClose:true});
+    const b = feed.subscribe('2330.TW',()=>{});
+    await advance(300);
+    expect(new URL(urls[0]!).searchParams.get('twClose')).toBe(ticker);
+    final = true;
+    await advance(LIVE_INTERVAL_MS);
+    expect(urls).toHaveLength(2);
+    expect(new URL(urls[1]!).searchParams.get('quotes')).toBe(ticker);
+    expect(feed.latest(ticker)?.quote?.price).toBe(295.5);
+    await advance(3*LIVE_INTERVAL_MS);
+    expect(urls).toHaveLength(2);
+    a(); b();
+  });
+
+  it('a slow Yahoo response during the normal closing grace cannot undo a confirmed auction', async () => {
+    const ticker = '2382.TW', ts = Date.parse('2026-12-28T09:00:00+08:00')/1000;
+    const {feed,urls,advance,setResponse} = setup(true, Date.parse('2026-12-28T13:36:00+08:00'));
+    setResponse(()=> {
+      const final = urls.length === 1, price = final ? 295.5 : 286;
+      const data=yahooPayload(ticker,[ts-4*DAY,ts],[296,price]);
+      Object.assign(data.chart.result[0]!.meta,{currency:'TWD',exchangeTimezoneName:'Asia/Taipei',
+        regularMarketDayHigh:price+1,regularMarketDayLow:price-1,
+        regularMarketTime:Date.parse('2026-12-28T'+(final?'13:30':'13:12')+':00+08:00')/1000});
+      return Response.json({results:{[ticker]:data},listedFlow:final});
+    });
+    const stop = feed.subscribe(ticker,()=>{}, {awaitTaiwanClose:true});
+    await advance(300);
+    expect(feed.latest(ticker)?.listedFlow).toBe(true);
+    await advance(LIVE_INTERVAL_MS);
+    expect(urls).toHaveLength(2);
+    expect(feed.latest(ticker)?.quote?.price).toBe(295.5);
+    expect(feed.latest(ticker)?.bars.at(-1)?.close).toBe(295.5);
+    expect(feed.latest(ticker)?.listedFlow).toBeUndefined();
+    stop();
+  });
 
   it('fetches new subscribers at once in one batch, then once a minute in session', async () => {
     const { feed, urls, advance } = setup();

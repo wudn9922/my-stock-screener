@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
       confirm:
-        description: 'Owner: use only the OrcaRouter / Zro free routes below (zero-price models, no Gemini, no OpenRouter).'
+        description: 'Owner: use only the OrcaRouter / Zro free routes below and, for compare, OpenRouter :free models (zero-price models, no Gemini).'
         type: boolean
         default: false
       mode:
@@ -16,7 +16,7 @@ on:
         options: [compare, fill]
         default: compare
       routes:
-        description: 'compare: comma-separated routes, or evidence = inputs and SEC cache summaries only, no model request; fill: exactly one. orca-v41-1214 = DeepSeek V4.1 Flash 1214 (OrcaRouter), orca-hy4 = Tencent HY4 Preview (manual), orca-v41 = DeepSeek V4.1 Flash 0910 (OrcaRouter), zro-v41 = DeepSeek V4.1 Flash 0910 (Zro); DeepSeek scores unknown.'
+        description: 'compare: comma-separated routes, or evidence = inputs and SEC cache summaries only, no model request; fill: exactly one. orca-v41-1214 = DeepSeek V4.1 Flash 1214 (OrcaRouter), orca-hy4 = Tencent HY4 Preview (manual), orca-v41 = DeepSeek V4.1 Flash 0910 (OrcaRouter), zro-v41 = DeepSeek V4.1 Flash 0910 (Zro); compare only: or-nemotron, or-particle, or-flint (OpenRouter :free), sandbase-v41-1214 (SandBase :free); DeepSeek scores unknown.'
         type: string
         default: 'orca-v41-1214,orca-v41'
       count:
@@ -101,6 +101,12 @@ jobs:
             .cache/sec-edgar-cooldown.json
           key: conservative-pe-sec-releases-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: conservative-pe-sec-releases-v1-
+      - name: Install shared SEC access guard
+        if: inputs.mode == 'compare' && inputs.symbols != ''
+        uses: ./.github/actions/sec-fair-access
+        with:
+          mode: start
+          lane: pe-fill
       - name: Read the named stocks' SEC filings now (compare only, not saved)
         # The daily analysis reads and saves them for every stock; a comparison of named stocks reads just
         # theirs first (and TSMC's quarterly report for 2330) so it sees today's filings. Nothing here is saved.
@@ -116,6 +122,12 @@ jobs:
               || echo "TSMC management report was not read this run."
             python -m scripts.conservative_pe_tsmc_annual fetch || echo "TSMC 20-F was not read this run."
           fi
+      - name: Hand off shared SEC access guard
+        if: always() && (inputs.mode == 'compare' && inputs.symbols != '')
+        uses: ./.github/actions/sec-fair-access
+        with:
+          mode: finish
+          lane: pe-fill
       - name: Compare or fill on the free routes
         id: fill
         env:
@@ -123,6 +135,8 @@ jobs:
           FREE_FILL_CONFIRMED: '1'
           ORCAROUTER_API_KEY: ${{ secrets.ORCAROUTER_API_KEY }}
           ZRO_API_KEY: ${{ secrets.ZRO_API_KEY }}
+          OPENROUTER_API_KEY: ${{ inputs.mode == 'compare' && secrets.OPENROUTER_API_KEY || '' }}
+          SANDBASE_API_KEY: ${{ inputs.mode == 'compare' && secrets.SANDBASE_API_KEY || '' }}
           MODE: ${{ inputs.mode || 'fill' }}
           ROUTES: ${{ inputs.routes || 'orca-v41-1214' }}
           FREE_FILL_DELIVERY: ${{ (github.event_name == 'schedule' || inputs.delivery) && '1' || '0' }}

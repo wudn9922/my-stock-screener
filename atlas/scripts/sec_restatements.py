@@ -102,7 +102,7 @@ def share_basis_ratio(before, after):
 
 def _quarterly_issue(item):
     extra = item.setdefault("extra", {})
-    issues = extra.setdefault("secRestatementIssues", [])
+    issues = extra["secRestatementIssues"] = extra.get("secRestatementIssues") or []    # a stored column holds null
     if "quarterly-as-reported" not in issues:
         issues.append("quarterly-as-reported")
     extra[BLOCKED] = REASON
@@ -352,6 +352,8 @@ def _direct_eps(payload, end, field, value):
 
 def same_basis(year, pieces):
     """Legacy rows have no marker: default-off behavior is exactly unchanged."""
+    if any(((p.get("extra") or {}).get("yearBasis") or {}).get("epsDiluted") for p in (year, *pieces)):
+        return False
     basis = year.get("extra", {}).get(BASIS)
     if basis is None or not basis.get("restated"):
         return True
@@ -444,7 +446,7 @@ def overlay_document(previous, annual, quarterly, revisions, now, factor=None):
         basis.setdefault("end", end)
         references = [p for p in current["quarterly"] if p.get("fy") == year["fy"]]
         same_rows = [p for p in candidates["quarterly"]
-                     if p.get("extra", {}).get(BASIS, {}).get("accn") == basis.get("accn")]
+                     if (p.get("extra", {}).get(BASIS) or {}).get("accn") == basis.get("accn")]
         if not complete_quarters(basis, same_rows, references):
             _quarterly_issue(year)
             for old in references:
@@ -479,8 +481,8 @@ def overlay_document(previous, annual, quarterly, revisions, now, factor=None):
                 if q4_basis.get("accn") == basis.get("accn") and field in q4_basis.get("reportedFields", []):
                     continue
                 inputs = [[p for p in pieces if p.get("fq") == number] for number in (1, 2, 3)]
-                coherent = all(len(found) == 1 and found[0]["extra"].get(BASIS, {}).get("accn") == basis.get("accn")
-                               and field in found[0]["extra"].get(BASIS, {}).get("reportedFields", []) for found in inputs)
+                coherent = all(len(found) == 1 and (found[0]["extra"].get(BASIS) or {}).get("accn") == basis.get("accn")
+                               and field in (found[0]["extra"].get(BASIS) or {}).get("reportedFields", []) for found in inputs)
                 if not coherent:
                     _quarterly_issue(q4)
                 elif field in basis.get("reportedFields", []):
@@ -526,3 +528,103 @@ def overlay_document(previous, annual, quarterly, revisions, now, factor=None):
     if derived_fills and "q4-derived" not in document["quality"]["issues"]:
         document["quality"]["issues"].append("q4-derived")
     return document
+
+
+def _filed_revenue(gaap, tags, ends, old, seen):
+    """Latest version of an established annual concept, with all four direct quarter facts."""
+    from financial_basis_evidence import ACC, finite
+    from sec_parse import ANNUAL_FORMS, QUARTERLY_FORMS
+
+    filings = {}
+    for tag in tags:
+        for p in gaap.get(tag, {}).get("units", {}).get("USD", []):
+            if (p.get("end") not in ends or p.get("form") not in ANNUAL_FORMS | QUARTERLY_FORMS
+                    or p.get("segment") is not None or not finite(p.get("val"))
+                    or not ACC.fullmatch(str(p.get("accn"))) or not _day(p.get("filed"))
+                    or not p["end"] <= p["filed"] <= seen or not _day(p.get("start"))):
+                continue
+            days = (_day(p["end"]) - _day(p["start"])).days + 1
+            if 350 <= days <= 380 and p["end"] == ends[-1]:
+                index = 0
+            elif 80 <= days <= 102:
+                index = ends.index(p["end"]) + 1
+            else:
+                continue
+            cells = filings.setdefault((tag, p["filed"], p["accn"]), [set() for _ in range(5)])
+            cells[index].add((p["start"], p["val"]))
+    # Do not roll a later restatement back to a complete but superseded year.
+    concepts = {tag for (tag, _, _), row in filings.items() if any(v == old[0] for _, v in row[0])}
+    if len(concepts) != 1:
+        return None
+    concept = concepts.pop()
+    versions = [key for key, row in filings.items() if key[0] == concept and row[0]]
+    latest = max(key[1] for key in versions)
+    keys = [key for key in versions if key[1] == latest]
+    if len(keys) != 1 or any(len(cell) != 1 for cell in filings[keys[0]]):
+        return None
+    starts, values = zip(*(next(iter(cell)) for cell in filings[keys[0]]), strict=True)
+    if (starts[0] != starts[1] or any(_day(start) != _day(end) + timedelta(days=1)
+                                     for start, end in zip(starts[2:], ends[:-1], strict=True))
+            or values[0] != sum(values[1:])):
+        return None
+    for i, prior in enumerate(old):
+        if not any(v == prior for row in filings.values() for start, v in row[i] if start == starts[i]):
+            return None
+        if any(row[i] and row[i] != {(starts[i], values[i])}
+               for (tag, filed, _), row in filings.items() if tag == concept and filed > latest):
+            return None
+    return keys[0], values
+
+
+def reconcile_revenue(document, facts, seen):
+    """Repair mismatches only with five directly reported values on one basis. Never derive Q4."""
+    tags = set((document.get("secConcepts") or {}).get("revenue") or []) & {
+        "Revenues", "SalesRevenueNet", "RevenueFromContractWithCustomerExcludingAssessedTax",
+        "RevenueFromContractWithCustomerIncludingAssessedTax"}
+    if not tags or document.get("currency") != "USD":
+        return None
+    gaap = facts["facts"].get("us-gaap", {})
+    a, q = document["annual"], document["quarterly"]
+    result = None
+    for i, fy in enumerate(a.get("fy") or []):
+        js = [j for j, value in enumerate(q.get("fy") or []) if fy and value == fy]
+        if len(js) != 4 or [(q.get("fq") or [None] * len(q["end"]))[j] for j in js] != [1, 2, 3, 4]:
+            continue
+        # sec_q4_repair must switch these four quarters and their filing receipts together.
+        markers = q.get(BASIS)
+        if markers and (markers[js[-1]] or {}).get("q4Evidence"):
+            continue
+        cells = [("annual", i), *(("quarterly", j) for j in js)]
+        ends, old = [], []
+        for kind, j in cells:
+            block = document[kind]
+            fields = (block.get("fieldSrc") or [None] * len(block["end"]))[j] or {}
+            source = (block.get("src") or [None] * len(block["end"]))[j]
+            if fields.get("revenue", source) != "sec" or "revenue" not in block["values"]:
+                break
+            ends.append((block.get("secEnd") or [None] * len(block["end"]))[j] or block["end"][j])
+            old.append(block["values"]["revenue"][j])
+        if len(old) != 5 or None in old or ends[0] != ends[-1] or len(set(ends)) != 4:
+            continue
+        total = sum(old[1:])
+        if abs(old[0] - total) <= max(1_000_000, 0.05 * max(abs(old[0]), abs(total))):
+            continue
+        filed = _filed_revenue(gaap, tags, ends[1:], old, seen)
+        if not filed:
+            continue
+        (tag, date_filed, accn), values = filed
+        basis = (a.get(BASIS) or [None] * len(a["end"]))[i] or {}
+        if basis.get("accn") and basis["accn"] != accn:
+            continue
+        if result is None:
+            result = copy.deepcopy(document)
+        for (kind, j), before, value in zip(cells, old, values, strict=True):
+            if before == value:
+                continue
+            result[kind]["values"]["revenue"][j] = value
+            journal = result["quality"].setdefault("revisions", [])
+            receipt = {"kind": "filed-revenue", "period": kind, "end": document[kind]["end"][j], "field": "revenue",
+                       "old": before, "new": value, "concept": tag, "accession": accn, "filed": date_filed}
+            if not any(all(r.get(k) == v for k, v in receipt.items()) for r in journal):
+                journal.append({**receipt, "seen": seen})
+    return result

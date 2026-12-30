@@ -26,6 +26,11 @@ describe('broker account capital by ledger state', () => {
     // A price from an old source is still a price, but no longer "verified".
     expect(brokerCapital(entry({}, '500'), ledger([trade]), new Map([['2330.TW', { ...quote, dated: true }]]))).toMatchObject({ status: 'estimated', amount: '1015000', note: expect.stringContaining('較早的收盤價') });
   });
+  it('values every Taiwan account against the shared capital', () => {
+    const kgi: HoldingAccountState = { ...entry({ id: 'kgi', broker: 'kgi', principal: undefined }), revision: 1 };
+    expect(brokerCapital(entry({}, '500'), ledger([trade]), quotes, [kgi]))
+      .toMatchObject({ status: 'estimated', amount: '1025000', cash: '860000', note: expect.stringContaining('共用總資金的 1 個台股帳戶') });
+  });
   it.each([
     ['waiting-trades', entry(), ledger(), '還沒有成交紀錄', '1010000', '900000'],
     ['unreconciled with known cash', entry({}, '700'), ledger([trade]), '待核對', '1037000', '960000'],
@@ -59,14 +64,22 @@ describe('MEXC capital in USD', () => {
     expect(mexcCapital(mexc, ready, rates)).toMatchObject({ status: 'estimated', amount: '990', cash: '495', note: expect.stringMatching(/0\.9900 USD.*12\/21\s14:05/) });
     expect(mexcCapital(mexc, { ...ready, skippedAssets: undefined }, rates)).toMatchObject({ amount: '990', note: expect.stringContaining('不支援的幣種未計入') });
   });
+  it('counts priced assets the holdings cannot list and names the ones without a price', () => {
+    expect(mexcCapital(mexc, { ...ready, skippedAssets: 2, skippedValue: { usdt: '100', unpriced: 1 } }, rates))
+      .toMatchObject({ status: 'estimated', amount: '1089', note: expect.stringContaining('1 種資產沒有報價、未計入') });
+  });
   it.each([[[]], [[rates[0]!]], [[rates[1]!]]])('never assumes 1:1 when a rate is missing', available => {
     expect(mexcCapital(mexc, ready, available)).toMatchObject({ status: 'unusable', amount: null, note: expect.stringContaining('匯率') });
   });
-  it('has no total without a connection, futures equity or a quote for every asset', () => {
+  it('leaves out and names a coin MEXC quotes nowhere, instead of having no total for as long as it is held', () => {
+    const btc = { ...connection, balances: [...connection.balances, { asset: 'DUST', symbol: 'DUST/USDT', free: '1', locked: '0', quantity: '1' }] };
+    expect(mexcCapital(mexc, { ...ready, connection: btc }, rates))
+      .toMatchObject({ status: 'estimated', amount: '990', note: expect.stringContaining('1 種資產沒有報價、未計入') });
+  });
+  it('has no total without a connection or futures equity', () => {
     expect(mexcCapital(mexc, ready, null).status).toBe('loading');
     expect(mexcCapital(mexc, { ...ready, futures: undefined }, rates).status).toBe('loading');
-    const btc = { ...connection, balances: [{ asset: 'BTC', symbol: 'BTC/USDT', free: '1', locked: '0', quantity: '1' }] };
-    for (const state of [{ connection: undefined }, { futures: { status: 'no-permission' } }, { futuresFailed: true }, { spotFailed: true }, { skippedAssets: 2 }, { connection: btc }] as Partial<MexcCapitalState>[])
+    for (const state of [{ connection: undefined }, { futures: { status: 'no-permission' } }, { futuresFailed: true }, { spotFailed: true }, { skippedAssets: 2 }] as Partial<MexcCapitalState>[])
       expect(mexcCapital(mexc, { ...ready, ...state }, rates)).toMatchObject({ status: 'unusable', amount: null });
   });
 });

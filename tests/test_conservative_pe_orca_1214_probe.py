@@ -146,7 +146,7 @@ class ScopedScoreGapTests(unittest.TestCase):
         other = policy.Route("other", "other/model", "max", 41)
         for score, max_ok, high_ok in [(37, True, True), (38, True, False), (39, False, False), (40, False, False)]:
             book = policy.Book("2026-12-18", {}, policy.Snapshot("2026-12-18", {"older/different-assistant": score}))
-            path.read_text.return_value = json.dumps({"model": "older/different-assistant", "generatedAt": now.isoformat()})
+            path.read_text.return_value = json.dumps({"model": "older/different-assistant", "modelEffort": "high", "generatedAt": now.isoformat()})
             self.assertEqual(policy.still("lower-score", path, max_route, book, now), max_ok)
             self.assertEqual(policy.still("lower-score", path, high_route, book, now), high_ok)
             self.assertTrue(policy.still("lower-score", path, other, book, now))

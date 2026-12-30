@@ -10,6 +10,7 @@ import { createMonitorHandler } from '../../supabase/functions/monitor-signals/h
 import { configuredBreakoutMonitor } from '../../supabase/functions/user-settings/breakoutLine';
 import { handleTradeReview } from '../../supabase/functions/user-settings/tradeReview';
 import * as storageAccess from '../../supabase/functions/_shared/storageAccess';
+import { readBoundedPages } from '../../supabase/functions/_shared/readBoundedPages';
 
 const USER = storageAccess.DEFAULT_ADMIN_LINE_ID;
 const ID_TOKEN = 'offline-line-id-token';
@@ -23,7 +24,7 @@ function fixture(endpoint: string, fetch: typeof globalThis.fetch) {
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
     ...accountIdentity, ...deviceSession,
     ...lineVerifier,
-    ...storageAccess, configuredBreakoutMonitor, handleTradeReview, createMonitorHandler, AbortSignal,
+    ...storageAccess, readBoundedPages, configuredBreakoutMonitor, handleTradeReview, createMonitorHandler, AbortSignal,
     LineHandoffError,
     verifyLineIdTokenWith: (token: string, options: lineVerifier.LineVerifyOptions) =>
       lineVerifier.verifyLineIdTokenWith(token, { ...options, timeoutMs: 10 }),

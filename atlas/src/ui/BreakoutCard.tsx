@@ -49,7 +49,9 @@ function StrategyRow({ method, stats, rule, params, index, points, months, asOf,
   return <li className={`bo-row${low ? ' low' : ''}`} data-method={method.key}>
     <div className="bo-row-head">
       <div className="bo-method-name"><span className="bo-method-index">0{index + 1}</span><div>
-        <h3 className="bo-label">{method.label}</h3><details className="bo-inline-help"><summary>方法說明</summary><p>{method.hint}</p></details>
+        <h3 className="bo-label">{method.label}</h3><details className="bo-inline-help"><summary>方法說明</summary><p>{method.hint}</p>
+          {swing && stats?.swingCounting ? <p>同一高點再次突破 {count(stats.swingCounting.retry_attempts)} 次，其中 {count(stats.swingCounting.retry_failures)} 次收盤沒有站上門檻。</p> : null}
+        </details>
       </div></div>
       <b className="bo-win" aria-label={`突破條件達成率 ${note ? '尚無完整結果' : rate(outcome?.winRate ?? null)}`}>
         {note ? '—' : rate(outcome?.winRate ?? null)}<small>{asOf ? formatDateTime(asOf, false) : '資料日'} 測得</small>
@@ -61,7 +63,7 @@ function StrategyRow({ method, stats, rule, params, index, points, months, asOf,
     <BreakoutHistoryPlot points={points} method={method.key} rule={rule} months={months} countingModel={params.swingCountingModel} />
     {swing && stats?.swingCounting ? <dl className="bo-metrics">
       <div><dt>收盤沒站上比例</dt><dd>{rate(stats.swingCounting.close_fail_share === null ? null : stats.swingCounting.close_fail_share * 100)}</dd></div>
-      <div><dt>重試次數（收盤失敗）</dt><dd>{count(stats.swingCounting.retry_attempts)}（{count(stats.swingCounting.retry_failures)}）</dd></div>
+      <div><dt>再次突破同一高點</dt><dd>{count(stats.swingCounting.retry_attempts)} 次</dd></div>
       <div><dt>較低高點比例</dt><dd>{rate(stats.swingCounting.lower_high_share === null ? null : stats.swingCounting.lower_high_share * 100)}</dd></div>
     </dl> : null}
     {note ? <p className="bo-note" role="status">{note}</p> : <p className="bo-ratio">
@@ -190,16 +192,16 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
   const newest = latest?.status === 'ok' ? latest.data : null;
   const newestDataDay = newest?.markets[market]?.asOf;
   const newestTestDay = newest?.generatedAt;
-  const latestLabel = newestDataDay && newestTestDay
-    ? `${formatDateTime(newestDataDay, false).slice(-5)} 資料（${formatDateTime(newestTestDay, false).slice(-5)} 測試）`
-    : '最新一次';
+  const latestLabel = newestDataDay
+    ? `${formatDateTime(newestDataDay, false)} 資料日・${newestTestDay ? `${formatDateTime(newestTestDay, false)} 計算` : '最新結果'}`
+    : '最新結果';
   const newestStats = newest?.params.successModel === SUCCESS_MODEL && newest.markets[market]?.scope === 'full' ? newest.markets[market]?.windows['1m']?.strategies : undefined;
   // Same guard as the rows: a swing count from another counting model is not comparable.
   const held = (key: string) => rate(key === 'swingHigh' && newest?.params.swingCountingModel && newestStats?.[key]?.swingCounting?.countingModel !== newest.params.swingCountingModel
     ? null : newestStats?.[key]?.comparison?.rules.hold5?.winRate ?? null);
   const params = result?.status === 'ok' ? result.data.params : DEFAULT_BREAKOUT_PARAMS;
   return <section className="card breakout-card" id={signalCardId('breakouts')} aria-label={`${MARKET_NAMES[market]}全市場突破條件達成率`} aria-busy={result === null}>
-    {newestStats && <SignalTile signal="breakouts" value={held('swingHigh')} note={`波段前高 · 箱型 ${held('box20')} · 20EMA ${held('ema20')}`} />}
+    {newestStats && <SignalTile signal="breakouts" value={held('swingHigh')} note={`${newestDataDay ? formatDateTime(newestDataDay, false).slice(-5) + ' 週資料 · ' : ''}波段前高 · 箱型 ${held('box20')} · 20EMA ${held('ema20')}`} />}
     <header className="card-head"><h2><Rocket size={16} aria-hidden="true" />全市場突破條件達成率<small>{MARKET_NAMES[market]}</small></h2>
       {data?.scope === 'full' && data.asOf ? <span className="bo-asof">週報資料日 {formatDateTime(data.asOf, false)}</span> : null}
     </header>
@@ -208,10 +210,10 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
       <div className="bo-history">
         <label>測試紀錄<select aria-label="突破條件測試日期" value={activeDate} onChange={event => setSelectedDate(event.target.value)}>
           <option value="latest">{latestLabel}</option>
-          {snapshots.map(entry => <option key={entry.asOf} value={entry.asOf}>{formatDateTime(entry.asOf, false)} 保存結果</option>)}
+          {snapshots.map(entry => <option key={entry.asOf} value={entry.asOf}>{formatDateTime(entry.markets[market] ?? entry.asOf, false)} 資料日・已保存</option>)}
         </select></label>
-        {result?.status === 'ok' && result.data.generatedAt ? <small>測試時間 {formatDateTime(result.data.generatedAt)}</small> : null}
-        <details className="bo-inline-help"><summary>參考日與保存說明</summary><p>以選取報表的最新有效資料日為基準，往前每個日曆月重算一次，共 6 個月；非交易日退到當時最近的有資料交易日。各次只使用該日以前的 K 線與完整 5 日觀察。月度歷史依真實日K事後回算，沿用計算時的上市名單。原始報表則至少相隔 {history?.status === 'ok' ? history.data.intervalDays : 20} 個日曆天才保存一次，取滿期後第一份成功產出的新資料日，休市或缺報會拉長間隔；不是圖上的每月回算日。最新一次的實際測試時間與行情資料日分開標示。{data?.monthly?.calculatedAt ? ` 歷史回算時間 ${formatDateTime(data.monthly.calculatedAt)}。` : ''}</p></details>
+        {result?.status === 'ok' && result.data.generatedAt ? <small>計算時間 {formatDateTime(result.data.generatedAt)}</small> : null}
+        <details className="bo-inline-help"><summary>參考日與保存說明</summary><p>以選取報表的最新有效資料日為基準，往前每個日曆月重算一次，共 6 個月；非交易日退到當時最近的有資料交易日。各次只使用該日以前的 K 線與完整 5 日觀察。月度歷史依真實日K事後回算，沿用計算時的上市名單。原始報表則至少相隔 {history?.status === 'ok' ? history.data.intervalDays : 20} 個日曆天才保存一次，取滿期後第一份成功產出的新資料日，休市或缺報會拉長間隔；不是圖上的每月回算日。下拉選單先標示行情資料日，再標示最新結果的計算日期，或「已保存」的歷史結果。{data?.monthly?.calculatedAt ? ` 歷史回算時間 ${formatDateTime(data.monthly.calculatedAt)}。` : ''}</p></details>
         {history && !snapshots.length ? <small>{history.status === 'ok' ? '尚無已保存的歷史結果。' : history.message}</small> : null}
       </div>
       {result === null ? <p className="muted-text" role="status">載入中…</p> : data?.scope === 'full' ? <BreakoutBody key={`${market}:${activeDate}`} data={data} params={params} /> :

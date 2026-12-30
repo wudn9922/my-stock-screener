@@ -2321,6 +2321,8 @@
     color: var(--text-2);
     font-family: var(--font-ui);
   }
+  /* An ETF has only the help button behind the stamp: no dot before nothing. */
+  .ws-header-compact .ws-meta-item:has(+ .ws-help-only)::after { content: none; }
   /* The delayed source timestamp already follows the delayed-quote badge. Keep the quote
      time, Taipei zone and both valuation figures together without consuming a chart row. */
   .ws-header-compact .ws-delayed-stamp .ws-meta-item::after,
@@ -2745,6 +2747,7 @@
   font: inherit; font-variant-numeric: tabular-nums;
   white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: normal; word-break: keep-all;
 }
+.dividend-view-tag { order: -2; color: var(--warn); white-space: nowrap; }
 .inspection-prices { display: inline; }
 .inspection-token, .inspection-change { white-space: nowrap; }
 .inspection-candle-note:not([hidden]) {
@@ -2764,6 +2767,7 @@
   min-width: auto; max-width: none;
   font: inherit; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: inherit;
 }
+.chart-plot-frame > .chart-overlay .legacy-volume-pair { display: contents; }
 .chart-plot-frame > .chart-overlay .indicator-average { margin-left: 4px; }
 .chart-plot-frame > .chart-overlay :is(.indicator-value, .indicator-average, .mexc-inspect-volume) { color: var(--text-2); }
 .chart-plot-frame > .chart-overlay .mexc-inspect-ma { display: contents; }
@@ -2785,7 +2789,7 @@
   /* Without a break here Chromium moves the change down together with the first average. */
   .chart-plot-frame > .chart-overlay .ohlc-header:not([hidden])::after { content: '\200B'; }
   .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) { display: inline; }
-  .chart-plot-frame > .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .mexc-inspect-volume, .mexc-inspect-ma > span) {
+  .chart-plot-frame > .chart-overlay :is(.dividend-view-tag, .indicator-chip, .default-ma-chip, .legacy-volume-chip, .mexc-inspect-volume, .mexc-inspect-ma > span) {
     margin-right: 6px; gap: 3px; vertical-align: top;
   }
   .chart-plot-frame > .chart-overlay .indicator-average { gap: 3px; margin-left: 2px; }
@@ -2800,6 +2804,19 @@
   .chart-plot-frame > .chart-overlay [data-short]::after {
     content: attr(data-short); font-size: 11px; line-height: var(--legend-line); letter-spacing: -.2px; word-spacing: -1px;
   }
+  /* The longer weighted-index label must not cost a third plot row. Keep the full
+     label/values and reduce only the separators in this index's compact legend. */
+  .chart-plot-frame > .chart-overlay[data-index-day]:has([data-indicator-volume-label='true']) {
+    padding-inline: 1px;
+    & .ohlc-header:not([hidden]) { margin-right: 1px; }
+    & .inspection-token { margin-right: 1px; }
+    & :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip) { margin-right: 1px; gap: 1px; }
+    /* Wrap before the average if needed, not before an indivisible volume+average group. */
+    & .legacy-volume-chip { display: inline; white-space: normal; }
+    & .legacy-volume-pair { display: inline-flex; gap: 1px; white-space: nowrap; vertical-align: top; }
+    & .indicator-average { margin-left: 0; gap: 1px; vertical-align: top; }
+    & [data-short]::after { letter-spacing: -.4px; }
+  }
   /* Only when all four prices are whole numbers (see renderInspectionHeader). */
   .chart-plot-frame > .chart-overlay .inspection-cents { display: none; }
 }
@@ -2808,7 +2825,7 @@
 .chart-overlay .inspection-more { flex: none; padding: 0 2px; min-height: 0; border: 0; font: inherit; color: var(--accent); background: none; }
 .chart-overlay .indicator-chips[data-short-labels] [data-indicator-volume-label] { font-size: 0; }
 .chart-overlay .indicator-chips[data-short-labels] [data-indicator-volume-label]::after { content: '量'; font-size: 11px; }
-.chart-overlay[data-index-day] .indicator-chips[data-short-labels] [data-indicator-volume-label]::after { content: '來源量'; }
+.chart-overlay[data-index-day] .indicator-chips[data-short-labels] [data-indicator-volume-label='true']::after { content: attr(data-short); }
 .inspection-field-detail {
   position: absolute; z-index: 5; left: 4px; bottom: 32px;
   max-width: calc(100% - var(--chart-inspect-right, 0px) - 8px);

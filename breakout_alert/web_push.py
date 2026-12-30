@@ -21,9 +21,11 @@ from zoneinfo import ZoneInfo
 
 import requests
 from breakout_alert.atlas_links import atlas_chart_url
+from breakout_alert.volume_forecast import SUPPORTED, alert_volume_text
 
 # Edge confirms its claim (normally well under a second, at most eight), offers to
-# the inbox for three seconds and then has an eight-second device deadline.
+# the inbox for three seconds and then has an eight-second device deadline. The
+# owner's better volume text may only use time left over from a claim that was quick.
 PUSH_TIMEOUT_SECONDS = 25
 TAG_UNSAFE = re.compile(r"[^A-Za-z0-9._:^=-]")
 
@@ -126,29 +128,32 @@ def _title(icon, ticker, display_name, action):
     return f"{icon} {ticker}{name} {action}"
 
 
-def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume_ratio, direction, **_):
+def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume_ratio, direction,
+                     volume_forecast=None, **_):
     up = direction == "breakout_up"
     period = int(ma_period)
     price = _number(price)
     ma_value = _number(ma_value)
-    volume_ratio = _number(volume_ratio)
+    volume_text = alert_volume_text(ticker, volume_ratio, volume_forecast)
     parts = []
     if price is not None:
         text = f"現價 {price:,.2f}"
         if ma_value:
             text += f"（距 MA{period} {(price / ma_value - 1) * 100:+.2f}%）"
         parts.append(text)
-    if volume_ratio is not None and volume_ratio > 0:
-        parts.append(f"量比 {volume_ratio:.2f}")
+    if volume_text:
+        parts.append(volume_text)
     return {
         "title": _title("🚨" if up else "⚠️", ticker, display_name, f"{'向上突破' if up else '向下跌破'} MA{period}"),
         "body": "｜".join(parts) or "點開查看 Atlas 圖表",
         "url": push_chart_url(ticker),
         "tag": push_tag(ticker, f"ma{period}"),
+        # 標出內文中的量能文字；通知服務確認收件人是本人時，會在推播與站內通知換成網站的富果估量
+        **({"volume": {"symbol": ticker, "text": volume_text or ""}} if SUPPORTED["TW"].fullmatch(ticker) else {}),
     }
 
 
-def drawing_message(*, ticker, symbol, display_name, label, level, price, direction, timeframe):
+def drawing_message(*, ticker, symbol, display_name, label, level, price, direction, timeframe, cash_note=""):
     up = direction == "breakout_up"
     price = _number(price)
     level = _number(level)
@@ -162,6 +167,8 @@ def drawing_message(*, ticker, symbol, display_name, label, level, price, direct
             text += f"（{(price / level - 1) * 100:+.2f}%）"
         body.append(text)
     body.append(f"週期 {timeframe}")
+    if cash_note:
+        body.append(cash_note)
     return {
         "title": _title("🚨" if up else "⚠️", ticker, display_name, action),
         "body": "｜".join(body),

@@ -1,6 +1,10 @@
 """Guard the reviewed third-party action pins and job finalization budgets."""
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import unittest
 
 import yaml
@@ -60,6 +64,50 @@ class WorkflowActionsAndTimeoutsTest(unittest.TestCase):
                         self.assertGreater(int(limit), 5)
         self.assertEqual(covered, {(file, name) for file, names in SHORT_JOBS.items() for name in names})
 
+    def test_checkout_timeout_retries_once_before_proceeding(self):
+        for file, job in (("upstream-publication.yml", "check"), ("market-extras.yml", "refresh")):
+            with self.subTest(file=file):
+                workflow = yaml.safe_load((GITHUB / "workflows" / file).read_text())
+                steps = workflow["jobs"][job]["steps"]
+                checkouts = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+                self.assertEqual(len(checkouts), 2)
+                first, retry = checkouts
+                self.assertEqual(steps[:2], checkouts)
+                self.assertNotIn("if", first)
+                self.assertIs(first.get("continue-on-error"), True)
+                # Only the first error is soft: success skips the retry, while
+                # a failed retry must stop the normal build/publication steps.
+                self.assertEqual(retry["if"], "${{ !cancelled() && steps." + first["id"] + ".outcome == 'failure' }}")
+                self.assertFalse(retry.get("continue-on-error", False))
+                self.assertRegex(first["uses"], r"^actions/checkout@[0-9a-f]{40}$")
+                self.assertEqual(retry["uses"], first["uses"])
+                self.assertEqual(retry["with"], first["with"])
+                self.assertEqual(first["with"]["ref"], "main")
+                for attempt in checkouts:
+                    self.assertEqual(attempt["timeout-minutes"], 3)
+                if file == "market-extras.yml":
+                    self.assertNotIn("sparse-checkout", first["with"])
+
+    def test_sparse_upstream_entry_point_loads_without_the_rest_of_the_repo(self):
+        workflow = yaml.safe_load((GITHUB / "workflows/upstream-publication.yml").read_text())
+        options = workflow["jobs"]["check"]["steps"][0]["with"]
+        self.assertEqual(options["fetch-depth"], 1)
+        self.assertIs(options["sparse-checkout-cone-mode"], False)
+        self.assertIs(options["persist-credentials"], False)
+        with tempfile.TemporaryDirectory() as tmp:
+            for pattern in options["sparse-checkout"].splitlines():
+                self.assertRegex(pattern, r"^/scripts/\w+\.py$")
+                relative = pattern[1:]
+                target = Path(tmp) / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(GITHUB.parent / relative, target)
+            # Import through the real CLI with no project PYTHONPATH or network.
+            result = subprocess.run(
+                [sys.executable, "-E", "-s", "scripts/upstream_publication.py", "--help"],
+                cwd=tmp, check=True, capture_output=True, text=True,
+            )
+            self.assertIn("--require-verification", result.stdout)
+
     def test_named_workflow_jobs_have_explicit_budgets(self):
         for file, name, limit in (
             ("generated-squash.yml", "squash", 20),
@@ -95,4 +143,4 @@ class WorkflowActionsAndTimeoutsTest(unittest.TestCase):
         universe_steps = [step for job in jobs("universe-full.yml").values() for step in job.get("steps", [])]
         self.assertTrue(any(step.get("timeout-minutes") == "5" for step in universe_steps))
         self.assertEqual(jobs("market-extras.yml")["refresh"]["timeout-minutes"], "8")
-        self.assertEqual(jobs("conservative-pe-ai.yml")["refresh"]["timeout-minutes"], "60")
+        self.assertEqual(jobs("conservative-pe-ai.yml")["refresh"]["timeout-minutes"], "270")

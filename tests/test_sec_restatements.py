@@ -7,14 +7,14 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_financials as fin
 import report_sec_restatements as report
 import sec_ifrs
 import seed_financials_sec as sec
-from sec_restatements import BASIS, BLOCKED
+from sec_restatements import BASIS, BLOCKED, reconcile_revenue
 
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 10, 22, tzinfo=timezone.utc)
 
 
@@ -115,6 +115,13 @@ class RestatedComparativesTests(unittest.TestCase):
         self.assertIn("quarterly-as-reported", proposed["annual"]["secRestatementIssues"][1])
         self.assertEqual(proposed["annual"]["secRestatementIssues"][2], None)
         self.assertTrue(all(c["field"] in ("epsBasic", "epsDiluted") for c in changes if c["new"] is None))
+        # BDX: another year is restated later, when the stored columns hold null for it
+        later = copy.deepcopy(years[2])
+        later["values"] = {"revenue": 60, "netIncome": 6}
+        later["extra"][BASIS] = {"accn": "restated-again", "filed": "2026-02-20", "restated": True}
+        again = overlay_document(proposed, [later], [], [], NOW)
+        self.assertEqual(again["annual"]["values"]["revenue"], [100, 50, 60])
+        self.assertIn("quarterly-as-reported", again["annual"]["secRestatementIssues"][2])
 
     def test_per_share_only_differences_never_trigger_switch(self):
         from sec_restatements import material_fields, overlay_document
@@ -415,6 +422,65 @@ class RestatedComparativesTests(unittest.TestCase):
         self.assertEqual(retained["values"].get("epsDiluted"), 1)
         self.assertEqual(retained["values"]["netIncome"], 25)
         self.assertIsNotNone(retained["extra"].get(BLOCKED))
+
+
+class FiledRevenueTests(unittest.TestCase):
+    def setUp(self):
+        from test_sec_quarter_append import QUARTER_ENDS, quarter, stored, year
+
+        self.doc = stored([quarter("2025-" + e) for e in QUARTER_ENDS], [year(2025)])
+        self.doc["secConcepts"] = {"revenue": ["Revenues"]}
+        self.points = []
+        self.facts = {"facts": {"us-gaap": {"Revenues": {"units": {"USD": self.points}}}}}
+        for serial, scale in enumerate((1_000_000_000, 750_000_000), 1):
+            for index, month in enumerate((1, 4, 7, 10, 1)):
+                self.points.append({"start": f"2025-{month:02d}-01", "end": "2025-" + QUARTER_ENDS[min(index, 3)],
+                                    "form": "10-K", "filed": f"2026-02-0{serial}",
+                                    "accn": f"0000000042-26-00000{serial}", "val": scale * (4 if index == 4 else 1)})
+        self.doc["quarterly"]["values"]["revenue"][0] = 750_000_000
+
+    def repair(self):
+        return reconcile_revenue(self.doc, self.facts, "2026-12-21")
+
+    def test_full_recast_is_a_single_filing_and_idempotent(self):
+        before = copy.deepcopy(self.doc)
+        fixed = self.repair()
+        self.assertEqual(self.doc, before)
+        self.assertEqual(fixed["annual"]["values"]["revenue"], [3_000_000_000])
+        self.assertEqual(fixed["quarterly"]["values"]["revenue"], [750_000_000] * 4)
+        self.assertEqual(fixed["annual"]["values"]["netIncome"], before["annual"]["values"]["netIncome"])
+        revisions = fixed["quality"]["revisions"]
+        self.assertEqual(len(revisions), 4)
+        self.assertEqual({r["accession"] for r in revisions}, {"0000000042-26-000002"})
+        self.assertIsNone(reconcile_revenue(fixed, self.facts, "2026-12-21"))
+
+    def test_replaying_a_rejected_vendor_amount_does_not_add_a_dated_duplicate_receipt(self):
+        fixed = self.repair()
+        again = copy.deepcopy(self.doc)
+        again["quality"] = copy.deepcopy(fixed["quality"])
+        repaired = reconcile_revenue(again, self.facts, "2026-12-22")
+        self.assertEqual(repaired, fixed)
+
+    def test_incomplete_recast_does_not_fall_back_to_old_or_derived_q4(self):
+        self.points.pop(-2)
+        self.assertIsNone(self.repair())
+
+    def test_split_accessions_conflicting_duplicate_or_inconsistent_sum_block_the_year(self):
+        self.points[-2]["accn"] = "0000000042-26-000003"
+        self.assertIsNone(self.repair())
+        self.points[-2]["accn"] = self.points[-1]["accn"]
+        self.points.append({**self.points[-2], "val": 749_000_000})
+        self.assertIsNone(self.repair())
+        self.points.pop()
+        self.points[-1]["val"] += 1
+        self.assertIsNone(self.repair())
+
+    def test_respects_source_and_stored_annual_basis(self):
+        self.doc["quarterly"]["fieldSrc"] = [None, {"revenue": "yahoo"}, None, None]
+        self.assertIsNone(self.repair())
+        self.doc["quarterly"].pop("fieldSrc")
+        self.doc["annual"][BASIS] = [{"accn": self.points[0]["accn"]}]
+        self.assertIsNone(self.repair())
 
 
 if __name__ == "__main__":

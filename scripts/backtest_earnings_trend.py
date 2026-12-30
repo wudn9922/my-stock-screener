@@ -9,8 +9,13 @@ Rows are company-quarters (one company contributes many), so treat n as overlapp
 
   python -m scripts.backtest_earnings_trend [docs/report/financials]
 """
-import json, glob, sys, statistics as st, collections
+import collections
+import glob
+import json
+import statistics as st
+import sys
 from datetime import date
+from scripts.conservative_pe_quantitative import comparable_statement
 root = sys.argv[1] if len(sys.argv) > 1 else "docs/report/financials"
 def num(x): return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 def clip(g): return max(-1.0, min(2.0, g))
@@ -18,14 +23,16 @@ recs = collections.defaultdict(list)
 counts = collections.Counter()
 for f in glob.glob(root + "/*.json"):
     try:
-        d = json.load(open(f))
-        q = d["quarterly"]; ends = q["end"]; vals = q["values"]
+        d = comparable_statement(json.load(open(f)))
+        q = d["quarterly"]
+        ends, vals = q["end"], q["values"]
     except Exception:
         continue
     market = d.get("market") or ("TW" if f.endswith((".TW.json", ".TWO.json")) else "US")
     ni = [num(x) for x in vals.get("netIncome", [])]
     oi = [num(x) for x in vals.get("operatingIncome", [])]
-    if len(ni) != len(ends): continue
+    if len(ni) != len(ends):
+        continue
     # require consecutive quarters ~91 days apart
     def gap_ok(i, j, ends=ends):
         try:
@@ -36,19 +43,25 @@ for f in glob.glob(root + "/*.json"):
     counts[market] += 1
     for sig_name, sig in (("ni", ni), ("oi", oi if len(oi) == len(ends) else [None] * len(ends))):
         for i in range(7, len(ends) - 1):
-            if not gap_ok(i - 7, i + 1): continue
+            if not gap_ok(i - 7, i + 1):
+                continue
             w = ni[i - 3:i + 1]
-            if None in w or ni[i + 1] is None or ni[i - 3] is None: continue
+            if None in w or ni[i + 1] is None or ni[i - 3] is None:
+                continue
             T = sum(w)
             s = sig
-            if None in (s[i], s[i - 4], s[i - 1], s[i - 5], s[i - 3]) or s[i - 4] <= 0 or s[i - 5] <= 0: continue
+            if None in (s[i], s[i - 4], s[i - 1], s[i - 5], s[i - 3]) or s[i - 4] <= 0 or s[i - 5] <= 0:
+                continue
             g, gp = clip(s[i] / s[i - 4] - 1), clip(s[i - 1] / s[i - 5] - 1)
-            if T <= 0 or ni[i - 3] <= 0: continue
+            if T <= 0 or ni[i - 3] <= 0:
+                continue
             nxt = T - ni[i - 3] + ni[i + 1]
             recs[(market, sig_name)].append(dict(g=g, gp=gp, base=ni[i - 3], T=T, nxt=nxt, end=ends[i + 1]))
 print("files", dict(counts))
 def evaluate(name, rows):
-    if len(rows) < 30: print(name, "n=", len(rows)); return
+    if len(rows) < 30:
+        print(name, "n=", len(rows))
+        return
     out = [f"{name}: n={len(rows)}"]
     for c in (0, 0.5, 0.75, 1.0):
         errs = sorted(abs(r['T'] + r['base'] * r['g'] * c - r['nxt']) / r['T'] for r in rows)

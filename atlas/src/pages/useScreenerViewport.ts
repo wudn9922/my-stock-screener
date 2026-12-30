@@ -23,11 +23,11 @@ export function useScreenerViewport(active: boolean, count: number, resetKey: st
     const body = list.closest<HTMLElement>('.screener-body');
     const tools = body?.querySelector<HTMLElement>('.screener-tools');
     const head = body?.querySelector<HTMLElement>('.screener-head');
-    const owner = phone ? list.closest<HTMLElement>('#main') : list;
+    const owner = list.closest<HTMLElement>('#main');
     if (!owner) return;
-    // Phones scroll the site shell, not a nested pane. Translate its viewport into
+    // The site shell scrolls, not a nested pane, at every width. Translate its viewport into
     // list coordinates, even after changes to chips, open comparisons or the dock.
-    const offset = () => phone ? owner.getBoundingClientRect().top - list.getBoundingClientRect().top : owner.scrollTop;
+    const offset = () => owner.getBoundingClientRect().top - list.getBoundingClientRect().top;
     const measure = () => {
       const top = Math.max(0, offset());
       const height = owner.clientHeight || 600;
@@ -38,7 +38,7 @@ export function useScreenerViewport(active: boolean, count: number, resetKey: st
       measure();
     };
     if (lastKey.current !== resetKey) {
-      const hidden = offset() + (phone ? (tools?.offsetHeight ?? 0) + (head?.offsetHeight ?? 0) : 0);
+      const hidden = offset() + (tools?.offsetHeight ?? 0) + (head?.offsetHeight ?? 0);
       if (hidden > 0) owner.scrollTop -= hidden;
       lastKey.current = resetKey;
     }
@@ -50,9 +50,9 @@ export function useScreenerViewport(active: boolean, count: number, resetKey: st
       owner.removeEventListener('scroll', measure);
       observer?.disconnect();
     };
-  }, [active, list, phone, resetKey, rowHeight]);
+  }, [active, list, resetKey, rowHeight]);
 
   const start = Math.max(0, Math.min(count, Math.floor(scroll.top / rowHeight)) - OVERSCAN);
   const end = Math.min(count, Math.ceil((scroll.top + scroll.height) / rowHeight) + OVERSCAN);
-  return { phone, cards, density, rowHeight, listRef, scroll, start, end };
+  return { cards, density, rowHeight, listRef, start, end };
 }

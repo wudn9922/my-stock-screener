@@ -3,6 +3,7 @@ import {
   assertReadOnlyKey,
   MexcError,
   parseMexcBalances,
+  skippedValue,
   quotesFrom,
   readMexc,
 } from '../../supabase/functions/user-settings/mexc';
@@ -79,6 +80,15 @@ const event = () => {
 };
 
 describe('MEXC unsupported asset names', () => {
+  it('values what cannot be listed from the same ticker, and counts what has no price', () => {
+    const { skipped } = parseMexcBalances({ accountType: 'SPOT', balances: [
+      { asset: '幣安人生', free: '10', locked: '2' }, { asset: 'A-B', free: '4', locked: '0' },
+      { asset: 'USDe', free: '1', locked: '0' }, { asset: 'USDE', free: '3', locked: '0' }, { asset: 'BAD-ONE', free: '1', locked: '0' }] });
+    const ticker = [{ symbol: '幣安人生USDT', price: '0.25' }, { symbol: 'USDEUSDT', price: '1.5' }, { symbol: 'BAD-ONEUSDT', price: 'x' }, null];
+    expect(skippedValue(ticker, skipped)).toEqual({ usdt: '7.5', unpriced: 2 });
+    expect(skippedValue(ticker, [])).toEqual({ usdt: '0', unpriced: 0 });
+  });
+
   it('normalizes mixed-case names and matches uppercase USDT tickers without warnings', () => {
     const parsed = parseMexcBalances({
       accountType: 'SPOT',
@@ -228,6 +238,8 @@ describe('MEXC unsupported asset names', () => {
     expect(linked.status).toBe(200);
     expect(linked.body.data.skippedAssets).toBe(2);
     expect(linked.body.data.skippedAssetNames).toEqual(['BTC', 'PRIVATE-ASSET']);
+    // The duplicate BTC row is worth 9 × 65000; the other has no market.
+    expect(linked.body.data.skippedValue).toEqual({ usdt: '585000', unpriced: 1 });
     expect(linked.body.data.connections[0].balances).toMatchObject([{ asset: 'BTC', quantity: '1' }]);
     expect(linked.body.data.connections[0].quotes['BTC/USDT'].price).toBe('65000');
     const rest = { ...linked.body.data };

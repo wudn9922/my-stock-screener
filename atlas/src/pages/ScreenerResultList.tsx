@@ -10,6 +10,7 @@ import { type FilterState } from './screenerFilters';
 import { UNIVERSE_LABELS, type UniverseMarketKey } from '../report/universe';
 import { displayTicker } from '../ui/format';
 import { PageState } from '../ui/PageState';
+import { matchingPatterns } from '../report/chartPatterns';
 import { StockChartList } from '../ui/StockChartList';
 import { useStockParameters } from '../cloud/useStockParameters';
 import type { ScreenerSource } from './ScreenerGroups';
@@ -58,7 +59,7 @@ export function ScreenerResultList({columns,
   navigate: PageProps['navigate'];
   openChart: PageProps['openChart'];
 }) {
-  const { listRef, start, scroll, rowHeight, cards, density, phone } = viewport;
+  const { listRef, start, rowHeight, cards, density } = viewport;
   const { market, manualList, isHot, hotData, hot, retryHot, hotNotes, universe, sourceMarket,
     retryUniverse, universeMarket } = source;
   const reportRoster = !manualList && !isHot && !universeMarket && group.kind !== 'scan' &&
@@ -67,13 +68,11 @@ export function ScreenerResultList({columns,
   const { items, pills, activeView, counts, chips, growth, growthSourceFailed, fixedMAs, barScale, observationDate,
     insiderBlocked, insiderBuys, insiderSourceStatus, setInsiderAttempt, monthlyRevenueBlocked,
     monthlyRevenue, setMonthlyRevenueAttempt, growthBlocked, setGrowthAttempt, peFigures, retryPe, peRiver,
-    retryPeRiver, ambushUnavailable, valuationStatus } = results;
+    retryPeRiver, ambushUnavailable, valuationStatus, chartPatterns, patternsBlocked, setPatternsAttempt } = results;
   const appliedCount = chips.filter((chip) => !chip.unavailable).length;
   // The header names one MA only when every shown row measures against that same period.
   const groupFirstMa = group.maList[0];
   const firstMa = groupFirstMa !== undefined && items.every(item => !item.maList.length || item.maList[0] === groupFirstMa) ? groupFirstMa : undefined;
-  // Rows below the list's visible area (tablets show the count under the list).
-  const remaining = items.length - Math.min(items.length, Math.floor((scroll.top + scroll.height) / rowHeight));
 
   return (
     <>
@@ -106,6 +105,10 @@ export function ScreenerResultList({columns,
           title={insiderSourceStatus ?? ''}
           message="內部人集體買進條件尚未驗證，不會顯示未經篩選的結果。"
           onRetry={insiderBuys === null ? () => setInsiderAttempt(attempt => attempt + 1) : undefined} />
+      ) : patternsBlocked ? (
+        <PageState kind={chartPatterns === undefined ? 'loading' : 'error'} title={patternsBlocked}
+          message="型態條件尚未驗證，不會顯示未經篩選的結果。"
+          onRetry={chartPatterns === null ? () => setPatternsAttempt(attempt => attempt + 1) : undefined} />
       ) : monthlyRevenueBlocked ? (
         <PageState
           kind={monthlyRevenue === undefined ? 'loading' : 'error'}
@@ -143,7 +146,6 @@ export function ScreenerResultList({columns,
             openChart={options => openChart({ ...options, tf: '1D', maList: items.find(item => item.symbol === options.symbol)?.maList, list: chartListContext })} />
         </div>
       ) : (
-        <>
         <div className="screener-list card" ref={listRef} role="list" aria-label={`${group.name}篩選結果`}>
           {items.length ? (
             <div className="screener-rows" style={{ height: items.length * rowHeight }}>
@@ -164,6 +166,7 @@ export function ScreenerResultList({columns,
                     simple={density === 'compact'}
                     barScale={barScale}
                     displayMode={displayMode}
+                    patterns={filters.kp ? matchingPatterns(chartPatterns, market, item.symbol, filters.kp) : undefined}
                     hot={isHot ? hotNotes.get(item.symbol) : undefined}
                     onOpen={() => openChart({ symbol: item.symbol, name: item.name, tf: '1D', maList: item.maList, list: chartListContext })}
                   />
@@ -206,10 +209,6 @@ export function ScreenerResultList({columns,
             </div>
           )}
         </div>
-        {compact && !phone && remaining > 0 && (
-          <p className="screener-more">往下還有 <span className="num">{remaining.toLocaleString('en-US')}</span> 檔</p>
-        )}
-        </>
       )}
     </>
   );

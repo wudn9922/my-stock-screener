@@ -147,6 +147,7 @@ test('during the session the chart price and its update time move again a minute
   await page.route('**/my-stock-screener/report/trending-stocks.json', (route) =>
     route.fulfill({ json: { version: 1, source: 'line', fetchedAt: '2026-10-27T01:00:00+08:00', sentAt: '2026-10-27T01:05:00+08:00', symbols: ['NVDA'] } }));
   let price = 1000;
+  let printTime = Date.parse('2026-11-04T04:00:13Z') / 1000; // Received 20 minutes later.
   await page.route('https://edge.test/functions/v1/market-chart**', (route) => {
     const symbols = new URL(route.request().url()).searchParams.get('quotes');
     if (!symbols) return route.fallback();
@@ -156,22 +157,24 @@ test('during the session the chart price and its update time move again a minute
       quote.close[last] = price;
       quote.high[last] = Math.max(quote.high[last]!, price);
       quote.low[last] = Math.min(quote.low[last]!, price);
+      data.timestamp[last] = Date.parse('2026-11-04T01:00:00Z') / 1000;
       data.meta.regularMarketPrice = price;
+      data.meta.regularMarketTime = printTime;
       return [symbol, payload];
     }));
     return route.fulfill({ json: { asOf: 0, results, errors: {} } });
   });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('1,000.00');
-  await expect(page.getByTestId('live-time')).toHaveText(/^延遲報價 · 更新於 12:20:\d{2} 台北$/);
+  await expect(page.getByTestId('live-time')).toHaveText('延遲報價 · 更新於 12:00:13 台北');
   if (await page.getByTestId('stock-more-toggle').isVisible()) {
-    await expect(page.locator('.ws-live-short')).toHaveText(/^12:20:\d{2} 台北$/);
+    await expect(page.locator('.ws-live-short')).toHaveText('12:00:13 台北');
   }
-  price = 1010;
+  price = 1010; printTime += 60;
   await page.clock.fastForward(61_000);
   await expect(page.getByTestId('ohlc-header')).toContainText('1,010.00');
   await expect(page.getByTestId('header-quote')).toContainText('1,010.00');
-  await expect(page.getByTestId('live-time')).toHaveText(/^延遲報價 · 更新於 12:21:\d{2} 台北$/);
+  await expect(page.getByTestId('live-time')).toHaveText('延遲報價 · 更新於 12:01:13 台北');
   await page.screenshot({ path: test.info().outputPath('live-time-header.png') });
 });
 

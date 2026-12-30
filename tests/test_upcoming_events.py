@@ -249,7 +249,11 @@ class UpcomingEventsTests(unittest.TestCase):
             self.assertNotIn("upcoming-events/TWO:notice", checked_sources)
             self.assertEqual(health.plan(None, issues, checked_sources, checked)[1], [])
             warning = next(r for r in inventory(root, checked)["sources"] if r["id"] == "upcoming-events")
-            self.assertIn("櫃買注意股歷史沿用至 2026-11-27", warning["reason"])
+            self.assertEqual((warning["status"], warning["dataDate"], warning["lagTradingDays"]), ("partial", "2026-11-27", 0))
+            self.assertIn("沿用至 11/27 的已驗證資料；其他事件已更新", warning["reason"])
+            # The very same verified receipt becomes stale after the next Taiwan session closes.
+            later = next(r for r in inventory(root, checked + timedelta(days=2))["sources"] if r["id"] == "upcoming-events")
+            self.assertEqual((later["status"], later["lagTradingDays"]), ("stale", 1))
             self.assertTrue(any(row["kind"] == "earnings" for row in retained["events"]))
             alerts["sources"]["TWO:notice"] = {"status": "ok"}
             put("docs/report/research/alerts.json", alerts)

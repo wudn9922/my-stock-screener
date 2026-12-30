@@ -46,7 +46,9 @@ test('without lists the board opens on LINE 熱門 with quotes, and explains the
   await expect(rows(page).first().locator('.wb-change')).toHaveText(/^▲ \d+\.\d{2}%$/);
   await expect(rows(page).nth(2).locator('.wb-change')).toHaveText(/^▼ \d+\.\d{2}%$/);
   await expect(rows(page).first().locator('polyline')).toHaveAttribute('points', /^0\.0,/);
-  await expect(rows(page).first().locator('.wb-spark-cell small')).toHaveText(/^(分時走勢|近半年日線)$/);
+  await expect(rows(page).first().getByRole('img')).toHaveAccessibleName(/分時走勢|近半年日線/);
+  await expect(rows(page).first().locator('.wb-spark-cell small')).toHaveText(/分時走勢|近半年日線/);
+  await expect(rows(page).nth(1).getByText('近半年日線', { exact:true })).toHaveCount(0);
   expect(requested).toEqual(expect.arrayContaining(['NVDA', 'AAPL']));
   await expect(board(page).getByRole('group', { name: '主要指數' })).toHaveCount(0);
 
@@ -89,13 +91,26 @@ for (const mode of ['guest', 'rejected-token', 'signed-in'] as const) {
     const caption = board(page).locator('.wb-caption span').last(), prompt = board(page).locator('.market-login-prompt');
     if (mode === 'signed-in') {
       await expect(caption).toHaveText('盤中每分鐘更新');
-      await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-12-22');
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', new Date(now).toISOString());
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveText('盤中 01:20');
       await expect(prompt).toHaveCount(0);
     } else {
       await expect(caption).toHaveText('登入後盤中每分鐘更新');
       await expect(prompt).toHaveCount(1);
       await expect(prompt).toBeVisible();
       await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-12-21');
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveText('日線 12/21');
+      await expect(rows(page).first().getByRole('img')).toHaveAccessibleName(/登入後可看盤中走勢/);
+      await expect(prompt).toHaveAccessibleName('登入 LINE 後可看盤中走勢');
+      await expect(prompt.locator(':scope > b')).toHaveText('登入 LINE 後可看盤中走勢');
+      await expect(board(page).locator('.wb-login > small')).toHaveCount(0);
+      if (mode === 'guest') {
+        const login = prompt.getByRole('button', { name: '使用 LINE 登入', exact: true });
+        await expect(login).toBeVisible();
+        const labelBox = (await prompt.locator(':scope > b').boundingBox())!;
+        const buttonBox = (await login.boundingBox())!;
+        expect(buttonBox.y).toBeGreaterThanOrEqual(labelBox.y + labelBox.height);
+      }
     }
     expect(quoteBatches).toBe(mode === 'guest' ? 0 : 1);
   });
@@ -309,7 +324,7 @@ test('upcoming events retain the last successful report on 503 after reopening a
   });
   await page.goto('./?page=watchlist');
   const card = page.locator('.upcoming-events');
-  const toggle = card.locator('summary');
+  const toggle = card.locator(':scope > summary');
   const timestamp = (value: string) => card.locator(`time[datetime="${value}"]`);
   const failure = card.getByRole('status').filter({ hasText: '事件更新失敗' });
   // The guest trending board inserts its login prompt above this card as the
@@ -374,7 +389,7 @@ test('upcoming events on 我的 distinguish first failure, valid zero and stale 
     } });
   });
   await page.goto('./?page=console');
-  const card = page.locator('.upcoming-events'), toggle = card.locator('summary');
+  const card = page.locator('.upcoming-events'), toggle = card.locator(':scope > summary');
   await toggle.click();
   await expect(card.getByRole('status')).toContainText('尚無上次成功資料');
   await expect(card.locator('time')).toHaveCount(0);
@@ -392,6 +407,28 @@ test('upcoming events on 我的 distinguish first failure, valid zero and stale 
   await expect(card.locator(`time[datetime="${generatedAt}"]`)).toBeVisible();
   expect(requests).toBe(3);
 });
+
+async function seedEmptyDeviceFavorites(page: Page) {
+  await page.route('**/__empty-watchlist-fixture', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><title>Empty watchlist fixture</title>',
+  }));
+  await page.goto('./__empty-watchlist-fixture');
+  await page.evaluate(database => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open(database, 4);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('symbols', { keyPath: 'symbol' });
+      request.result.createObjectStore('app');
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction('app', 'readwrite');
+      transaction.objectStore('app').put({ watchlist: [], activeSymbol: '2330.TW', provider: 'market' }, 'settings');
+      transaction.oncomplete = () => { db.close(); resolve(); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+  }), accountDatabase(OWNER_USER_ID, 'cloud'));
+}
 
 test('empty 我的清單 ignores another board’s quote and exposes manual cloud restore; only the restored list fills the star', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-10-09T01:53:00Z'));
@@ -421,25 +458,7 @@ test('empty 我的清單 ignores another board’s quote and exposes manual clou
 
   // A newly created Atlas database seeds default favourites (including 2330).
   // Model an existing signed-in device whose favourites and saved lists are empty.
-  await page.route('**/__empty-watchlist-fixture', route => route.fulfill({
-    contentType: 'text/html', body: '<!doctype html><title>Empty watchlist fixture</title>',
-  }));
-  await page.goto('./__empty-watchlist-fixture');
-  await page.evaluate(database => new Promise<void>((resolve, reject) => {
-    const request = indexedDB.open(database, 4);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('symbols', { keyPath: 'symbol' });
-      request.result.createObjectStore('app');
-    };
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      const transaction = db.transaction('app', 'readwrite');
-      transaction.objectStore('app').put({ watchlist: [], activeSymbol: '2330.TW', provider: 'market' }, 'settings');
-      transaction.oncomplete = () => { db.close(); resolve(); };
-      transaction.onabort = () => { db.close(); reject(transaction.error); };
-    };
-  }), accountDatabase(OWNER_USER_ID, 'cloud'));
+  await seedEmptyDeviceFavorites(page);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
   const star = page.getByTestId('list-star').filter({ visible: true });
   await expect(star).toBeEnabled();
@@ -521,8 +540,11 @@ test('LINE six-month fallback colors follow six-month movement, even opposite to
     await expect(orcl.locator('.wb-change')).toHaveText('▲ 4.00%');
     await expect(meta.locator('.wb-spark.up polyline')).toHaveCount(1);
     await expect(orcl.locator('.wb-spark.down polyline')).toHaveCount(1);
-    await expect(meta.getByText('近半年日線')).toBeVisible();
-    await expect(orcl.getByText('近半年日線')).toBeVisible();
+    await expect(board(page).getByText('近半年日線', { exact:true })).toHaveCount(1);
+    await expect(rows(page).first().getByText('近半年日線', { exact:true })).toBeVisible();
+    for (const row of [meta, orcl]) {
+      await expect(row.getByRole('img')).toHaveAccessibleName(/近半年日線/);
+    }
     if (width === 390 && testInfo.project.name.startsWith('desktop-')) {
       const screenshot = 'pwa-atlas-b18-wl1-' + width + '.png';
       await page.screenshot({ path: testInfo.outputPath(screenshot) });
@@ -577,7 +599,7 @@ test('zero cloud lists stay in their disclosure; empty holdings cannot reload (B
   await expect(page.getByRole('button', { name: '重新載入持股', exact: true })).toBeDisabled();
 });
 
-for (const missingFinalBar of [false, true]) test(`LINE watchlist handles regular close timestamps without adding a trade (${missingFinalBar ? 'last candle missing' : 'all five source shapes'})`, async ({ page }) => {
+test('LINE watchlist: every row draws the open session, then the same daily line once it closes', async ({ page }) => {
   const stamp = (value: string) => Date.parse(value) / 1000;
   const open = stamp('2026-12-14T14:30:00Z'), close = stamp('2026-12-14T21:00:00Z');
   const rowsAtClose = {
@@ -589,7 +611,8 @@ for (const missingFinalBar of [false, true]) test(`LINE watchlist handles regula
   };
   type Symbol = keyof typeof rowsAtClose;
   const symbols = Object.keys(rowsAtClose) as Symbol[];
-  await page.clock.setFixedTime(new Date('2026-12-15T08:38:00Z'));
+  let trading = true; // 15:58 New York; the close then arrives without another quote.
+  await page.clock.install({ time: new Date('2026-12-14T20:58:00Z') });
   await page.setViewportSize({ width: 600, height: 900 });
   await mockMarketLogin(page);
   await mockSite(page);
@@ -610,7 +633,7 @@ for (const missingFinalBar of [false, true]) test(`LINE watchlist handles regula
     const shape = rowsAtClose[symbol], raw = yahooChart(symbol, interval);
     const result = raw.chart.result[0]!;
     Object.assign(result.meta, {
-      regularMarketTime: close + shape.seconds, regularMarketPrice: shape.close, chartPreviousClose: shape.close + 1,
+      regularMarketTime: trading ? close - 180 : close + shape.seconds, regularMarketPrice: shape.close, chartPreviousClose: shape.close + 1,
       gmtoffset: -18000, timezone: 'EST', exchangeName: symbol === 'ORCL' ? 'NYQ' : 'NMS',
     });
     const ticks = interval === '1d'
@@ -618,9 +641,7 @@ for (const missingFinalBar of [false, true]) test(`LINE watchlist handles regula
       : [
         { time: close - 900, price: shape.candle + 0.05, volume: 100 },
         { time: close - 600, price: shape.candle + 0.02, volume: 150 },
-        ...(missingFinalBar && symbol === 'ORCL' ? [] : [{ time: close - 300, price: shape.candle, volume: 200 }]),
-        // Mirrors Yahoo's real quote-shaped tail, not a traded interval.
-        { time: close, price: shape.close, volume: 0 },
+        ...(trading ? [] : [{ time: close - 300, price: shape.candle, volume: 200 }]),
       ];
     result.timestamp = ticks.map(tick => tick.time);
     result.indicators.quote = [{
@@ -643,32 +664,32 @@ for (const missingFinalBar of [false, true]) test(`LINE watchlist handles regula
     }
     return route.fulfill({ json: packet(symbol, '1d') });
   });
+  const expectCaption = async (caption: string, time: number) => {
+    for (const symbol of symbols) {
+      const row = rows(page).filter({ hasText: symbol });
+      await expect(row.locator('.wb-quote b')).toHaveText(rowsAtClose[symbol].close.toFixed(2));
+      await expect(row.getByRole('img')).toHaveAccessibleName(new RegExp(caption));
+      if (caption === '近半年日線' && symbol !== symbols[0]) await expect(row.locator('.wb-spark-cell small')).toHaveCount(0);
+      else await expect(row.locator('.wb-spark-cell small')).toHaveText(caption);
+      await expect(row.locator('.wb-spark-time')).toHaveCount(time);
+      await expect(row.locator('svg.wb-spark polyline')).toBeAttached();
+    }
+  };
   await page.goto('./?page=watchlist');
+  await expect.poll(() => seedReads.size).toBe(5);
+  await expectCaption('分時走勢', 1);
+  await page.clock.fastForward(121_000);
+  await expectCaption('近半年日線', 0);
+
+  // The next morning the sources stamp the same close anywhere from 0 to 286 seconds late.
+  trading = false;
+  seedReads.clear();
+  await page.clock.setFixedTime(new Date('2026-12-15T08:38:00Z'));
+  await page.reload();
   await expect(board(page).getByTestId('board-live-time')).toHaveText('已收盤 · 12/14 收盤（紐約）');
   await expect(board(page).getByTestId('board-live-time')).not.toContainText('05:04');
-  await expect.poll(() => seedReads.size).toBe(5);
-  for (const symbol of symbols) {
-    const row = rows(page).filter({ hasText: symbol });
-    await expect(row.locator('.wb-quote b')).toHaveText(rowsAtClose[symbol].close.toFixed(2));
-    const spark = row.locator('svg.wb-spark');
-    if (missingFinalBar && symbol === 'ORCL') {
-      await expect(spark).toHaveAccessibleName(/沒有可驗證的分時成交；近半年日線/);
-      await expect(row.locator('.wb-spark-time')).toHaveCount(0);
-    } else {
-      await expect(row.getByText('分時走勢', { exact: true })).toBeVisible();
-      await expect(spark.locator('polyline')).toBeAttached();
-      if (symbol === 'SPCX') {
-        await expect(spark).toHaveAccessibleName(/最後成交/);
-      } else {
-        const rawTime = symbol === 'ORCL' ? '05:04:46' : '05:00:01';
-        await expect(spark).toHaveAccessibleName(new RegExp(`末根分 K 截至 .*05:00 台北 · 來源收盤時間戳 .* ${rawTime} 台北（非成交時刻）`));
-        await expect(row.locator('.wb-spark-time')).toHaveText('分 K 至 12/15 05:00 台北');
-        // The observed native bars have three different prices. The quote-shaped tail
-        // or daily auction price must not supply an additional chart point.
-        await expect(spark.locator('polyline')).toHaveAttribute('points', /^\S+ \S+ \S+$/);
-      }
-    }
-  }
+  await expectCaption('近半年日線', 0);
+  expect(seedReads.size).toBe(0);
 });
 
 test('old daily and extended caches do not flash on the first watchlist screen', async ({ page }) => {
@@ -730,4 +751,89 @@ test('old daily and extended caches do not flash on the first watchlist screen',
     await expect(row.locator('.wb-quote b')).toHaveText('92.87');
     await expect(row.getByTestId('board-extended-quote')).toHaveCount(0);
   } finally { release(); }
+});
+
+test('upcoming events show localised calendar rows before the collapsed methodology', async ({ page }) => {
+  await mockSite(page);
+  const now = '2026-12-20T15:00:00Z';
+  await page.clock.setFixedTime(new Date(now));
+  await page.route('**/report/upcoming-events.json', route => route.fulfill({ json: {
+    version: 1, generatedAt: now, coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0 },
+    events: [{ symbol: null, market: 'US', date: '2026-12-25', kind: 'holiday', detail: '聖誕節', source: 'exchange_calendars' }], moves: {},
+  } }));
+  await page.goto('./?page=watchlist');
+  const card = page.locator('.upcoming-events');
+  await card.locator(':scope > summary').click();
+  const row = card.getByText('聖誕節 · 交易所行事曆', { exact: true }), help = card.locator('.upcoming-event-help');
+  await expect(row).toBeVisible();
+  await expect(card).not.toContainText('exchange_calendars');
+  await expect(help).toHaveJSProperty('open', false);
+  expect(await row.evaluate(el => Boolean(el.compareDocumentPosition(el.closest('.upcoming-events')!.querySelector('.upcoming-event-help')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+  await help.getByText('資料說明').click();
+  await expect(help.getByText(/財報日期涵蓋/)).toBeVisible();
+  await expect(row).toBeVisible();
+});
+
+test('device chart favourites form a selectable price board without creating a saved watchlist', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install({ time: new Date('2026-12-22T17:20:00Z') });
+  await mockSite(page);
+  await cloudOwner(page);
+  await trending(page, ['NVDA']);
+  await page.goto('./?page=watchlist');
+  await source(page, '我的清單').click();
+  await expect(board(page).locator('.wb-caption').first()).toContainText('清單：圖表收藏');
+  await expect(rows(page)).toHaveCount(8);
+  await expect(rows(page).filter({ hasText: '2330' })).toHaveCount(1);
+  await expect(board(page).getByText(/還沒有自選清單/)).toHaveCount(0);
+  const key = accountPreference('atlas-saved-watchlists-v1', OWNER_USER_ID, 'cloud');
+  expect(await page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? '{"lists":[]}').lists, key)).toEqual([]);
+  await settleLayout(page);
+  await page.screenshot({ path: info.outputPath('b43-watchlist-favorites-390.png'), scale: 'css' });
+  await board(page).getByRole('button', {name:'建立手動清單', exact:true}).click();
+  await expect(page.getByLabel('手動清單名稱')).toBeVisible();
+});
+
+test('six empty device groups guide the user to add stocks without claiming the device is empty', async ({ page }) => {
+  await mockSite(page);
+  await cloudOwner(page);
+  await trending(page, ['NVDA']);
+  await seedEmptyDeviceFavorites(page);
+  await page.goto('./?page=watchlist');
+  await source(page, '我的清單').click();
+  await expect(board(page).getByText('你有 6 個群組，但還沒有加入股票。', {exact: true})).toBeVisible();
+  await expect(board(page).getByText(/這台裝置還沒有自選清單/)).toHaveCount(0);
+  await board(page).getByRole('button', {name:'前往清單加入股票'}).click();
+  await expect(page).toHaveURL(/page=console.*view=lists/);
+});
+
+test('batch43 guest LINE 熱門 at 390px has a single login prompt above the button', async ({ page }, info) => {
+  // Same market clock and deterministic NVDA bars as the batch43 before/after review.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install({ time: new Date('2026-12-29T12:20:00-05:00') });
+  await mockSite(page);
+  await trending(page, ['NVDA']);
+  await archives(page, ['NVDA'], symbol => dailyBars(symbol, 2).map((bar, i) => ({
+    ...bar, time: Date.parse(['2026-12-24', '2026-12-28'][i]! + 'T14:30:00Z') / 1000,
+  })));
+  await page.goto('./?page=watchlist');
+  await expect(source(page, 'LINE 熱門')).toHaveAttribute('aria-pressed', 'true');
+  const prompt = board(page).getByRole('group', { name: '登入 LINE 後可看盤中走勢', exact: true });
+  const heading = prompt.locator(':scope > b');
+  const login = prompt.getByRole('button', { name: '使用 LINE 登入', exact: true });
+  await expect(heading).toHaveText('登入 LINE 後可看盤中走勢');
+  await expect(heading).toBeVisible();
+  await expect(login).toBeVisible();
+  await expect(board(page).locator('.wb-login > small')).toHaveCount(0);
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page).first().locator('.wb-quote > b')).toHaveText('555.54');
+  await expect(rows(page).first().locator('.wb-quote-date')).toHaveText('日線 12/28');
+  await settleLayout(page);
+  const headingBox = (await heading.boundingBox())!, loginBox = (await login.boundingBox())!;
+  expect(loginBox.y).toBeGreaterThanOrEqual(headingBox.y + headingBox.height);
+  expect(Math.abs(headingBox.x + headingBox.width / 2 - loginBox.x - loginBox.width / 2)).toBeLessThanOrEqual(2);
+  await page.screenshot({
+    path: info.outputPath('pr1213-quote-guest-after.png'), scale: 'css',
+    clip: { x: 0, y: 0, width: 390, height: 420 },
+  });
 });

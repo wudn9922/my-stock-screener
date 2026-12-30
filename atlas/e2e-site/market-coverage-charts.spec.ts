@@ -7,7 +7,7 @@ import { accessEnvelope, installLineAccount, mockDeviceAccount, mockEmptyCloudDr
 import { formatMarketVolume } from '../src/ui/format';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 
-test('world index archive restores guest period returns without replacing the daily report quote', async ({ page }) => {
+test('world index archive restores guest period returns without replacing the daily report quote', async ({ page }, info) => {
   await page.clock.setFixedTime(new Date('2026-12-04T07:00:00Z'));
   const report = buildReport(1);
   const indices = report.worldIndices as Array<Record<string, unknown>>;
@@ -33,7 +33,8 @@ test('world index archive restores guest period returns without replacing the da
   });
   await page.goto('./?page=world&view=indices');
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225).toContainText('資料至 2026-12-02');
+  await expect(n225.getByRole('rowheader')).toContainText('週月年報酬算到 2026-12-02');
+  await expect(n225.getByRole('rowheader').locator('time')).toHaveAttribute('datetime', '2026-12-02');
   await expect(n225.locator('.world-chart-link')).toHaveAttribute('title', /日報 2026-12-03.*道氏波段.*30、5 根日 K.*756 根/);
   await expect(n225.locator('td').first().getByText('日報 2026-12-03')).toBeVisible();
   const table = page.getByRole('region', { name: '世界指數表現' });
@@ -65,6 +66,14 @@ test('world index archive restores guest period returns without replacing the da
   await expect(page).toHaveURL(/\?page=world&view=indices$/);
   expect(archivePaths.filter(path => path.includes('N225')).sort()).toEqual(['global/%5EN225/2025.csv', 'global/%5EN225/2026.csv', 'index/global/%255EN225.json']);
   expect(requested).not.toContain('^N225');
+  if (info.project.name === 'mobile-chromium') {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expect(n225.locator('td').first()).toContainText('日報 2026-12-03');
+    await table.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
+    const png = await page.screenshot({ path: info.outputPath('world-layout-b44-indices-390.png'), scale: 'css', animations: 'disabled' });
+    await info.attach('group2-global-indices-390.png', { body: png, contentType: 'image/png' });
+  }
 });
 
 
@@ -94,7 +103,7 @@ test('world index uses a newer archived close and one-day return with the actual
     await expect(page.getByRole('row', { name: /日經225/ })).toHaveCount(0);
   } finally { release(); }
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225).toContainText('資料至 2026-12-11');
+  await expect(n225.getByRole('rowheader')).not.toContainText(/資料至|週月年報酬算到/);
   await expect(n225.locator('td').nth(0)).toHaveText(/105\.00\s*日 K 2026-12-11$/);
   await expect(n225.locator('td').nth(1)).toHaveText('+5.00%');
   await expect(n225.locator('td').nth(2)).toHaveText('+5.00%');
@@ -116,23 +125,40 @@ test('world index rows have native chart links and preserve comparison navigatio
     // Intercept only this new tab's chart document, not the original World page/data.
     await context.route(url => url.searchParams.get('page') === 'chart' && url.searchParams.get('symbol') === '^N225',
       route => route.fulfill({ contentType: 'text/html', body: '<title>chart destination</title>' }));
-    // Native Ctrl+click creates a sibling tab; Chromium may not expose an opener.
-    const newTab = context.waitForEvent('page');
+    // Ctrl+click opens a native sibling tab. Chromium can commit its URL without
+    // Playwright finishing page initialization, which also omits it from context.pages().
+    const cdp = await context.newCDPSession(page);
+    const { targetInfo: worldTab } = await cdp.send('Target.getTargetInfo');
+    const { targetInfos: beforeClick } = await cdp.send('Target.getTargets');
+    const existingTargets = new Set(beforeClick.map(target => target.targetId));
     // Click a price cell, not just the name: the entire row used to hijack Ctrl+click.
     await settleLayout(page);
     // The row's stretched chart link covers the price cell. Click that link at the cell's
     // offset: Playwright waits for it to be stable and to receive the pointer, and an offset
     // within the link survives the table moving after measurement (absolute page
-    // coordinates did not, so the click could miss and no tab opened).
+    // coordinates did not, so the click could miss and no tab opened). Measure both boxes in
+    // one step: if the page moved between two reads, the offset would point outside the row.
     const price = row.locator('td').first();
     await price.scrollIntoViewIfNeeded();
-    const cell = (await price.boundingBox())!, box = (await link.boundingBox())!;
-    await link.click({ modifiers: ['Control'],
-      position: { x: cell.x + cell.width / 2 - box.x, y: cell.y + cell.height / 2 - box.y } });
-    const chart = await newTab;
-    expect(chart).not.toBe(page);
-    await expect(chart).toHaveURL(isNikkeiChart);
-    await chart.close();
+    const position = await link.evaluate(element => {
+      const box = element.getBoundingClientRect(), cell = element.closest('tr')!.querySelector('td')!.getBoundingClientRect();
+      return { x: cell.x + cell.width / 2 - box.x, y: cell.y + cell.height / 2 - box.y };
+    });
+    let chartTargetId: string | null = null;
+    await Promise.all([
+      link.click({ modifiers: ['Control'], position }),
+      expect.poll(async () => {
+        const { targetInfos } = await cdp.send('Target.getTargets');
+        chartTargetId = targetInfos.find(target =>
+          target.type === 'page' && !target.subtype && target.browserContextId === worldTab.browserContextId &&
+          !existingTargets.has(target.targetId) && target.url && isNikkeiChart(new URL(target.url)))?.targetId ?? null;
+        return chartTargetId;
+      }, { timeout: 30_000, message: 'Ctrl-clicking the index price opens a new daily chart tab' }).not.toBeNull(),
+    ]);
+    expect(chartTargetId).not.toBe(worldTab.targetId);
+    const closed = await cdp.send('Target.closeTarget', { targetId: chartTargetId! });
+    expect(closed.success).toBe(true);
+    await cdp.detach();
     await expect(page).toHaveURL(/page=world&view=indices$/);
     await expect(table.getByRole('columnheader', { name: '指數' })).toHaveAttribute('aria-sort', 'ascending');
   } else {
@@ -309,7 +335,9 @@ test('single-MA market cards and report summaries show the actual side of MA24',
     await page.goto(`./?page=markets&market=${key}`);
     await expect(page.locator('.index-score').first()).toHaveText('均線 MA24：' + direction);
     await expect(page.locator('.line-card')).toContainText('均線 MA24');
-    await expect(page.locator('.line-card')).toContainText('此摘要為 2026/12/10');
+    const caption = page.locator('.line-card').getByText('2026/12/10 報告', { exact: true });
+    await expect(caption).toBeVisible();
+    if (key === 'eu') await expect(caption).toHaveAttribute('title', '未登入時，指數卡片顯示已發布的日 K 封存或日報收盤；有行情權限時可顯示較新的報價。資料日見各卡片。本報告涵蓋的指數資料日：2026/12/10、2026/10/08。');
     await expect(page.locator('.line-card')).toContainText(direction);
     await expect(page.locator('.line-card')).not.toContainText('多空不明');
   }
@@ -485,4 +513,25 @@ test('a visitor sees the public index archive on the Japan card and the N225 cha
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   }
   expect(requested).not.toContain('^N225');
+});
+
+test('LINE summary uses the exact trend name on each index card without rewriting the report', async ({ page }) => {
+  const report = buildReport(1);
+  const tw = (report.markets as { key: string; indices: { name: string; trendLabel: string }[]; lineText: string }[]).find(x => x.key === 'tw')!;
+  const [a, b] = tw.indices;
+  a!.trendLabel = '💡 多頭趨勢中的空頭走勢';
+  b!.trendLabel = '🔻 空頭趨勢中的空頭走勢';
+  const raw = '💡 ' + a!.name + '\n🔻 ' + b!.name;
+  tw.lineText = raw;
+  await mockSite(page, { report });
+  await page.goto('./?page=markets&market=tw');
+  for (const index of [a!, b!]) {
+    const badge = page.getByRole('article', { name: index.name, exact: true }).locator('.trend-badge');
+    const label = index.trendLabel.slice(index.trendLabel.indexOf(' ') + 1);
+    await expect(badge).toHaveAttribute('title', label);
+    const icon = page.locator('.line-status').filter({ hasText: index.name }).getByRole('img', { name: label });
+    await expect(icon).toHaveAttribute('title', label);
+  }
+  await page.locator('.line-card').getByRole('button', { name: '原文' }).click();
+  await expect(page.locator('.line-raw')).toHaveText(raw);
 });

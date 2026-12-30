@@ -261,7 +261,7 @@ class RouteTests(unittest.TestCase):
                 route, lower = ember.registry_route(book, fill.ORCA_1214_ROUTE, pe.ORCA_1214_FREE_MODEL, "max", NOW)
                 output = Path(directory)
                 report = output / "A.json"
-                prior = dict(model="qwen/qwen3.8-27b", generatedAt=NOW.isoformat())
+                prior = dict(model="qwen/qwen3.8-27b", modelEffort="low", generatedAt=NOW.isoformat())
                 if kind == "lower-score":
                     report.write_text(json.dumps(prior))
                 with patch.object(pe, "now", return_value=NOW), patch.object(
@@ -292,10 +292,10 @@ class RouteTests(unittest.TestCase):
                 pe.check_openrouter(dict(row, **bad))
         with self.assertRaises(pe.Invalid):
             pe.check_openrouter(dict(fill.route_row("zro-v41", 50), model="auto"))
-        # The daily routes are unchanged: no reasoning effort and a 180 s wait.
+        # The daily routes send no reasoning effort.
         daily = pe.aa_orcarouter_provider("tencent/hy4-preview-free")
         self.assertNotIn("reasoning_effort", daily)
-        self.assertEqual(daily["timeout_seconds"], 180)
+        self.assertEqual((daily["timeout_seconds"], daily["max_output_tokens"]), (300, 32768))
 
     def test_request_body_asks_for_max_effort_and_32000_tokens(self):
         session = Mock()
@@ -524,7 +524,7 @@ class MainTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             output = Path(directory)
             for symbol, report in {
-                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=stamp(1)),
+                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", modelEffort="low", generatedAt=stamp(1)),
                 "EMB": dict(provider="openrouter-free", model="meta/muse-ember-1.1:free", modelEffort="max",
                             generatedAt=stamp(5)),
                 "OLD": dict(provider="openrouter-free", model="meta/muse-ember-1.1:free", generatedAt=stamp(25)),
@@ -560,7 +560,7 @@ class MainTests(unittest.TestCase):
                 output = Path(directory)
                 for name, days in (("Q", 1), ("OLD", 25)):
                     (output / (name + ".json")).write_text(json.dumps(dict(
-                        provider="groq-qwen", model="qwen/qwen3.8-27b",
+                        provider="groq-qwen", model="qwen/qwen3.8-27b", modelEffort="low",
                         generatedAt=(NOW - dt.timedelta(days=days)).isoformat())))
                 seen = {}
 
@@ -595,6 +595,34 @@ class MainTests(unittest.TestCase):
                     self.assertRaisesRegex(pe.Invalid, "Invalid scheduled free fill"):
                 fill.main(["--selector", "x", "--mode", mode, "--routes", name, "--max-calls", count])
             session.assert_not_called()
+
+    def test_openrouter_models_are_compare_only_and_checked_at_zero_price(self):
+        sheet = {"prompt": "0", "completion": "0", "request": "0"}
+        rows = [dict(id="nvidia/nemotron-3-ultra-550b-a55b:free", pricing=sheet, supported_parameters=["response_format"]),
+                dict(id="particle-ai/particle-1:free", pricing=sheet, supported_parameters=["max_tokens"]),
+                dict(id="recursive/flint-v1.1:free", pricing=dict(sheet, request="0.01"))]
+        with redirect_stdout(StringIO()):
+            ready = fill.openrouter_free(["or-nemotron", "or-particle", "or-flint", "orca-hy4"], lambda: (0, rows))
+        self.assertEqual(ready, {"or-nemotron": True, "or-particle": False})
+        session = Mock()
+        session.post.return_value = response(503)
+        for name, json_mode in ready.items():
+            providers = fill.make_providers(session, {"OPENROUTER_API_KEY": "fake"}, name, 3, 10_000,
+                                            current=lambda: NOW, clock=lambda: 0, sleep=Mock(), json_mode=json_mode)
+            with self.assertRaises(pe.Transient):
+                providers.call(pe.AA_ROUTE, "prompt", "TEST")
+            body = session.post.call_args.kwargs["json"]
+            self.assertEqual((body["model"], "response_format" in body), (fill.COMPARE_ROUTES[name][1], json_mode))
+            self.assertEqual(body["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
+        env = {"FREE_FILL_CONFIRMED": "1", "OPENROUTER_API_KEY": "fake"}
+        with patch.dict(fill.os.environ, env, clear=True), self.assertRaisesRegex(pe.Invalid, "known route"):
+            fill.main(["--selector", "x", "--mode", "fill", "--routes", "or-nemotron"])
+        self.assertFalse(set(fill.COMPARE_ROUTES) & set(fill.ROUTES))
+
+    def test_a_watched_run_of_named_stocks_sends_no_line_message(self):
+        text = (pe.ROOT / ".github/workflows/conservative-pe-ai.yml").read_text()
+        notify = text.split("  notify-system-failure:\n", 1)[1]
+        self.assertIn("!(inputs.symbols && !inputs.delivery)", notify)
 
     def test_requires_confirmation_known_routes_and_keys(self):
         cases = (({}, ["--mode", "compare"]),

@@ -301,6 +301,7 @@ function IndustryMap({
         cap={HEAT_CAP[period]}
         ariaLabel={`產業熱力圖，${mapModel.cellCount} 個產業、${coverage.total} 檔股票`}
         empty="沒有可顯示的產業。"
+        oneScreen={model.market === 'US'}
       />
       <HelpDisclosure label="資料與熱力圖計算說明">
         資料日 {model.asOf ? formatDateTime(model.asOf, false) : '—'} · {model.universe}

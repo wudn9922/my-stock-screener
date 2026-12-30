@@ -13,7 +13,8 @@ from test_conservative_pe_ai import NOW, PUBLIC, m, response
 
 
 class EvidenceBackoff(unittest.TestCase):
-    def test_missing_name_empty_rss_and_bad_feed_are_separate(self):
+    @patch("scripts.conservative_pe_quantitative.newest_quarters", return_value=False)  # the symbols have real statements
+    def test_missing_name_empty_rss_and_bad_feed_are_separate(self, _):
         current = NOW
         with TemporaryDirectory() as folder:
             path = Path(folder) / "cache.json"

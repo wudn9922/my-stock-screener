@@ -23,10 +23,14 @@ export function useFuturesRefresh(
     };
     refresh();
     const timer = setInterval(refresh, 60000);
+    // A page reopened inside the exchange cooldown syncs when it ends, not up to a minute later.
+    const wait = Date.parse(store.getSnapshot().state.retryAt ?? '') - Date.now();
+    const resume = wait > 0 && wait <= 60000 ? setTimeout(refresh, wait + 500) : undefined;
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
     return () => {
       clearInterval(timer);
+      clearTimeout(resume);
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };

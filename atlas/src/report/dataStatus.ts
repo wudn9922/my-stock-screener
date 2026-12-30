@@ -2,6 +2,7 @@ import { z } from "zod";
 import { reportUrl } from "./loadReport";
 import { archiveHealthSchema } from "./archiveHealth";
 import { financialsAuditSchema } from "./financialsAudit";
+import { statementCrossCheckSchema } from "./statementCrossCheck";
 import { extendedWindowAt, type SessionCalendar } from "../market-data/extendedMarketHours";
 import { getMarketProfile, sessionDate } from "../market-data/MarketProfile";
 
@@ -35,6 +36,7 @@ export function isOutsideKnownExtendedWindow(now: number, calendar: SessionCalen
 
 export const DATA_STATUS_LABELS = {
   ok: "正常",
+  partial: "部分缺漏",
   late: "延遲",
   stale: "過期",
   retained: "更新失敗、資料仍有效",
@@ -200,6 +202,7 @@ const schema = z.object({
   generatedAt: timestamp,
   archiveHealth: archiveHealthSchema.optional().catch(undefined),
   financialsAudit: financialsAuditSchema.optional().catch(undefined),
+  statementCrossCheck: statementCrossCheckSchema.optional().catch(undefined),
   archiveStaleUS: staleUS.nullish().catch(null),
   artifactOutcomes: z.object({ stockDigest: digestOutcome.nullable().catch(null) }).optional().catch(undefined),
   sources: z
@@ -214,7 +217,7 @@ const schema = z.object({
         lagTradingDays: z.number().int().nonnegative().nullable(),
         // TDCC weekly data uses calendar age, never a trading-day lag.
         ageCalendarDays: z.number().int().nonnegative().nullable().optional(),
-        status: z.enum(["ok", "late", "stale", "missing", "retained"]),
+        status: z.enum(["ok", "partial", "late", "stale", "missing", "retained"]),
         reason: z.string(),
         counts: z
           .object({
@@ -318,7 +321,7 @@ export function sourceDeadlineText(source: Pick<DataSourceStatus, 'dataDate' | '
 }
 
 export function statusSummary(sources: readonly DataSourceStatus[], workflows: DataStatus["workflows"] = []) {
-  const counts = { ok: 0, late: 0, stale: 0, missing: 0, retained: 0 };
+  const counts = { ok: 0, partial: 0, late: 0, stale: 0, missing: 0, retained: 0 };
   sources.forEach((source) => counts[source.status]++);
   counts.late += workflows.filter(run => run.status === "late" || missedSaturday(run)).length;
   return counts;

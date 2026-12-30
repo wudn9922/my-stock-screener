@@ -1,3 +1,4 @@
+import { TWII_SOURCE_VOLUME_NOTE, TWII_VOLUME_LABEL } from '../market-data/IntradayVolume';
 import { isIndexSymbol } from '../market-data/MarketProfile';
 import { palette } from '../app/palette';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -11,7 +12,8 @@ import {
   type IChartApi,
   type ISeriesApi,
   type LogicalRange,
-  type TickMarkFormatter,
+  type TickMarkType,
+  type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { getDailyBarResult, getLegacyDailyResult, getWatchlistDailyResult } from '../app/dataSources';
@@ -19,6 +21,7 @@ import { LIVE_INTERVAL_MS, liveQuotes, mergeDailyBars, sameBars, type LiveDaily 
 import { mergeArchiveDaily } from '../market-data/KlineArchive';
 import { sitePreferences, upDownColors } from '../app/sitePreferences';
 import { AXIS_FONT_FAMILY } from '../chart/AxisAppearance';
+import { indexMonthStarts, marketIndexTick } from '../chart/MarketTimeLabels';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import type { Bar, BarResult } from '../market-data/MarketDataProvider';
 import { sma } from '../indicators/MovingAverage';
@@ -94,7 +97,7 @@ export function MiniChart({
   wheelZoom = true,
   initialMonths,
   displayMonths,
-  tickMarkFormatter,
+  marketMonthTicks = false,
   live = false,
 }: {
   symbol: string;
@@ -111,7 +114,8 @@ export function MiniChart({
   initialMonths?: number;
   /** Viewport-only period: never changes the history source or reloads bars. */
   displayMonths?: number;
-  tickMarkFormatter?: TickMarkFormatter;
+  /** Label a month on its first actual index session, including after holidays. */
+  marketMonthTicks?: boolean;
   /** Keep the latest daily bar moving with the site's once-a-minute live refresh (market cards). */
   live?: boolean;
 }) {
@@ -213,6 +217,7 @@ export function MiniChart({
     const host = hostRef.current;
     if (!host || !bars?.length) return;
     const { up, down } = upDownColors(colors);
+    let monthStarts = marketMonthTicks ? indexMonthStarts(barsRef.current ?? bars) : undefined;
     const chart: IChartApi = createChart(host, {
       autoSize: true,
       layout: {
@@ -235,7 +240,10 @@ export function MiniChart({
         entireTextOnly: true,
         scaleMargins: { top: 0.1, bottom: drawVolume ? 0.25 : 0.08 },
       },
-      timeScale: { borderVisible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true, tickMarkFormatter },
+      timeScale: {
+        borderVisible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true,
+        tickMarkFormatter: marketMonthTicks ? (time: Time, kind: TickMarkType) => marketIndexTick(time, kind, monthStarts) : undefined,
+      },
       handleScroll: interactive ? { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false } : false,
       handleScale: interactive ? { mouseWheel: wheelZoom, pinch: true, axisPressedMouseMove: { time: true, price: false } } : false,
       localization: { locale: 'zh-TW' },
@@ -269,6 +277,10 @@ export function MiniChart({
       volume.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
     }
     const paint = (source: Bar[]) => {
+      const nextStarts = marketMonthTicks ? indexMonthStarts(source) : undefined;
+      const changedBoundary = nextStarts && (nextStarts.size !== monthStarts?.size
+        || [...nextStarts].some(([day, kind]) => monthStarts?.get(day) !== kind));
+      monthStarts = nextStarts;
       const visible = interactive ? source : source.slice(-VISIBLE_BARS);
       candles.setData(
         visible.map((bar) => ({
@@ -286,6 +298,7 @@ export function MiniChart({
           .map(point => ({ ...point, time: point.time as UTCTimestamp })));
       volume?.setData(visible.map(bar => ({ time: bar.time as UTCTimestamp, value: bar.volume,
         color: `${bar.close >= bar.open ? up : down}99` })));
+      if (changedBoundary) chart.timeScale().applyOptions({}); // expire formatted marks after a backfilled boundary
       drawnRef.current = source;
     };
     const source = barsRef.current ?? bars;
@@ -334,7 +347,7 @@ export function MiniChart({
       drawnRef.current = null;
       chart.remove();
     };
-  }, [bars, colors, maKey, usesDefaultMa, interactive, drawVolume, wheelZoom, initialMonths, tickMarkFormatter]);
+  }, [bars, colors, maKey, usesDefaultMa, interactive, drawVolume, wheelZoom, initialMonths, marketMonthTicks]);
   useEffect(() => {
     if (displayMonths === undefined || !bars?.length) return;
     const current = barsRef.current ?? bars;
@@ -352,7 +365,7 @@ export function MiniChart({
   return (
     <div ref={ref} className={`mini-chart${interactive ? ' mini-chart-interactive' : ''}`} style={{ height: `var(--mini-chart-height, ${height}px)` }} data-status={status} data-ma-periods={maKey} role={ariaLabel ? "group" : undefined} aria-label={ariaLabel} title={sourceNote}>
       {interactive && <div className="mini-chart-controls" role="group" aria-label={`${symbol} 圖表縮放`}>
-        <span>日 K{volumeUnverified ? ' · 量能無法驗證' : drawVolume ? (symbol === '^TWII' ? ' · 來源量（口徑待確認）' : ' · 成交量') : ''}</span>
+        <span title={drawVolume && symbol === '^TWII' ? TWII_SOURCE_VOLUME_NOTE : undefined}>日 K{volumeUnverified ? ' · 量能無法驗證' : drawVolume ? ' · ' + (symbol === '^TWII' ? TWII_VOLUME_LABEL : '成交量') : ''}</span>
         <button type="button" aria-label="縮小圖表" title="縮小（顯示更多 K 線）" disabled={status !== 'ready'} onClick={() => zoom(1.5)}>−</button>
         <button type="button" aria-label="放大圖表" title="放大（顯示較少 K 線）" disabled={status !== 'ready'} onClick={() => zoom(2 / 3)}>＋</button>
         <button type="button" disabled={status !== 'ready'} onClick={() => {

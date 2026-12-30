@@ -14,6 +14,7 @@ import { validateWatchlist, watchlistId, watchlistVersion } from "./watchlists.t
 import { ALERT_SETTINGS_DEFAULT, validateAlertSettings } from "./alertSettings.ts";
 import { DeviceSessionError, createDeviceSession, revokeDeviceSession } from "../_shared/deviceSession.ts";
 import { WebPushError, handlePushAction, handlePushNotify, requirePushServerKey, type PushDeps } from "./webPush.ts";
+import { createOwnerVolume } from "./ownerVolume.ts";
 import { manageFugleSelfGrant } from "../_shared/fugleSelfGrant.ts";
 import { StorageAccessError, adminLineId, getStorageAccess, listStorageGrants, parseStorageUserId, requireCloudStorage, saveStorageGrant } from "../_shared/storageAccess.ts";
 import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.ts";
@@ -246,6 +247,9 @@ function parseMovingAverages(value: unknown, allowEmpty = false) {
   };
 }
 
+// Kept between requests so that one stock's alerts share its licensed reads (see ownerVolume.ts).
+let ownerVolume: ReturnType<typeof createOwnerVolume> | undefined;
+
 Deno.serve(async (request: Request) => {
   if (request.method === "OPTIONS") {
     return new Response("ok", {
@@ -336,7 +340,9 @@ Deno.serve(async (request: Request) => {
             configuredBreakoutMonitor(accountKey, monitorOwner)
               ? notifyBreakoutLine(database, accountKey, message, lineToken, fetch,
                 stableEventId ? { stableEventId, sessionStartAt } : undefined)
-              : Promise.resolve("no-target") : undefined);
+              : Promise.resolve("no-target") : undefined,
+          (accountKey, symbol, limitMs) => (ownerVolume ??= createOwnerVolume({ database, ownerId: adminId,
+            env: (name) => Deno.env.get(name), fetch: (input, init) => fetch(input, init) }))(accountKey, symbol, limitMs));
       });
     }
 

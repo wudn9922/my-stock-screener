@@ -1,6 +1,6 @@
-import { newsSnapshotDisplay } from '../src/report/newsDigest';
+import { newsSnapshotDisplay, newsSnapshotState } from '../src/report/newsDigest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchNewsDigest, parseNewsDigest, publicNewsImages, staleSnapshot } from '../src/report/newsDigest';
+import { barronsPauseMessage, fetchNewsDigest, parseNewsDigest, publicNewsImages, staleSnapshot } from '../src/report/newsDigest';
 const image = { source:'WSJ', file:'wsj-20261128-abc.jpg', snapshot:'2026-11-27T00:00:00Z', sentAt:'2026-11-28T00:00:00Z' };
 const row = { generatedAt:'2026-11-28T00:00:00Z', text:'<script>文字</script>', screenshots:[image] };
 afterEach(() => vi.unstubAllGlobals());
@@ -72,4 +72,44 @@ it('only loads current images with verifiable recent capture times', () => {
   expect(newsSnapshotDisplay({ ...image, snapshot: null }, now)).toBe('unknown');
   expect(newsSnapshotDisplay({ ...image, snapshot: '2026-12-17T12:00:00Z' }, now)).toBe('unknown');
   expect(newsSnapshotDisplay(image, now + 1, true)).toBe('image');
+});
+
+it('uses capture time for age and Taipei date, independent of publication and report selection', () => {
+  const old = { ...image, source: "Barron's", snapshot: '2026-12-21T17:09:20Z', sentAt: '2026-12-28T01:00:00Z' };
+  const now = Date.parse('2026-12-28T01:09:20Z');
+  for (const historical of [false, true]) {
+    expect(newsSnapshotState(old, now, historical)).toEqual({
+      display: historical ? 'image' : 'expired', label: '6 天前的截圖 · 12/22',
+      nextChange: Date.parse('2026-12-28T17:09:20Z'),
+    });
+    for (const snapshot of [null, 'not-a-date', '2026-12-29T01:09:20Z']) {
+      expect(newsSnapshotState({ ...old, snapshot }, now, historical)).toMatchObject({ display: 'unknown', label: null });
+    }
+  }
+  const cutoff = Date.parse(old.snapshot) + 36 * 3600000;
+  expect(newsSnapshotState(old, cutoff)).toEqual({ display: 'image', label: null, nextChange: cutoff + 1 });
+  expect(newsSnapshotState(old, cutoff + 1).label).toBe('1 天前的截圖 · 12/22');
+});
+
+describe('public Barron’s pause', () => {
+  const last = { lastFailure: '2026-12-28T09:32:00Z', failStreak: 2, failureCode: 'archive-too-old',
+    snapshot: '2026-12-22T01:09:00Z', sentAt: '2026-12-23T09:40:00Z' };
+  const read = (entry: unknown) => barronsPauseMessage({ version: 1, sources: { "Barron's": entry } });
+  it('reads existing archive state, ignores a stale error after recovery and never guesses a success date', () => {
+    expect(read(last)).toContain('最後成功截圖 12/23；存檔日期 12/22');
+    expect(read({ ...last, lastCaptureAt: '2026-12-24T17:00:00Z', lastCaptureSnapshot: '2026-12-24T01:00:00Z' }))
+      .toContain('最後成功截圖 12/25；存檔日期 12/24');
+    expect(read({ ...last, sentAt: undefined })).toContain('尚無成功截圖紀錄');
+    expect(read({ ...last, failStreak: 0 })).toBeUndefined();
+    expect(read({ ...last, failStreak: 1 })).toBeUndefined();
+    expect(read({ ...last, failStreak: 1, failureCode: 'access-denied' })).toContain('拒絕存取');
+    expect(read({ ...last, sentAt: '2026-12-29T00:00:00Z' })).toBeUndefined();
+  });
+  it('keeps the status on the independent fallback even if there is no retained file', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ version: 1, sources: { "Barron's": last } }));
+    vi.stubGlobal('fetch', fetcher);
+    expect(await fetchNewsDigest()).toEqual({ status: 'unpublished', images: [], pause: read(last) });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
 });

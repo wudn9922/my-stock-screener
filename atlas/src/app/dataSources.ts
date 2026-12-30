@@ -243,12 +243,30 @@ export async function listedUsSymbols(): Promise<ReadonlySet<string>> {
     : []);
 }
 
+/** Search pickers for financial statements must never supplement their stock-only catalog with funds. */
+export async function recentSearchDirectory(includeTaiwanFunds: boolean) {
+  return includeTaiwanFunds ? getHoldingsSymbolDirectory() : (await loadSymbolDirectory()).entries;
+}
+
 /** Public symbol metadata only; portfolio quantities/costs never enter the provider layer. */
 export async function getHoldingsSymbolDirectory() {
   const [directory, catalog] = await Promise.all([loadSymbolDirectory().catch(() => null), loadSymbolCatalog().catch(() => [])]);
   const entries = new Map((directory?.entries ?? []).map(entry => [entry.symbol, { symbol: entry.symbol, name: entry.name, market: entry.market, etf: false }]));
   for (const entry of catalog) entries.set(entry.symbol, { symbol: entry.symbol, name: entry.name, market: 'TW', etf: entry.kind === 'etf' });
   return [...entries.values()];
+}
+
+/** Full symbols for bare Taiwan codes, ETFs included (the search directory lists common shares only). */
+export async function resolveTaiwanCodes(codes: readonly string[]): Promise<Map<string, string>> {
+  const directory = (await getHoldingsSymbolDirectory()).filter((entry) => entry.market === 'TW');
+  if (!directory.length) throw new Error('股票名單暫時無法讀取，請加上 .TW 或 .TWO 再試。');
+  return new Map(codes.map((code) => {
+    const matches = directory.filter((entry) => entry.symbol.split('.')[0] === code);
+    if (matches.length === 1) return [code, matches[0]!.symbol];
+    throw new Error(matches.length
+      ? `代號 ${code} 對應多個市場，請選擇 ${matches.map((entry) => entry.symbol).sort().join(' 或 ')}。`
+      : `查無台股代號 ${code}，請加上 .TW 或 .TWO 後綴。`);
+  }));
 }
 
 export { getPeFigures, getScreenerPeFigures, screenerPeValue, type PeFigures, type ScreenerPeFigures } from '../fundamentals/peFigures';

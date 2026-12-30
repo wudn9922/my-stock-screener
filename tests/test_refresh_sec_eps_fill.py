@@ -66,6 +66,14 @@ class FillTests(unittest.TestCase):
         self.assertTrue(gaps.only_filled(old, doc))
         self.assertEqual(gaps.fill(doc, "AZO", CIK, company(), NOW), (None, []))
 
+    def test_a_value_taken_out_with_proof_does_not_come_back(self):
+        """NRC: SEC's only figure for the period is another share class's (sec_eps_correction)."""
+        old = stored()
+        old["quality"]["revisions"] = [{"kind": "eps-class", "period": "annual", "end": "2026-08-31", "field": "epsDiluted",
+                                        "old": 152.55, "new": None, "seen": "2026-12-24"}]
+        doc, _ = gaps.fill(old, "AZO", CIK, company(), NOW)
+        self.assertEqual((doc["annual"]["values"]["epsDiluted"], doc["annual"]["values"]["epsBasic"]), ([144.87, None], [148.8, 156.37]))
+
     def test_the_daily_yahoo_merge_keeps_the_filled_eps(self):
         doc, _ = gaps.fill(stored(), "AZO", CIK, company(), NOW)
         sections = gaps.fin.read_sections(doc)

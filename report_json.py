@@ -8,6 +8,7 @@ import pandas as pd
 from breakout_alert.account_permissions import is_public_report_owner
 from group_config import get_ma_list_from_item, normalize_group_name
 from index_history import INDEX_HISTORY_CACHE
+from scripts.recent_daily_sessions import prior_session
 from index_trend import analyze_index_trend
 from screener_common import clean_json_value, get_tw_stock_name, safe_float, safe_int
 from screener_config import REPORT_DIR, REPORT_JSON_VERSION
@@ -282,9 +283,11 @@ def build_index_snapshot(ticker, ma_list, *, through=None):
         ).strftime("%Y-%m-%d")
     )
 
-    if len(close_series) >= 2:
+    previous_day = prior_session(str(ticker).strip().upper(), snapshot["asOf"])
+    on_previous_day = close_series.loc[close_series.index.strftime("%Y-%m-%d") == previous_day]
+    if len(on_previous_day) == 1:
         previous_close = safe_float(
-            close_series.iloc[-2],
+            on_previous_day.iloc[0],
             None
         )
 

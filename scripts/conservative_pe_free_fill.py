@@ -1,5 +1,7 @@
 """Owner-run manual fill on OrcaRouter / Zro free models (Tencent HY4 Preview, DeepSeek V4.1 Flash).
 
+compare can also ask OpenRouter's zero-price ':free' models, to test one before it writes any report.
+
 compare: for a few Qwen-made reports (oldest first), ask every chosen route for
 the same stock and save each answer, the existing Qwen report and the prompt
 under --out for a blind side-by-side review. Nothing is published.
@@ -23,6 +25,7 @@ import time
 import requests
 
 from scripts import build_conservative_pe as pe
+from scripts import conservative_pe_catalog as catalog
 from scripts import conservative_pe_ember_fill as ember
 from scripts import conservative_pe_replacement as policy
 from scripts import conservative_pe_sec_releases as sec_releases
@@ -37,6 +40,16 @@ ROUTES = {
     "orca-v41": (pe.ORCA_SECRET, "deepseek/deepseek-v4.1-flash-free"),
     "zro-v41": (pe.ZRO_SECRET, pe.ZRO_MODEL),
 }
+OPENROUTER_SECRET = "OPENROUTER_API_KEY"
+# Compare only. These routes are separate from the report-publishing registry.
+SANDBASE_COMPARE = "sandbase-v41-1214"
+COMPARE_ROUTES = {
+    SANDBASE_COMPARE: (pe.SANDBASE_SECRET, pe.SANDBASE_1214_MODEL),
+    "or-nemotron": (OPENROUTER_SECRET, "nvidia/nemotron-3-ultra-550b-a55b:free"),
+    "or-particle": (OPENROUTER_SECRET, "particle-ai/particle-1:free"),
+    "or-flint": (OPENROUTER_SECRET, "recursive/flint-v1.1:free"),
+}
+KNOWN = ROUTES | COMPARE_ROUTES
 # Owner's choice (2026-12-15): max reasoning, up to 300 s per answer. 16000 tokens cut off a Max answer on
 # half a year of evidence (2026-12-21), so the cap covering reasoning and output is doubled.
 MAX_OUTPUT_TOKENS = 32000
@@ -49,7 +62,32 @@ RSS_STOP = 3  # an hourly run must not walk every stock against a news feed that
 MAX_WAIT = 600  # OrcaRouter's free tier asked for about nine minutes after one long answer.
 
 
+def openrouter_free(names, read=catalog.read_catalog):
+    """{route: whether its free endpoint has a JSON mode} for the names listed at exactly zero price now."""
+    wanted = {model: name for name, (secret, model) in COMPARE_ROUTES.items()
+              if name in names and secret == OPENROUTER_SECRET}
+    if not wanted:
+        return {}
+    try:
+        rows = read()[1]
+    except catalog.Unavailable:
+        rows = []
+    ready = {}
+    for row in rows:
+        name = wanted.get(row.get("id")) if isinstance(row, dict) else None
+        prices = row.get("pricing") if name else None
+        if (isinstance(prices, dict) and {"prompt", "completion"} <= prices.keys()
+                and all(_zero_catalog_price(value) for key, value in prices.items() if key != "discount")):
+            ready[name] = "response_format" in (row.get("supported_parameters") or ())
+    for name in wanted.values():
+        print(f"openrouter_free route={name} listed={str(name in ready).lower()} "
+              f"json_mode={str(ready.get(name, False)).lower()}", flush=True)
+    return ready
+
+
 def route_effort(name, book=None):
+    if name in COMPARE_ROUTES:
+        return "model default"
     if name != ORCA_1214_ROUTE:
         return REASONING_EFFORT
     entry = (book if book is not None else policy.load()).routes.get(name)
@@ -98,17 +136,26 @@ def require_pinned_1214_free(session):
         raise pe.Invalid("Exact OrcaRouter 1214 zero-price catalog unavailable")
 
 
-def route_row(name, daily_limit, *, book=None):
-    secret, model = ROUTES[name]
+def route_row(name, daily_limit, *, book=None, sandbase_model=None):
+    secret, model = KNOWN[name]
+    if secret == pe.SANDBASE_SECRET:
+        return pe.aa_sandbase_provider(sandbase_model, daily_limit, effort=None)  # Keep the manual comparison at model default.
+    if name in COMPARE_ROUTES:
+        return dict(pe.aa_openrouter_provider(model, daily_limit),
+                    max_output_tokens=MAX_OUTPUT_TOKENS, timeout_seconds=TIMEOUT_SECONDS)
     row = pe.aa_orcarouter_provider(model, daily_limit) if secret == pe.ORCA_SECRET else pe.aa_zro_provider(daily_limit)
     return dict(row, max_output_tokens=MAX_OUTPUT_TOKENS, timeout_seconds=TIMEOUT_SECONDS,
                 reasoning_effort=route_effort(name, book))
 
 
-def make_providers(session, env, name, daily_limit, deadline, current=pe.now, *, book=None, **options):
-    secret = ROUTES[name][0]
+def make_providers(session, env, name, daily_limit, deadline, current=pe.now, *, book=None, json_mode=True,
+                   sandbase_model=None, **options):
+    secret = KNOWN[name][0]
+    row = route_row(name, daily_limit, book=book, sandbase_model=sandbase_model)
+    if secret == OPENROUTER_SECRET and not json_mode:
+        row["json_mode"] = False
     return pe.Providers(session, {secret: env[secret]}, state=pe.empty_budget(current()),
-                        config=[route_row(name, daily_limit, book=book)], deadline=deadline, current=current, **options)
+                        config=[row], deadline=deadline, current=current, **options)
 
 
 def upstream_wait(providers, route, fallback):
@@ -231,7 +278,11 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
             pinned = name == ORCA_1214_ROUTE
             row = providers.rows[route]
             top_effort = row.get("reasoning_effort")
-            for attempt, wait in enumerate((0, None) if pinned else (*RATE_LIMIT_WAITS, None)):
+            if name == SANDBASE_COMPARE:
+                waits = (None,)  # Providers already handles minute limits and persists the account hold in this run.
+            else:
+                waits = (0, None) if pinned else (*RATE_LIMIT_WAITS, None)
+            for attempt, wait in enumerate(waits):
                 limited_before = providers.failures.get(route, {}).get("http-429", 0)
                 timeouts_before = providers.failures.get(route, {}).get("timeout", 0)
                 posts_before = providers.used.get(route, 0) if pinned else None
@@ -300,11 +351,12 @@ def main(argv=None):
     evidence_only = names == [EVIDENCE_ONLY] and args.mode == "compare"
     if evidence_only:
         names = []  # no model request: the stocks' inputs and SEC cache summaries only
-    elif env.get("FREE_FILL_CONFIRMED") != "1" or not names or any(name not in ROUTES for name in names):
+    elif env.get("FREE_FILL_CONFIRMED") != "1" or not names or any(
+            name not in (KNOWN if args.mode == "compare" else ROUTES) for name in names):
         raise pe.Invalid("Owner confirmation and a known route required")
     if env.get("FREE_FILL_CONFIRMED") != "1":
         raise pe.Invalid("Owner confirmation and a known route required")
-    if len(set(names)) != len(names) or any(not env.get(ROUTES[name][0], "").strip() for name in names):
+    if len(set(names)) != len(names) or any(not env.get(KNOWN[name][0], "").strip() for name in names):
         raise pe.Invalid("Owner confirmation and a known route required")
     if args.mode == "fill" and len(names) != 1:
         raise pe.Invalid("Fill uses exactly one route")
@@ -341,13 +393,31 @@ def main(argv=None):
             _, step = ember.registry_route(book, ORCA_1214_ROUTE, ROUTES[ORCA_1214_ROUTE][1],
                                           route_effort(ORCA_1214_ROUTE, book), current)
             pinned_lower = step[0] if step else None
-        factories = {name: make_providers(session, env, name, args.count, deadline, book=book) for name in names}
+        listed = openrouter_free(names)
+        requested_sandbase = SANDBASE_COMPARE in names
+        sandbase_model = None
+        if requested_sandbase:
+            sandbase_model = pe.sandbase_free_model(session, env[pe.SANDBASE_SECRET].strip())
+        names = [name for name in names if name in ROUTES or name in listed
+                 or name == SANDBASE_COMPARE and sandbase_model]
+        if not names and not evidence_only:
+            if requested_sandbase:
+                raise pe.Invalid("No chosen SandBase free model is listed")
+            raise pe.Invalid("No chosen free model is listed at zero price")
+        # Room for one rewrite per stock, the same as the daily analysis asks for.
+        factories = {name: make_providers(session, env, name, args.count * 2, deadline, book=book, polish=True,
+                                          json_mode=listed.get(name, True), sandbase_model=sandbase_model) for name in names}
         out = Path(args.out)
         rows = compare(qwen, pe.OUTPUT, out, pe.NewsPacer(session), sec, factories, limit=args.count,
                        pinned_lower=pinned_lower, window=window)
+        picks = []
+        for name, providers in factories.items():
+            row = next(iter(providers.rows.values()))
+            picks.append(f"{name} = {row['model']} ({route_effort(name, book)}, {row['max_output_tokens']} tokens)")
+
         content = ("## Conservative PE free-model comparison (nothing published)\n"
-                   f"Routes: {', '.join(f'{n} = {ROUTES[n][1]} ({route_effort(n, book)})' for n in names)} | "
-                   f"output cap: {MAX_OUTPUT_TOKENS} | timeout: {TIMEOUT_SECONDS}s | evidence: {window} days\n\n"
+                   f"Routes: {', '.join(picks)} | "
+                   f"timeout: {TIMEOUT_SECONDS}s | evidence: {window} days\n\n"
                    "| Symbol | Route | Status | Reason |\n|---|---|---|---|\n")
         content += "".join(f"| {pe.normalize(s) or '-'} | {r} | {st} | {why} |\n" for s, r, st, why in rows)
         failures = "".join(f"### {n}\n\n" + pe.provider_failure_summary(p) + "\n" for n, p in factories.items())
@@ -407,7 +477,8 @@ if __name__ == "__main__":
         safe = str(error) in ("Owner confirmation and a known route required", "Fill uses exactly one route",
                               "Request counts out of range", "Invalid AA snapshot", "Invalid route registry",
                               "Route registry does not match the pinned route", "Free period of this route has ended",
-                              "Invalid scheduled free fill", "Exact OrcaRouter 1214 zero-price catalog unavailable")
+                              "Invalid scheduled free fill", "No chosen free model is listed at zero price",
+                              "Exact OrcaRouter 1214 zero-price catalog unavailable")
         raise SystemExit(f"Free fill stopped: {error if safe else 'unavailable'}") from None
     except (pe.Transient, requests.RequestException, ValueError, OSError, subprocess.SubprocessError):
         raise SystemExit("Free fill stopped: unavailable; no sensitive error details logged") from None

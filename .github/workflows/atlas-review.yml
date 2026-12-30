@@ -357,6 +357,8 @@ jobs:
           pip install -c requirements.txt requests numpy pandas yfinance openpyxl xlrd lxml pyyaml exchange-calendars
           python -m unittest discover -s tests -p 'test_backfill_q4_eps_8k*.py' -v
           python -m unittest discover -s tests -p test_financials.py -v
+          python -m unittest discover -s tests -p test_filed_cashflow_ytd.py -v
+          python -m unittest discover -s tests -p test_sec_gross_reconcile.py -v
           python -m unittest discover -s tests -p test_market_calendar.py -v
           python -m unittest discover -s tests -p test_build_mexc_equity_catalog.py -v
           python -m unittest discover -s tests -p test_market_extras.py -v

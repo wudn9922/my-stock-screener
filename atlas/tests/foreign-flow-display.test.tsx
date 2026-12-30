@@ -6,13 +6,16 @@ import { sparseHoldingScale } from '../src/ui/ForeignOwnershipTrend';
 
 const account = { settled: true, userId: 'fixture', revision: '1', error: null };
 
-it('does not treat an unsettled session, absent quote or transport failure as a denial', () => {
-  expect(listedState({ ...account, settled: false }, 'signed-out', {})).toBe('loading');
-  expect(listedState(account, 'pending', {})).toBe('loading');
-  expect(listedState(account, 'ready', null)).toBe('loading');
-  expect(listedState(account, 'ready', { failed: true })).toBe('unavailable');
-  expect(listedState(account, 'ready', {})).toBe('denied');
-  expect(listedState(account, 'ready', { listedFlow: true })).toBe('request');
+it('uses only a settled verified account and the market connection; quotes never decide permission', () => {
+  expect(listedState({ ...account, settled: false }, 'signed-out')).toBe('loading');
+  expect(listedState(account, 'pending')).toBe('loading');
+  expect(listedState({ ...account, revision: 'unverified' }, 'ready')).toBe('loading');
+  expect(listedState({ ...account, error: 'offline' }, 'ready')).toBe('unavailable');
+  expect(listedState(account, 'quota')).toBe('unavailable');
+  expect(listedState({ ...account, userId: null }, 'ready')).toBe('denied');
+  expect(listedState(account, 'signed-out')).toBe('denied');
+  expect(listedState({ ...account, userId: null, revision: 'guest', error: '登入失效' }, 'signed-out')).toBe('denied');
+  expect(listedState(account, 'ready')).toBe('request');
   expect(renderToStaticMarkup(<ListedFlowLoading />)).toBe('<span role="status">上市外資買賣超載入中…</span>');
 });
 

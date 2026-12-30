@@ -26,10 +26,13 @@ curl_cffi (Chrome TLS impersonation, the same library yfinance uses for the dail
   (newer_annual; annualSource names the origin).
 - An EPS TTM above the share price is kept only when reported EPS supports it (ttm_supported); otherwise
   epsTtm is null, on a share count from before a reverse split it says nothing about the P/E.
+- Opposite EPS signs: compare the latest four contiguous financial quarters. A proven same-basis
+  report wins; otherwise withhold the P/E and label the inconsistency (ttmSign).
 
-A failure keeps the previous us.json and exits 1 so the workflow shows a warning.
+A failure keeps previous quotes (but checks their TTM signs against local financials) and exits 1.
 """
 import json
+import math
 import os
 import sys
 import time
@@ -37,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from scripts import jsonio  # noqa: E402
+from atlas.scripts.us_ttm_evidence import sign_evidence  # noqa: E402
 
 QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
 TIMESERIES_URL = (
@@ -68,7 +72,10 @@ NEXT_FISCAL_YEAR_DAYS = 300
 # Shares now (market cap / price) over the shares behind the reported EPS. Outside this the EPS may be on a count from
 # before a split (3-for-2 = 1.5, less a year of buybacks: RUSHA 1.44; 1-for-2 = 0.5) or of another share class.
 SHARE_BASIS_RANGE = (0.55, 1.35)
-CONTRADICTION = 0.05            # Yahoo's EPS of a fiscal year this far from a proven one is another figure
+CONTRADICTION = 0.05            # relative to the reported diluted EPS
+RECENT_SHARE_TOLERANCE = 0.20   # latest quarter's weighted average vs shares outstanding today
+ISSUANCE_TOLERANCE = 0.05       # stronger confirmation when the annual count no longer matches
+SPLIT_TOLERANCE = 0.03          # rounding in the pre-split EPS
 QUARTERS_TOLERANCE = 0.03
 INCOME_TOLERANCE = 0.10         # preferred dividends come off net income first (DLR 2025: 3.58 of 3.76)
 
@@ -234,6 +241,8 @@ def trailing_quarters(document):
     if not ends:
         return None
     columns = [values.get(name) or [None] * len(ends) for name in ("epsDiluted", "epsBasic")]
+    if any((m or {}).get("epsDiluted") for m in (section.get("yearBasis") or [])[-4:]):
+        return None
     newest = datetime.strptime(ends[-1], "%Y-%m-%d")
     known = [finite_number(diluted if diluted is not None else basic)
              for end, diluted, basic in zip(ends, *columns, strict=False)
@@ -264,9 +273,9 @@ def proven_year(eps, stated, income, shares, quarters):
     """The four quarters add up to this EPS, and net income / diluted shares is close to it and not to `stated`."""
     if None in (eps, income, shares) or shares <= 0 or len(quarters) != 4 or None in quarters:
         return False
-    off = abs(income / shares - eps)
+    off = abs(income - shares * eps)
     return (abs(sum(quarters) - eps) <= max(0.02, QUARTERS_TOLERANCE * abs(eps))
-            and off <= max(0.02, INCOME_TOLERANCE * abs(eps)) and 3 * off < abs(income / shares - stated))
+            and off <= shares * max(0.02, INCOME_TOLERANCE * abs(eps)) and 3 * off < abs(income - shares * stated))
 
 
 def quarters_of_year(document, end):
@@ -276,8 +285,65 @@ def quarters_of_year(document, end):
     if end not in ends or ends.index(end) < 3:
         return []
     last = ends.index(end)
+    if any((m or {}).get("epsDiluted") for m in (block.get("yearBasis") or [])[last - 3:last + 1]):
+        return []
     days = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(ends[last - 3], "%Y-%m-%d")).days
     return [finite_number(value) for value in eps[last - 3:last + 1]] if days < TRAILING_YEAR_DAYS else []
+
+
+def matches_basis(current, shares):
+    return bool(shares and shares > 0 and SHARE_BASIS_RANGE[0] <= current / shares <= SHARE_BASIS_RANGE[1])
+
+
+def recent_shares(document, end):
+    """A later quarter can confirm today's count even after substantial issuance since the 10-K."""
+    section = document.get("quarterly") or {}
+    ends = section.get("end") or []
+    shares = (section.get("values") or {}).get("dilutedShares") or []
+    if not ends or ends[-1] <= end or len(shares) != len(ends):
+        return None
+    return finite_number(shares[-1])
+
+
+def same_year_supported(document, end, current, stated, filed, income, shares):
+    """Verify the unit of a reported EPS. Weighted averages change and quarterly EPS need not add up."""
+    if not filed or not income or income * filed <= 0 or not shares or shares <= 0:
+        return False
+    split = document.get("split") or {}
+    events = [(day, ratio) for day, ratio in split.get("events") or [] if day > end]
+    if any(day > end for day, _ in split.get("proven") or []):
+        return False  # an undated split may not be reflected in the carried history
+    quarters = quarters_of_year(document, document["annual"]["end"][-1])
+    annual_matches = matches_basis(current, shares)
+    recent = recent_shares(document, end)
+    if recent is not None and (recent <= 0 or abs(current / recent - 1) > RECENT_SHARE_TOLERANCE):
+        return False
+    # Keep the original independent proof for files without a subsequent quarter (e.g. ABNB).
+    if (not events and annual_matches and matches_basis(current, income / filed)
+            and proven_year(filed, stated, income, shares, quarters)):
+        return True
+
+    if recent is None:
+        return False
+    if events:
+        # 'adjusted' alone can refer to an earlier split. Require the entire history through
+        # the last event, the same factor in the two EPS, and reject a plausible old basis.
+        if not split.get("adjusted") or (split.get("carried") or "") < max(day for day, _ in events):
+            return False
+        if any(not finite_number(ratio) or ratio <= 0 for _, ratio in events):
+            return False
+        factor = math.prod(ratio for _, ratio in events)
+        return (factor > 0 and math.isclose(stated, filed * factor, rel_tol=SPLIT_TOLERANCE)
+                and not matches_basis(current, shares / factor)
+                and not matches_basis(current, recent / factor))
+
+    # No split record: never infer a rescaling from a large EPS discrepancy. For ordinary
+    # differences, require the annual count too, or unusually close confirmation from the
+    # later quarter and the full year's EPS (VMRK: 390M annual, 774M latest).
+    if not math.isclose(abs(stated), abs(filed), rel_tol=0.25):  # below a 3-for-2 discrepancy
+        return False
+    return annual_matches or (abs(current / recent - 1) <= ISSUANCE_TOLERANCE
+                              and proven_year(filed, stated, income, shares, quarters))
 
 
 def newer_annual(record, quote, document):
@@ -306,7 +372,8 @@ def newer_annual(record, quote, document):
         return column[len(ends) - 1] if len(column) >= len(ends) else None
 
     def value(name):
-        return finite_number((values.get(name) or [None] * len(ends))[-1])
+        column = values.get(name) or []
+        return finite_number(column[-1]) if len(column) == len(ends) else None
 
     grades, sources = last("epsQuality") or {}, last("fieldSrc") or {}
     # Annual EPS grades as in build_growth.eps_usable: B, C and D never count
@@ -316,20 +383,28 @@ def newer_annual(record, quote, document):
     if field is None or not isinstance(fiscal_year, int) or sources.get(field, last("src")) != "sec":
         return None
     gap = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(known, "%Y-%m-%d")).days
-    if gap < NEXT_FISCAL_YEAR_DAYS and not (gap == 0 and record.get("annualSource") == SEC_ANNUAL_SOURCE):
-        stated, filed = finite_number(record.get("epsAnnual")), value("epsDiluted")
-        if gap != 0 or field != "epsDiluted" or stated is None \
-                or abs(stated - filed) <= max(0.02, CONTRADICTION * max(abs(stated), abs(filed))) \
-                or not proven_year(filed, stated, value("netIncome"), value("dilutedShares"), quarters_of_year(document, ends[-1])):
+    market_cap, price = finite_number(quote.get("marketCap")), finite_number(quote.get("price"))
+    if not market_cap or market_cap <= 0 or not price or price <= 0:
+        return None
+    current = market_cap / price
+    eps, income, shares = value(field), value("netIncome"), value("dilutedShares")
+    if gap == 0 and record.get("annualSource") != SEC_ANNUAL_SOURCE:
+        stated = finite_number(record.get("epsAnnual"))
+        if field != "epsDiluted" or stated is None or round(abs(stated - eps) - CONTRADICTION * abs(eps), 10) <= 0:
             return None
+        if quote.get("currency", "USD") != "USD" or document.get("adrRatio") or last("epsClass") \
+                or last("shareBasisUnproven") or sources.get("dilutedShares", last("src")) != "sec":
+            return None
+        if not same_year_supported(document, end, current, stated, eps, income, shares):
+            return None
+        return round4(eps), end, fiscal_year
+
+    if gap != 0 and gap < NEXT_FISCAL_YEAR_DAYS:
+        return None
     split = document.get("split") or {}
     if not split.get("adjusted") and any(event[0] > end for event in split.get("events") or []):
         return None
-    eps, income = value(field), value("netIncome")
-    shares = income / eps if income and eps else value("dilutedShares")
-    market_cap, price = quote.get("marketCap"), quote.get("price")
-    if not shares or shares < 0 or not market_cap or not price or price <= 0 \
-            or not SHARE_BASIS_RANGE[0] <= market_cap / price / shares <= SHARE_BASIS_RANGE[1]:
+    if not matches_basis(current, income / eps if income and eps else shares):
         return None
     return round4(eps), end, fiscal_year
 
@@ -355,7 +430,7 @@ def drop_unsupported_ttm(items, quotes, financials_dir):
     dropped = []
     for symbol, record in items.items():
         price = (quotes.get(symbol) or {}).get("price")
-        if record["epsTtm"] is None or price is None or record["epsTtm"] <= price:
+        if record.get("ttmSign") or record["epsTtm"] is None or price is None or record["epsTtm"] <= price:
             continue
         document = read_json(os.path.join(financials_dir, symbol.replace(".", "-") + ".json"))
         if not ttm_supported(record["epsTtm"], price, record.get("epsAnnual"), trailing_quarters(document)):
@@ -366,6 +441,40 @@ def drop_unsupported_ttm(items, quotes, financials_dir):
                 record.pop("annualSource", None)
             dropped.append(symbol)
     return dropped
+
+
+def reconcile_ttm_signs(items, financials_dir, observation):
+    """One published decision for all US readers. Recheck retained, still-unmarked quotes as well."""
+    changed = []
+    for symbol, record in items.items():
+        quoted = finite_number(record.get("epsTtm"))
+        # A previously reconciled snapshot preserves its result until a fresh quote is built.
+        if not quoted or record.get("ttmSign"):
+            continue
+        path = os.path.join(financials_dir, symbol.replace(".", "-") + ".json")
+        evidence = sign_evidence(read_json(path), quoted, observation, vendor_adr=bool(record.get("method")))
+        if evidence is not None:
+            record["epsTtm"], record["ttmSign"] = evidence
+            changed.append(symbol)
+    return changed
+
+
+def reconcile_retained_ttm():
+    """The ordinary scheduled job also checks retained quotes if Yahoo fails before producing a file."""
+    out_dir = os.environ.get("ATLAS_VALUATION_OUT_DIR") or "public/valuation"
+    path = os.path.join(out_dir, "us.json")
+    financials_dir = os.environ.get("ATLAS_FINANCIALS_DIR") or "../docs/report/financials"
+    doc = read_json(path)
+    if not isinstance(doc, dict) or doc.get("market") != "US" or doc.get("version") != 1:
+        return
+    items = doc.get("items")
+    if not isinstance(items, dict):
+        return
+    # Retain the vendor's original asOf and document timestamp, even when a conflict is newly recognized.
+    changed = reconcile_ttm_signs(items, financials_dir, datetime.now(timezone.utc).date().isoformat())
+    if changed:
+        write_atomic(path, doc)
+    print(json.dumps({"retainedTtmSignConflicts": changed}))
 
 
 def build_record(eps_ttm, annual, previous, today_iso, annual_checked, adr=False):
@@ -573,6 +682,7 @@ def main():
     items = dict(sorted(items.items()))
     financials_dir = os.environ.get("ATLAS_FINANCIALS_DIR") or "../docs/report/financials"
     newer = apply_newer_annuals(items, quotes, financials_dir)
+    sign_conflicts = reconcile_ttm_signs(items, financials_dir, today_iso)
     unsupported = drop_unsupported_ttm(items, quotes, financials_dir)
 
     check_shrink(items, previous_items)
@@ -585,11 +695,11 @@ def main():
         "notes": (
             "epsTtm refreshed every run; epsAnnual = latest fiscal year, re-checked after the period "
             "is over ~13 months old; a newer complete year from the site's SEC financials replaces it "
-            "(annualSource), and so does the same year when Yahoo's figure contradicts its net income / "
-            "shares and four quarters. Foreign-currency reporters (ADRs, method field): EPS per ADR = "
+            "(annualSource), and so does the same year when reported diluted EPS differs by over 5% "
+            "and its share basis is verified. Foreign-currency reporters (ADRs, method field): EPS per ADR = "
             "net income in USD at today's rate / (market cap / price); epsTtm kept only when Yahoo's "
             "quote agrees within 35%. An epsTtm above the price that no reported EPS supports is null. "
-            "asOf = data date."
+            "ttmSign records a sign disagreement, using validated filed EPS or no figure. asOf = data date."
         ),
         "items": items,
     }
@@ -600,6 +710,7 @@ def main():
         "withAnnual": sum(1 for item in items.values() if item.get("epsAnnual") is not None),
         "annualFromFinancials": newer,
         "ttmUnsupported": unsupported,
+        "ttmSignConflicts": sign_conflicts,
         "adr": len(adr),
         "adrSkipped": adr_skipped,
         "adrNotChecked": len(foreign) - len(adr) - adr_skipped,
@@ -613,8 +724,14 @@ def main():
 
 
 if __name__ == "__main__":
+    retained_only = sys.argv[1:] == ["--reconcile-retained-ttm"]
     try:
-        main()
+        reconcile_retained_ttm() if retained_only else main()
     except Exception as error:  # noqa: BLE001
-        print(f"::warning::US valuation not rebuilt (previous file kept): {error}")
+        print(f"::warning::US valuation not rebuilt (previous quotes kept): {error}")
+        if not retained_only:
+            try:
+                reconcile_retained_ttm()
+            except Exception as retained_error:  # noqa: BLE001 - preserve the last published snapshot
+                print(f"Retained US TTM sign check failed: {retained_error}")
         sys.exit(1)

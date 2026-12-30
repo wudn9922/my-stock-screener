@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { expect, type Locator } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { expectNoSideScroll, picturePage } from './layout';
 import { mockSite } from './mocks';
@@ -38,3 +38,45 @@ for (const market of ['us', 'tw'] as const) for (const [device, width, height] o
     const [text, buttons] = [(await help.boundingBox())!, (await view.boundingBox())!];
     expect(buttons.y).toBeGreaterThanOrEqual(text.y + text.height);
   });
+
+const batch44Names = ['機器人與自動化', '散熱與機殼', '記憶體與儲存', '電商與平台經濟', '半導體設備與廠務', '汽車與電動車零組件'];
+async function batch44TaiwanThemes(page: Page) {
+  const fixture = JSON.parse(sample('themes-tw.sample.json'));
+  const days = Date.parse('2026-12-29') - Date.parse(fixture.asOf);
+  fixture.dates = fixture.dates.map((day: string) => new Date(Date.parse(day) + days).toISOString().slice(0, 10));
+  fixture.asOf = '2026-12-29';
+  fixture.generatedAt = '2026-12-29T09:30:00Z';
+  for (const [i, name] of batch44Names.entries()) fixture.themes[i].name = name;
+  await page.clock.setFixedTime(new Date('2026-12-30T09:00:00Z'));
+  await mockSite(page);
+  await page.route('**/report/themes-tw.json', route => route.fulfill({ json: fixture }));
+  await page.goto('./?page=themes&market=tw');
+}
+
+for (const width of [390, 1440]) test(`batch 44 TW theme names and date at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  await batch44TaiwanThemes(page);
+  const grid = page.getByRole('list', { name: '題材熱力圖' });
+  await expect(grid.locator('.theme-tile')).toHaveCount(8);
+  const date = page.getByTestId('tw-theme-data-date');
+  await expect(date).toHaveText('台股題材資料日 2026/12/29 · 基準 加權指數');
+  await expect(date.locator('time')).toHaveAttribute('datetime', '2026-12-29');
+  await expect(page.getByTestId('us-theme-data-date')).toHaveCount(0);
+  await expectNoSideScroll(page);
+  for (const name of batch44Names) {
+    const title = grid.getByRole('button', { name: new RegExp(`^${name}，`) }).locator('.tile-name');
+    await expect(title).toHaveText(name);
+    const contentLines = await title.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size;
+    });
+    expect(contentLines, name).toBe(1);
+    const titleBox = (await title.boundingBox())!;
+    const rankBox = (await title.locator('xpath=../..').locator('.tile-rank').boundingBox())!;
+    expect(rankBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+  }
+  await page.clock.setFixedTime(new Date('2027-01-06T09:00:00Z'));
+  await page.reload();
+  await expect(date).toHaveText('台股題材資料日 2026/12/29（已 8 天未更新） · 基準 加權指數');
+});

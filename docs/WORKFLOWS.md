@@ -1,6 +1,8 @@
 # GitHub Actions workflow 對照表
 
-排程以 UTC cron 表示，括號內是台灣時間（UTC+8）。「手動」指 `workflow_dispatch`。「失敗通知」欄記錄是否直接呼叫 [`notify-failure.yml`](../.github/workflows/notify-failure.yml)，通知規則與備援機制見 [系統故障與資料未更新通知](SYSTEM_FAILURE_NOTICES.md)。
+下表的 [GitHub 原生排程](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) 均使用 UTC；台北全年為 UTC+8。各列的星期以該地當地日期計，「前日／次日」相對於該列 UTC 日期。需要對照美股時段的工作另列紐約時間，依序為冬令 EST／夏令 EDT；美國切換時間時，UTC 與台北排程不變。這些是預定觸發時間，不保證實際開始或資料發布時間；外部排程走手動入口，另列而不算入 cron。
+
+「手動」指 `workflow_dispatch`。「失敗通知」欄記錄是否直接呼叫 [`notify-failure.yml`](../.github/workflows/notify-failure.yml)，通知規則與備援機制見 [系統故障與資料未更新通知](SYSTEM_FAILURE_NOTICES.md)。
 
 ## 外部排程抵達狀態
 
@@ -12,18 +14,18 @@
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
-| [`schedule.yml`](../.github/workflows/schedule.yml) | Daily Stock Screener | 核心每日管線 | cron `47 8 * * 0-5`（週日～週五 16:47，備援）；手動（外部排程於同日 17:00 呼叫） | 更新行情、產生每日選股報告並推播 LINE。 | 是 |
-| [`schedule-us-saturday.yml`](../.github/workflows/schedule-us-saturday.yml) | Saturday US Screener | 核心每日管線 | cron `47 8 * * 6`（週六 16:47）；手動預設不發布 | generated 模式只更新美股選股和題材，不觸發台股後續工作。 | 是 |
+| [`schedule.yml`](../.github/workflows/schedule.yml) | Daily Stock Screener | 核心每日管線 | cron `47 8 * * 0-5`（UTC 週日～週五 08:47 → 台北 16:47；紐約 03:47／04:47，GitHub 備援）；手動（外部排程於同日 17:00 呼叫） | 更新行情、產生每日選股報告並推播 LINE。 | 是 |
+| [`schedule-us-saturday.yml`](../.github/workflows/schedule-us-saturday.yml) | Saturday US Screener | 核心每日管線 | cron `47 8 * * 6`（UTC 週六 08:47 → 台北 16:47；紐約 03:47／04:47）；手動預設不發布 | generated 模式只更新美股選股和題材，不觸發台股後續工作。 | 是 |
 | [`atlas.yml`](../.github/workflows/atlas.yml) | Atlas Research Terminal | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；push `main` 的 `atlas/**`、`.github/workflows/atlas.yml`；手動 | 更新 Atlas 研究資料並建置 Atlas 與 LIFF 頁面。 | 是 |
-| [`universe-full.yml`](../.github/workflows/universe-full.yml) | Full-Market Universe | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；cron `17 3 * * 1-6`（週一～週六 11:17）；手動 | 更新台美股全市場掃描與市場寬度，並追加已收盤日 K 至永久封存。 | 是 |
+| [`universe-full.yml`](../.github/workflows/universe-full.yml) | Full-Market Universe | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；cron `17 3 * * 1-6`（UTC 週一～週六 03:17 → 台北 11:17；紐約 週日～週五（前日） 22:17／23:17）；手動 | 更新台美股全市場掃描與市場寬度，並追加已收盤日 K 至永久封存。 | 是 |
 | [`nightly-market-slices.yml`](../.github/workflows/nightly-market-slices.yml) | Refresh nightly market indicators | 核心每日管線 | `workflow_run`：晚間 Full-Market Universe 成功，且同批台股輸入已發布 | 依同一次全市場執行的資料更新台股寬度、突破警示和 RS 百分位，不重做日報、不重送日報推播。結果列於資料狀態。 | 是（僅故障） |
 | [`financials.yml`](../.github/workflows/financials.yml) | Financial Statement History | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；手動 | 更新財報歷史與選股用 EPS、營收年增率。 | 是 |
-| [`fundamentals.yml`](../.github/workflows/fundamentals.yml) | Official Fundamentals (TW / US) | 核心每日管線 | `workflow_run`：Financial Statement History 完成；cron `37 19 * * *`（每日 03:37，UTC 隔日）；手動；外部 `workflow_dispatch`（台灣 01:23、04:23） | 補齊台美股官方基本面資料並更新選股成長指標；同夜 04:23 外部觸發已成功交付時，延遲的 03:37 備援會略過，01:23／04:23 各自獨立。MOPS 歷史損益回補僅台灣 00:00–07:59，官方有 POST 才先冷卻 120–180 秒、後續 POST 間隔 15–20 秒，被拒等待 90 秒重試一次（600 秒／20 次 POST 上限）。 | 是 |
+| [`fundamentals.yml`](../.github/workflows/fundamentals.yml) | Official Fundamentals (TW / US) | 核心每日管線 | `workflow_run`：Financial Statement History 完成；cron `37 19 * * *`（UTC 每日 19:37 → 台北 次日 03:37）；手動；外部 `workflow_dispatch`（台灣 01:23、04:23） | 補齊台美股官方基本面資料並更新選股成長指標；同夜 04:23 外部觸發已成功交付時，延遲的 03:37 備援會略過，01:23／04:23 各自獨立。MOPS 歷史損益回補僅台灣 00:00–07:59，官方有 POST 才先冷卻 120–180 秒、後續 POST 間隔 15–20 秒，被拒等待 90 秒重試一次（600 秒／20 次 POST 上限）。 | 是 |
 | [`themes-tw.yml`](../.github/workflows/themes-tw.yml) | Taiwan Theme Rotation | 核心每日管線 | `workflow_run`：Daily Stock Screener 完成；手動 | 更新台股題材輪動資料。 | 是 |
-| [`data-status.yml`](../.github/workflows/data-status.yml) | Data status | 核心每日管線 | `workflow_run`：`main` 的 Daily Stock Screener、Full-Market Universe、Taiwan Theme Rotation、Taiwan Chips、Research public data、US SEC insider purchases、Refresh nightly market indicators 完成；cron `35 0 * * *`、`35 10 * * *`、`35 15 * * *`（每日 08:35、18:35、23:35）；手動 | 發布資料健康清單；同一分鐘完成的上游工作合併檢查。既有定期產業輪動比較與選股歷史快照保留。 | 是 |
+| [`data-status.yml`](../.github/workflows/data-status.yml) | Data status | 核心每日管線 | `workflow_run`：`main` 的 Daily Stock Screener、Full-Market Universe、Taiwan Theme Rotation、Taiwan Chips、Research public data、US SEC insider purchases、Refresh nightly market indicators 完成；cron `35 0 * * *`（UTC 每日 00:35 → 台北 08:35）<br>cron `35 10 * * *`（UTC 每日 10:35 → 台北 18:35）<br>cron `35 15 * * *`（UTC 每日 15:35 → 台北 23:35）；手動 | 發布資料健康清單；同一分鐘完成的上游工作合併檢查。既有定期產業輪動比較與選股歷史快照保留。 | 是 |
 | [`generated-pages.yml`](../.github/workflows/generated-pages.yml) | Deploy assembled Pages | 核心每日管線 | push `main` 或 `generated`（無路徑篩選）；手動；`workflow_call`；`workflow_run`：[下列上游完成](#pages-組裝的上游) | 組裝 `main` 與 `generated` 的內容並部署 GitHub Pages。 | 是 |
-| [`daily-watchdog.yml`](../.github/workflows/daily-watchdog.yml) | Daily Report Watchdog | 核心每日管線 | cron `23 17 * * *`（每日 01:23，UTC 隔日）；手動 | 檢查上一期每日報告與已收盤市場資料的日期，發送未更新或恢復通知。 | 是 |
-| [`startup-failure-watchdog.yml`](../.github/workflows/startup-failure-watchdog.yml) | Workflow startup failure watchdog | 系統監控 | cron `43 */3 * * *`（每三小時） | 列出主分支尚未進入任何 job 的啟動失敗，按 workflow 與版本驗證通知回執。 | 否（直接呼叫 action） |
+| [`daily-watchdog.yml`](../.github/workflows/daily-watchdog.yml) | Daily Report Watchdog | 核心每日管線 | cron `23 17 * * *`（UTC 每日 17:23 → 台北 次日 01:23）；手動 | 檢查上一期每日報告與已收盤市場資料的日期，發送未更新或恢復通知。 | 是 |
+| [`startup-failure-watchdog.yml`](../.github/workflows/startup-failure-watchdog.yml) | Workflow startup failure watchdog | 系統監控 | cron `43 */3 * * *`（每 3 小時一次：UTC 每日 00:43 至 21:43；台北每日 02:43 至 23:43，02:43、05:43 屬 UTC 次日） | 列出主分支尚未進入任何 job 的啟動失敗，按 workflow 與版本驗證通知回執。 | 否（直接呼叫 action） |
 
 ### 排程新鮮度
 
@@ -43,28 +45,30 @@ Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financia
 
 在每日報告 → 全市場 → 晚間指標 → 資料狀態這條鏈上，晚間指標完成可先觸發 Pages；狀態快照發布後則直接呼叫同一個可重用的 Pages 工作，不再等待 GitHub 不會派發的第 4 層 `workflow_run`。兩邊沿用同一部署鎖，並在實際部署時讀取最新的 `generated`；不重跑每日報告，也不重送日報通知。
 
+美股公司自報的調整後稀釋 EPS：沿用 `generated-squash.yml` 每日台北 06:11 的自然維護時段，在既有快照工作成功後才逐批讀 SEC 8-K Item 2.02 的 EX-99，每晚最多 150 季、700 次請求、8 分鐘。不改日報、財報或其他發布流程，不新增失敗通知；僅 `adjustedEpsUs` 可發布 `docs/report/adjusted-eps/us.json` 與個股頁用的 `us-view.json`，未列入估值或選股。較早的季度取自 `scripts/adjusted_eps_receipts.json`，與已存財報對不上時不採用。
+
 ## 定期資料更新
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
-| [`breadth-calibration.yml`](../.github/workflows/breadth-calibration.yml) | Recalibrate US breadth signals | 定期資料更新 | cron `0 8 1 1,4,7,10 *`（每季首月 1 日 16:00）；手動 | 重新校準美股市場寬度訊號並檢查樣本與成交覆蓋。 | 是 |
-| [`ma-recommendations.yml`](../.github/workflows/ma-recommendations.yml) | MA Recommendations | 定期資料更新 | cron `17 7 2 * *`（每月 2 日 15:17）、`17 7 3 * *`（3 日同時段備援）；手動 | 分批重算股票的建議均線參數。 | 是 |
-| [`margin-temperature.yml`](../.github/workflows/margin-temperature.yml) | TW Margin Temperature | 定期資料更新 | cron `30 14 * * 1-5`（週一～週五 22:30）；手動 | 更新台股融資溫度快照。 | 是 |
-| [`insider-buys-us.yml`](../.github/workflows/insider-buys-us.yml) | US SEC insider purchases | 定期資料更新 | cron `13 8 * * 2-6`（台灣二至六 16:13）；手動 | 台灣下午在 EDGAR 已完成前一美國工作日索引後，接續讀 Form 4；僅在 90 日窗完整時發布。 | 是 |
-| [`market-calendar.yml`](../.github/workflows/market-calendar.yml) | Market trading calendar | 定期資料更新 | cron `20 0 * * *`（每日 08:20）；手動 | 產生並發布未來台美股交易日曆。 | 是 |
-| [`market-extras.yml`](../.github/workflows/market-extras.yml) | IPO and extended quotes | 定期資料更新 | cron `41 1 * * 1-6`、`41 12 * * 1-6`、`41 13 * * 1-6`、`41 21 * * 1-6`、`41 22 * * 1-6`（週一～週六 09:41、20:41、21:41，週二～週日 05:41、06:41）；手動 | 在美股交易日更新 IPO 和盤前盤後報價快照。 | 是 |
-| [`warrant-data.yml`](../.github/workflows/warrant-data.yml) | Taiwan warrant data | 定期資料更新 | 每日 20:24（台北時間）、手動、PR 驗證 | 讀取 TWSE、TPEx 與 MOPS，按標的產出權證清單。使用 generated 分支的 `warrants` owner 發布。 | 是（發布工作） |
-| [`conservative-pe-ai.yml`](../.github/workflows/conservative-pe-ai.yml) | Conservative PE AI | 定期資料更新 | 每日 UTC 03:17、15:43（台北 11:17、23:43）、手動（含 probe）、PR 驗證 | 只在明確啟用時，為符合 W6 的全市場公開財報代號產生市場擔憂情境。缺公司名稱或合法 RSS 無近期公開證據時，代號最多暫緩 3 天再查（Actions 快取，與免費補值的 fill 模式共用，只存代號／原因／日期）；新名稱或已驗證 SEC 引用可提前恢復，RSS 失敗或壞資料不暫緩。 | 是（發布工作） |
+| [`breadth-calibration.yml`](../.github/workflows/breadth-calibration.yml) | Recalibrate US breadth signals | 定期資料更新 | cron `0 8 1 1,4,7,10 *`（UTC 每季首月 1 日 08:00 → 台北 16:00；紐約 03:00／04:00）；手動 | 重新校準美股市場寬度訊號並檢查樣本與成交覆蓋。 | 是 |
+| [`ma-recommendations.yml`](../.github/workflows/ma-recommendations.yml) | MA Recommendations | 定期資料更新 | cron `17 7 2 * *`（UTC 每月 2 日 07:17 → 台北 15:17）<br>cron `17 7 3 * *`（UTC 每月 3 日 07:17 → 台北 15:17，備援）；手動 | 分批重算股票的建議均線參數。 | 是 |
+| [`margin-temperature.yml`](../.github/workflows/margin-temperature.yml) | TW Margin Temperature | 定期資料更新 | cron `30 14 * * 1-5`（UTC 週一～週五 14:30 → 台北 22:30）；手動 | 更新台股融資溫度與散戶正二買超快照。 | 是 |
+| [`insider-buys-us.yml`](../.github/workflows/insider-buys-us.yml) | US SEC insider purchases | 定期資料更新 | cron `13 8 * * 2-6`（UTC 週二～週六 08:13 → 台北 16:13；紐約 03:13／04:13）；手動 | 台灣下午在 EDGAR 已完成前一美國工作日索引後，接續讀 Form 4；按交易日／申報編號續抓；初次可發布有明示涵蓋區間的部分報告，進度另交資料健康總覽；完整交付仍需跑完 90 日窗。 | 是 |
+| [`market-calendar.yml`](../.github/workflows/market-calendar.yml) | Market trading calendar | 定期資料更新 | cron `20 0 * * *`（UTC 每日 00:20 → 台北 08:20）；手動 | 產生並發布未來台美股交易日曆。 | 是 |
+| [`market-extras.yml`](../.github/workflows/market-extras.yml) | IPO and extended quotes | 定期資料更新 | cron `41 1 * * 2-6`（UTC 週二～週六 01:41 → 台北 09:41；紐約 週一～週五（前日） 20:41／21:41）<br>cron `17 9 * * 1-5`（UTC 週一～週五 09:17 → 台北 17:17；紐約 04:17／05:17，限原生排程）<br>cron `41 12 * * 1-5`（UTC 週一～週五 12:41 → 台北 20:41；紐約 07:41／08:41）<br>cron `41 13 * * 1-5`（UTC 週一～週五 13:41 → 台北 21:41；紐約 08:41／09:41）<br>cron `41 21 * * 1-5`（UTC 週一～週五 21:41 → 台北 週二～週六（次日） 05:41；紐約 16:41／17:41）<br>cron `41 22 * * 1-5`（UTC 週一～週五 22:41 → 台北 週二～週六（次日） 06:41；紐約 17:41／18:41）；手動 | 在美股交易日更新 IPO 和盤前盤後報價快照。 | 是 |
+| [`warrant-data.yml`](../.github/workflows/warrant-data.yml) | Taiwan warrant data | 定期資料更新 | cron `24 12 * * 1-5`（UTC 週一～週五 12:24 → 台北 20:24）；手動、PR 驗證 | 讀取 TWSE、TPEx 與 MOPS，按標的產出權證清單。使用 generated 分支的 `warrants` owner 發布。 | 是（發布工作） |
+| [`conservative-pe-ai.yml`](../.github/workflows/conservative-pe-ai.yml) | Conservative PE AI | 定期資料更新 | cron `17 3 * * *`（UTC 每日 03:17 → 台北 11:17）<br>cron `17 9 * * *`（UTC 每日 09:17 → 台北 17:17）<br>cron `43 15 * * *`（UTC 每日 15:43 → 台北 23:43）；手動（含 probe）、PR 驗證 | 只在明確啟用時，為符合 W6 的全市場公開財報代號產生市場擔憂情境。缺公司名稱或合法 RSS 無近期公開證據時，代號最多暫緩 3 天再查（Actions 快取，與免費補值的 fill 模式共用，只存代號／原因／日期）；新名稱或已驗證 SEC 引用可提前恢復，RSS 失敗或壞資料不暫緩。 | 是（發布工作） |
 | [`conservative-pe-benchmark.yml`](../.github/workflows/conservative-pe-benchmark.yml) | Conservative PE benchmark | 手動檢查 | 僅 main；預設離線規劃，須另確認免費額度才可實測 | 固定四組公開證據；可只確認金鑰狀態，不發布報告、不回寫用量。 | 否 |
 | [`conservative-pe-hydrogen-compare.yml`](../.github/workflows/conservative-pe-hydrogen-compare.yml) | Conservative PE paired controls | 手動檢查 | 僅 main；預設離線，須先保留免費額度 | 對照兩組輸出上限；可選用公開憑證加密最終欄位，不發布、不回寫用量。 | 否 |
 | [`conservative-pe-muse-compare.yml`](../.github/workflows/conservative-pe-muse-compare.yml) | Conservative PE free effort controls | 手動檢查 | 僅 main；預設離線，實測需免費額度及公開憑證 | 同一公開案例交錯比較思考等級；限流即停止，只加密最終欄位，不發布、不回寫用量。 | 否 |
 | [`conservative-pe-ember-fill.yml`](../.github/workflows/conservative-pe-ember-fill.yml) | Conservative PE ember fill | 手動補資料 | 僅 main；擁有者手動並勾選確認 | 用 OpenRouter 免費 meta/muse-ember-1.1:free（推理 max，路線分數 41；限時免費模型，`freeUntil` 為 2026-12-18（擁有者 2026-12-16 估計，UTC 日期當天仍可用，12/19 UTC 起在送出請求前停止））。選檔用共用規則（`scripts/conservative_pe_replacement.py`、路線排名 `config/conservative-pe-routes.json`、AA 快照 `config/conservative-pe-aa-snapshot.json`）：先補沒有的報告，再替換「寫作模型分數低於本路線」或「已 25 天以上沒更新」的報告，依「分數差 + 0.4 × 天數」混合排序，大者優先；同分或較高分路線 25 天內寫的報告、本路線自己 25 天內的報告、符號連結與讀不到的檔案都不替換；送出請求前與寫入前都再確認仍符合。請求逾時（不含 429／5xx 等拒絕）時同一檔改用 high 再試一次，該次也計入呼叫上限，且替換須在 high 等級仍成立（high 分數未知，只剩缺的與過期的報告可重試）；報告記錄實際使用的推理等級 `modelEffort`。輸入 `replace_lower_score`、`replace_stale`（預設開）；舊的 `replace_qwen`、`replace_low_aa` 保留但不再使用。限流或額度用完即停，失敗保留原報告；不動 Gemini 與每日用量帳。 | 是 |
 | [`conservative-pe-free-fill.yml`](../.github/workflows/conservative-pe-free-fill.yml) | Conservative PE free fill | 手動資料更新 | 原每小時 37 分排程已於台北 2026-12-18 17:00 到期；只保留 main／擁有者手動入口，`delivery` 仍以每小時 37 分窗口去重、每輪最多 10 次 | 固定 OrcaRouter `deepseek/deepseek-v4.1-flash-1214-free`、high、16,000 tokens、300 秒，先核對官方清單每次 $0，回執只接受相同免費代號。既有 `workflow_dispatch` 交付 `mode=fill, routes=orca-hy4` 相容；非交付的手動 HY4、OrcaRouter 0910、Zro 0910 行為不變。1214 high 分數未知，只補缺值、重做至少 25 天未更新的報告；不冒用其他分數，不改日帳。比較模式只保留答案，不發布。fill 模式（含 `delivery`）與每日分析共用最多 3 天的公開證據暫緩快取；compare 不讀寫。 | 是 |
 | [`conservative-pe-orca-1214-probe.yml`](../.github/workflows/conservative-pe-orca-1214-probe.yml) | Conservative PE OrcaRouter 1214 capability probe | 手動檢查 | 僅 main、限擁有者勾選確認、不可重跑 | 僅向已確認零價的 1214 免費別名送一次 Max 小型請求，核對快照與結算。有效推理等級無法由回執證明，視為未驗證；不發布、不改分數或配額帳。 | 否 |
-| [`conservative-pe-aa-preview.yml`](../.github/workflows/conservative-pe-aa-preview.yml) | Conservative PE AA preview | 手動檢查 | 僅 main；手動 | 只讀 AA 免費 API 與 OpenRouter、OrcaRouter 公開模型清單，列出每條免費路線會用的模型與 AA 分數；不呼叫任何模型、不動每日用量帳。 | 否 |
-| [`refresh-us-rates.yml`](../.github/workflows/refresh-us-rates.yml) | Refresh US Rates | 定期資料更新 | push `main` 的 `.github/workflows/refresh-us-rates.yml`、`scripts/build_rates.py`、`scripts/rates_analytics.py`、`scripts/rates_config.py`、`tests/test_rates.py`、`scripts/build_bond_research.py`、`tests/test_bond_research.py`、`atlas/data/yield-band-params.json`；手動 | 重建美國公債利率與債券研究報告。 | 是 |
-| [`research-data.yml`](../.github/workflows/research-data.yml) | Research public data | 定期資料更新 | cron `23 11 * * 1-5`（週一～週五 19:23）、`23 5 * * 2-6`（週二～週六 13:23）、`23 5 * * 0,1`（週日、週一 13:23，限原生排程）；push `main` 的 `scripts/*research*.py`、`scripts/build_sec_radar.py`、`scripts/build_world_assets.py`、`.github/workflows/research-data.yml`；手動 | 更新法人動向、成交量、警示、全球資產與 SEC 研究資料；週日和週一的原生排程只補上一個已完成的 BTC/USDT UTC 日 K。 | 是 |
-| [`tw-chips.yml`](../.github/workflows/tw-chips.yml) | Taiwan Chips | 定期資料更新 | cron `41 11 * * 1-5`（週一～週五 19:41）；手動 | 更新台股籌碼資料，包含外資持股。 | 是 |
+| [`conservative-pe-aa-preview.yml`](../.github/workflows/conservative-pe-aa-preview.yml) | Conservative PE AA preview | 手動檢查 | 僅 main；手動 | 只讀 AA 免費 API 與 OpenRouter、OrcaRouter 公開模型清單，列出每條免費路線會用的模型、實際送出的思考等級及對應的 AA／自測分數（未評分明示）；不呼叫任何模型、不動每日用量帳，SandBase 免費目錄及各帳號額度待常態執行時確認。 | 否 |
+| [`refresh-us-rates.yml`](../.github/workflows/refresh-us-rates.yml) | Refresh US Rates | 定期資料更新 | cron `13 1 * * 1-5`（UTC 週一～週五 01:13 → 台北 09:13；紐約 週日～週四（前日） 20:13／21:13）；push `main` 的 `.github/workflows/refresh-us-rates.yml`、`scripts/build_rates.py`、`scripts/rates_analytics.py`、`scripts/rates_config.py`、`tests/test_rates.py`、`scripts/build_bond_research.py`、`tests/test_bond_research.py`、`atlas/data/yield-band-params.json`；手動 | 重建美國公債利率與債券研究報告。 | 是 |
+| [`research-data.yml`](../.github/workflows/research-data.yml) | Research public data | 定期資料更新 | cron `23 11 * * 1-5`（UTC 週一～週五 11:23 → 台北 19:23；紐約 06:23／07:23）<br>cron `23 5 * * 2-6`（UTC 週二～週六 05:23 → 台北 13:23；紐約 00:23／01:23）<br>cron `23 9 * * 2-6`（UTC 週二～週六 09:23 → 台北 17:23；紐約 04:23／05:23，SEC 補充更新）<br>cron `23 5 * * 0,1`（UTC 週日、週一 05:23 → 台北 13:23；紐約 00:23／01:23，限原生排程、僅 BTC）；push `main` 的 `scripts/*research*.py`、`scripts/build_sec_radar.py`、`scripts/build_world_assets.py`、`.github/workflows/research-data.yml`；手動 | 更新法人動向、成交量、警示、全球資產與 SEC 研究資料；週日和週一的原生排程只補上一個已完成的 BTC/USDT UTC 日 K。 | 是 |
+| [`tw-chips.yml`](../.github/workflows/tw-chips.yml) | Taiwan Chips | 定期資料更新 | cron `41 11 * * 1-5`（UTC 週一～週五 11:41 → 台北 19:41）；手動 | 更新台股籌碼資料，包含外資持股。 | 是 |
 
 ## 部署
 
@@ -94,9 +98,9 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
-| [`generated-squash.yml`](../.github/workflows/generated-squash.yml) | Squash generated snapshot | 維護 | cron `11 22 * * *`（每日 06:11，UTC 隔日）；手動 | 壓縮 `generated` 分支歷史並保留當前檔案樹。 | 是 |
+| [`generated-squash.yml`](../.github/workflows/generated-squash.yml) | Squash generated snapshot | 維護 | cron `11 22 * * *`（UTC 每日 22:11 → 台北 次日 06:11）；手動 | 壓縮 `generated` 分支歷史並保留當前檔案樹。 | 是 |
 | [`generated-verify.yml`](../.github/workflows/generated-verify.yml) | Generated storage verification | 維護 | PR 至 `main`（無路徑篩選）；手動 | 驗證產出物分支的儲存規則、Pages 組裝內容與網址。 | 否 |
-| [`dependency-audit.yml`](../.github/workflows/dependency-audit.yml) | Dependency vulnerability audit | 維護 | cron `20 3 * * 0`（每週日 11:20 台北）；手動 | 稽核全部 Python requirements 與 Atlas 正式 npm 依賴；Python 已知漏洞（保守）或 npm high 以上漏洞使執行失敗。 | 是 |
+| [`dependency-audit.yml`](../.github/workflows/dependency-audit.yml) | Dependency vulnerability audit | 維護 | cron `20 3 * * 0`（UTC 週日 03:20 → 台北 11:20）；手動 | 稽核全部 Python requirements 與 Atlas 正式 npm 依賴；Python 已知漏洞（保守）或 npm high 以上漏洞使執行失敗。 | 是 |
 
 ## 一次性／手動回補
 
@@ -138,9 +142,9 @@ Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal�
 
 每日排程預設停用。啟用時須同時設 `CONSERVATIVE_PE_AI_ENABLED=1`、`CONSERVATIVE_PE_AI_FREE_TIER=1`。選股只讀 `docs/report/financials/*.json` 的所有檔名，由 W6 selector 決定適用性；超過 600 檔拒絕整次執行。W6 符合其中一項即適用（台美股相同）：最近 10～15 年 EPS 均為正且 ≥70% 年份成長或全在平均值 ±20% 內；或最近 5 年 EPS 均為正、期別連續且逐年成長。2026-12-16 實測 537 檔（台股 164、美股 373；5 年條件新增 123 檔）。美股名稱優先使用已發布的公開 NasdaqTrader 股票目錄（缺漏才用 SEC）；此工作不讀取私有持股或自選清單，也不持有任何 Supabase 金鑰（ADR-031）。每次 AI 請求只含一檔股票的公開名稱、代號、財報及來源。報告與生成分支均公開，股票不再適用時保留舊報告但前端不顯示。
 
-每日 UTC 最多**嘗試 45 檔**，不是保證寫出 45 份報告；`CONSERVATIVE_PE_AI_LIMIT` 只能調低。兩輪（UTC 03:17、15:43）共用同一個 generated 預算和不可重疊的執行群組。第二輪先還原預算，當天股票名額或全部 provider 預算已用完就成功結束，不執行 selector、RSS 或 AI。失敗或略過的股票當天不重試。先重做 prompt 版本低於 3 的舊報告（含沒有版本的舊格式），再做尚未有報告的股票、基期已變更的報告及其他到期報告，避免不合新上限的報告排在數百檔候補之後。基期與 prompt 版本相同的報告重用 14 天，前端 21 天過期。
+每日 UTC 最多**嘗試 300 檔**（各家免費額度另有上限，通常先用完），不是保證寫出 45 份報告；`CONSERVATIVE_PE_AI_LIMIT` 只能調低。兩輪（UTC 03:17、15:43）共用同一個 generated 預算和不可重疊的執行群組。第二輪先還原預算，當天股票名額或全部 provider 預算已用完就成功結束，不執行 selector、RSS 或 AI。失敗或略過的股票當天不重試。先重做 prompt 版本低於 3 的舊報告（含沒有版本的舊格式），再做尚未有報告的股票、基期已變更的報告及其他到期報告，避免不合新上限的報告排在數百檔候補之後。基期與 prompt 版本相同的報告重用 14 天，前端 21 天過期。
 
-提供者依 [設定檔](../config/conservative-pe-providers.json) 順序：**Groq Qwen → Gemini Hydrogen → Cloudflare Qwen → Gemini Flash**。12/2 實測 Groq 成功回應最快，Hydrogen 多數 503 很快回來，故兩者優先。Hydrogen timeout 為 60 秒；Flash 保留 180 秒，單次請求若曾超過 100 秒，後續只列最後的候選。Cloudflare 408 不重問同一檔，退還該次本地用量、冷卻並換下一個 provider。其他 5xx／連線／逾時照常有限重試、退還暫時失敗用量，重試耗盡冷卻 5 分鐘，連續 3 檔失敗才停用；429 等非暫時 HTTP 錯誤算用量且本輪停用。回答驗證失敗不重問。每個已嘗試的代號在 stdout 有一行 `stock_result`，列出 written／skipped／failed 及不含原始內容的原因。
+提供者依 [設定檔](../config/conservative-pe-providers.json) 順序：**Groq Qwen → Gemini Hydrogen → Cloudflare Qwen → Gemini Flash**。12/2 實測 Groq 成功回應最快，Hydrogen 多數 503 很快回來，故兩者優先。每日 Gemini Helium、Hydrogen、Flash 單次最多等 300 秒（受剩餘執行時間限制）；含思考的輸出上限均為 32,768 tokens。Groq、Cloudflare 保留 180 秒；Flash 單次請求若曾超過 100 秒，後續只列最後的候選。Cloudflare 408 不重問同一檔，退還該次本地用量、冷卻並換下一個 provider。每日 Gemini 同檔累計兩次讀取逾時即冷卻換路（不須連續），其餘暫時性失敗最多三次，失敗仍計入各路每日 18 次。其他路線維持既有重試及暫時失敗退還規則；重試耗盡冷卻 5 分鐘，連續 3 檔失敗才停用；429 等非暫時 HTTP 錯誤算用量且本輪停用。回答驗證失敗不重問。每個已嘗試的代號在 stdout 有一行 `stock_result`，列出 written／skipped／failed 及不含原始內容的原因。
 
 每檔和每次實際 POST 前會先發布預算；取消或無法確認結果不退還。各 provider 每日上限不變（依上序 25／18／7／18）；Gemini 另追蹤 Pacific 配額日。Groq 最少間隔 60 秒，估計每次不超過 8,000 tokens、每日保守預留 200K。Cloudflare 退還本地用量仍保留實際請求數；按 6,200 UTF-8 bytes + 128 framing tokens、4,000 輸出 tokens 與 40,909／290,909 neurons/百萬 tokens 估算，7 次約 9,958 neurons。缺金鑰略過，Cloudflare 需 `CLOUDFLARE_API_TOKEN` 與 `CLOUDFLARE_ACCOUNT_ID`。金鑰不能證明帳務層級，請確認未啟用付費，且留意與其他工作共用的官方配額。Google News 至少間隔 2 秒；每日分析只讀本地 10-K 快取，不連 SEC。
 
@@ -152,7 +156,7 @@ AI 情境採用 W6 同一組適用條件及 EPS 口徑。Google News RSS 僅採�
 #### 補值路線共用排名與替換規則
 
 各補值 workflow（ember、HY4 每小時 free fill）仍各自用自己的金鑰、額度與執行條件，但每次執行都讀同一份路線排名 [`config/conservative-pe-routes.json`](../config/conservative-pe-routes.json)（列出每條路線的模型、支援的推理等級（由高到低）、各等級 AA 分數（未知為 null）、是否固定等級、每日上限、用量帳與限時免費的 `freeUntil`）和目前的報告狀態。排名依最高等級分數，同分時 `freeUntil` 較早到期的優先，過期的限時免費路線自動移出且不再送請求。每條路線以最高等級執行；只有確認過推理參數（`reasoning.effort`）的路線在**請求逾時**時，同一檔改用下一個等級再試一次（計入上限，且替換在該等級仍須成立）。
-替換規則（`scripts/conservative_pe_replacement.py`）：缺的報告先補（任何路線都可補，不保留給較高排名路線）；既有報告在「寫作模型分數嚴格低於本路線分數」或「已 25 天以上沒更新」時才可替換，依「分數差 + 0.4 × 天數」排序（25 天約等於 10 分）。報告分數依其 `model` 與 `modelEffort` 對照路線排名，否則用 AA 快照，查不到為未知（只會因過期被替換）。`modelEffort` 為 `provider-default-unverified`（未送推理等級）的報告不借用 AA 快照，分數視為未知；OrcaRouter／Zro 的 DeepSeek V4.1 Flash 是 0910 版，分數未知。每日 Gemini/Qwen 管線（`conservative-pe-ai.yml`）已列入排名（固定等級），但選檔仍用自己的規則：缺的、提示版本或基期變動、30 天（`REFRESH_DAYS`，前端顯示期限也依此）以上的報告優先，之後才以即時 AA 排名替換低 3 分以上的報告。
+替換規則（`scripts/conservative_pe_replacement.py`）：缺的報告先補（任何路線都可補，不保留給較高排名路線）；既有報告在「寫作模型分數嚴格低於本路線分數」或「已 25 天以上沒更新」時才可替換，依「分數差 + 0.4 × 天數」排序（25 天約等於 10 分）。報告分數依其 `model` 與 `modelEffort` 對照路線排名，否則用 AA 快照，查不到為未知（只會因過期被替換）。`modelEffort` 為 `provider-default-unverified`（未送推理等級）的報告不借用 AA 快照，分數視為未知；沒有標明版本的 DeepSeek 不借用 1214 分數。每日分析（`conservative-pe-ai.yml`）對 DeepSeek、OpenRouter 與 Gemini 使用最高思考等級（Groq、Cloudflare 因免費額度維持原等級），以實際送出的等級對照 AA；未評分的 Zro／SandBase 仍可補缺值與到期報告。選檔仍用每日規則：缺的、提示版本或基期變動、30 天（`REFRESH_DAYS`，前端顯示期限也依此）以上的報告優先，之後才以即時 AA 排名替換低 3 分以上的報告。
 
 #### 美股營運分部快取（本機手動，每 1～3 個月）
 

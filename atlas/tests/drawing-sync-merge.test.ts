@@ -1,3 +1,4 @@
+import { readBoundedPages } from '../../supabase/functions/_shared/readBoundedPages';
 import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -64,6 +65,8 @@ function cloud() {
     const query = {
       select: () => query,
       eq: (key: string, value: unknown) => { filters.push([key, value]); return query; },
+      gt: (key: string, value: string) => { expect(key).toBe('ticker'); expect(value).not.toBe(''); return query; },
+      order: () => query,
       limit: () => query,
       maybeSingle: () => { single = true; return query; },
       update: (next: Row) => { operation = 'update'; values = next; return query; },
@@ -78,7 +81,7 @@ function cloud() {
   let serve!: (request: Request) => Promise<Response>;
   const source = readFileSync(new URL('../../supabase/functions/chart-drawings/index.ts', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...accountIdentity, ...deviceSession, ...lineIdToken, ...storageAccess,
+    ...accountIdentity, ...deviceSession, ...lineIdToken, ...storageAccess, readBoundedPages,
     Deno: { env: { get: (name: string) => name === 'ADMIN_LINE_USER_ID' ? USER : 'offline-test-only' }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => ({ from }),
     fetch: async () => Response.json({ sub: USER }),

@@ -1,5 +1,5 @@
 /* -- Screener (phone and tablet, 1099px and below): 資料日 and the 台股｜美股 switch, one market's chips,
-   search / 篩選 / 排序, a four-column list that fills the screen, and the list actions docked above the tab bar. */
+   search / 篩選 / 排序, a four-column list that scrolls with the page, and the list actions docked above the tab bar. */
 @media (max-width: 1099px) {
   .site[data-page='screener'] {
     /* Dock: 12px padding, 48px buttons, 12px padding and its 1px top border. */
@@ -17,7 +17,7 @@
   .screener-page > .page-head {
     display: none;
   }
-  /* The head, chips, toolbar and list fill the screen down to the dock, so the virtual list ends right above it;
+  /* The head, chips, toolbar and list take at least the screen down to the dock;
      選股結果變化 and the page footer follow below. */
   .screener-body {
     flex: none;
@@ -42,6 +42,36 @@
     align-items: center;
     justify-content: center;
     padding: 0 18px;
+  }
+
+  /* Tablet: rarely changed settings and the notes about the source open from 更多, beside the market switch. */
+  .screener-head-date { margin-right: auto; }
+  .screener-more-toggle + .screener-market-switch { margin-left: 0; }
+  .screener-more-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    background: none;
+    color: var(--text-2);
+    font-size: 14px;
+  }
+  .screener-more-toggle.open {
+    background: var(--surface-3);
+    color: var(--text);
+  }
+  .screener-more-toggle.open > svg { transform: rotate(180deg); }
+  .screener-more {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
   }
 
   /* Edge-to-edge chip and chart rows use negative margins; WebKit measured 3px of page overflow at 320px
@@ -190,28 +220,15 @@
     text-align: center;
   }
   .screener-page .screener-list {
-    flex: 1 1 0;
-    height: auto;
-    /* Let source controls and status rows use their space before sizing the
-       scroller. Keep two usable result rows on unusually short screens. */
-    min-height: 128px;
     border: 0;
     border-radius: 0;
     background: none;
   }
   .screener-page .screener-row {
     height: 64px;
-    /* Keep the virtual list and dock; leave room for overlay scrollbars. */
     padding: 0 10px 0 0;
     align-items: center;
     border-bottom: 1px solid var(--border);
-  }
-  .screener-more {
-    margin: -4px 0 0;
-    font-size: 12px;
-    line-height: 1.4;
-    color: var(--text-3);
-    text-align: center;
   }
   .screener-page .screener-charts {
     margin: 0 calc(-1 * var(--screener-gutter, 16px));

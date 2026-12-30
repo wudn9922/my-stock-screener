@@ -1,5 +1,6 @@
 import { AccountIdentityError, readAccountCredential, requireAccountKey, resolveAccount } from "../_shared/accountIdentity.ts";
 import { createClient } from "@supabase/supabase-js";
+import { readBoundedPages } from "../_shared/readBoundedPages.ts";
 import { DeviceSessionError } from "../_shared/deviceSession.ts";
 import { StorageAccessError, adminLineId, requireCloudStorage } from "../_shared/storageAccess.ts";
 import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.ts";
@@ -161,20 +162,31 @@ Deno.serve(async (request: Request) => {
     await requireCloudStorage(supabase, accountKey, adminLineId(Deno.env.get("ADMIN_LINE_USER_ID")));
 
     if (action === "atlas.list") {
-      const { data, error } = await supabase
-        .from("chart_drawings")
-        .select("ticker, drawings, updated_at")
-        .eq("line_user_id", accountKey)
-        .eq("timeframe", ATLAS_TIMEFRAME)
-        .limit(ATLAS_MAX_RECORDS);
+      const data = await readBoundedPages<{ ticker: string; drawings: unknown; updated_at: string }>(
+        ATLAS_MAX_RECORDS,
+        (row) => row.ticker,
+        async (after, limit) => {
+          // (line_user_id, ticker, timeframe) is unique; here only ticker varies.
+          let query = supabase
+            .from("chart_drawings")
+            .select("ticker, drawings, updated_at")
+            .eq("line_user_id", accountKey)
+            .eq("timeframe", ATLAS_TIMEFRAME)
+            .order("ticker", { ascending: true });
+          if (after !== undefined) query = query.gt("ticker", after);
+          const { data, error } = await query.limit(limit);
+          if (error) throw new Error("Atlas drawing list page failed");
+          return data;
+        },
+      );
 
-      if (error) {
-        throw error;
+      if (data === null) {
+        return jsonResponse({ ok: false, error: "雲端畫線超過 2,000 檔，未載入部分資料。", code: "ATLAS_DRAWINGS_LIMIT" }, 409);
       }
 
       return jsonResponse({
         ok: true,
-        records: (data ?? []).map((row) => ({
+        records: data.map((row) => ({
           symbol: row.ticker,
           drawings: row.drawings ?? [],
           updatedAt: Date.parse(row.updated_at),

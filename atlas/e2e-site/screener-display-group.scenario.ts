@@ -1,4 +1,4 @@
-import { resultScroller } from './layout';
+import { openScreenerMore, resultScroller } from './layout';
 import { expect } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { buildReport, mockSite, screenerFixtures } from './mocks';
@@ -151,6 +151,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1194, height: 834
       asOf: report.reportDate, metrics: { r21: -0.4, volVsPrev: 1.4, ma: { 20: -0.6 }, ema20: 1.5 } }];
     await mockSite(page, { report, fundamentals: true });
     await page.goto('./?page=screener&group=us_all');
+    await openScreenerMore(page);
     const selector = page.getByRole('combobox', { name: '選股結果欄位' });
     const row = page.locator('.screener-row').filter({ hasText: 'AAPL' }).first();
     for (const [mode, values] of [['technical', ['近 1 月報酬', '量比']], ['fundamental', ['EPS年增', '營收年增']]] as const) {

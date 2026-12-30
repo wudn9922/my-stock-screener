@@ -150,6 +150,34 @@ class TaiwanSourcesTest(unittest.TestCase):
 
 
 class UsSourcesTest(unittest.TestCase):
+    def test_txse_common_shares_and_ads_are_visible_to_the_archive_collector(self):
+        # Rows that disappeared from the stock roster although the exchange
+        # lists them and their Yahoo daily series extends to 2026-12-24.
+        names = [
+            ("CECO", "CECO Environmental Corp. Common Stock", "F", "N", "N"),
+            ("CFR", "Cullen/Frost Bankers, Inc. Common Stock", "F", "N", "N"),
+            ("IBOC", "International Bancshares Corporation Common Stock", "F", "N", "N"),
+            ("AMX", "America Movil, S.A.B. de C.V. American Depositary Shares "
+             "(each representing the right to receive twenty (20) Series B Shares", "N", "N", "N"),
+            ("RLX", "RLX Technology Inc. American Depositary Shares, each representing "
+             "the right to receive one (1) Class A ordinary share", "N", "N", "N"),
+            ("DDT", "Dillard's Capital Trust I", "F", "N", "N"),
+            ("CFR$B", "Cullen/Frost Bankers, Inc. Preferred Stock", "F", "N", "N"),
+            ("TXS", "Texas Capital Texas Equity Index ETF", "F", "Y", "N"),
+            ("ZZZTA", "TXSE Test Stk 1 Common Stock", "F", "N", "Y"),
+            ("UNKNOWN", "Ordinary Company Common Stock", "?", "N", "N"),
+            ("ABC.R", "Example - Rights", "N", "N", "N"),
+            ("BAD", "Example Rights to purchase American Depositary Shares, "
+             "each representing the right to receive one (1) Class A ordinary share", "N", "N", "N"),
+        ]
+        text = "ACT Symbol|Security Name|Exchange|ETF|Test Issue\n" + "\n".join("|".join(row) for row in names)
+        excluded = {}
+        got = us.parse_us_listed("", text, excluded)
+        self.assertEqual({s: item["exchange"] for s, item in got.items()},
+                         {"CECO": "TXSE", "CFR": "TXSE", "IBOC": "TXSE", "AMX": "NYSE", "RLX": "NYSE"})
+        self.assertEqual(excluded, {"unclassified": 1, "preferred": 1, "etf": 1,
+                                    "test": 1, "exchange": 1, "right": 2})
+
     def test_nasdaqtrader_matches_symbol_directory_rules(self):
         """與 atlas/tests/symbol-directory.test.ts 同一份 fixture、同樣的期望結果。"""
         excluded = {}
@@ -180,6 +208,28 @@ class UsSourcesTest(unittest.TestCase):
         self.assertEqual(excluded["etf"], 2)
         for reason in ("warrant", "preferred", "fixed-income", "right", "spac", "fund"):
             self.assertIn(reason, excluded)
+
+    def test_proven_operating_receipts_do_not_open_the_fund_or_hybrid_unit_gates(self):
+        names = {
+            "DHC": "Diversified Healthcare Trust  - Common Shares of Beneficial Interest",
+            "CODI": "D/B/A Compass Diversified Holdings Shares of Beneficial Interest",
+            "IEP": "Icahn Enterprises L.P. - Depositary Units representing Limited Partner Interests",
+            "NEN": "New England Realty Associates Limited Partnership Class A Depositary Receipts "
+                   "Evidencing Units of Limited Partnership",
+            "KOF": "Coca Cola Femsa S.A.B. de C.V.  American Depositary Shares, each representing 10 Units "
+                   "(each Unit consists of 3 Series B Shares and 5 Series L Shares)",
+        }
+        for symbol, name in names.items():
+            with self.subTest(symbol=symbol):
+                self.assertIsNone(us.us_exclusion_reason(name))
+        self.assertEqual(us.us_exclusion_reason(names["DHC"].replace("Healthcare", "Credit")), "fund")
+        self.assertEqual(us.us_exclusion_reason(names["CODI"] + " Preferred Stock"), "preferred")
+        self.assertEqual(us.us_exclusion_reason(names["KOF"].replace("Series L Shares", "Rights")), "unit")
+        self.assertEqual(us.us_exclusion_reason("Composite Units based on " + names["KOF"]), "unit")
+        self.assertEqual(us.us_exclusion_reason("Foo American Depositary Shares, each representing one unit"), "unit")
+        self.assertEqual(us.us_exclusion_reason(names["IEP"].replace("Limited Partner Interests", "Debt")), "unit")
+        self.assertEqual(us.us_exclusion_reason(
+            "InvestCo Subscription Units - Depositary Units representing Limited Partner Interests"), "unit")
 
     def test_legacy_when_issued_needs_a_current_independent_regular_listing(self):
         header = "Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares\n"

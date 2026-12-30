@@ -194,7 +194,8 @@ class RiskTests(unittest.TestCase):
             with self.assertRaisesRegex(m.ProviderTransient, "timeout"):
                 provider.call(row["id"], "supplied evidence", symbol)
             self.assertEqual(provider.transient_streak[row["id"]], n)
-            self.assertEqual(provider.state["providers"][row["id"]], n * 3)
+            self.assertEqual(session.post.call_count, n * 2)
+            self.assertEqual(provider.state["providers"][row["id"]], n * 2)
             self.assertEqual(row["id"] in provider.disabled, n == 3)
             self.assertNotIn(row["id"], provider.available())
             stamp[0] += m.PROVIDER_COOLDOWN

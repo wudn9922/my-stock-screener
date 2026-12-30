@@ -29,6 +29,13 @@
   text-align: right;
 }
 .screener-body .screener-display-metrics > span { flex: 1 1 0; text-align: right; }
+/* A row reached by keyboard stops between the pinned toolbar and header and the dock. */
+.screener-page .screener-body .screener-row {
+  scroll-margin-block: calc(var(--screener-tools-height, 44px) + 32px) var(--screener-dock, 0px);
+}
+@media (max-width: 1099px) {
+  .screener-page .screener-body { padding-bottom: var(--screener-dock); }
+}
 
 /* Keep the quote column aligned even when names or earnings labels differ in length. */
 .screener-page [data-density='compact'] :is(.screener-head, .screener-row) {
@@ -45,16 +52,6 @@
 .screener-body[data-density='compact'] .row-id > :is(b, .row-sym, .row-observation-date) { flex-shrink: 0; }
 
 @media (max-width: 600px) {
-  /* The shell's main is the sole scroll owner. The virtual spacer still holds
-     the complete list height, so restoring the route also restores the row. */
-  .screener-page .screener-body > :is(.screener-list, .screener-charts) {
-    flex: none;
-    height: auto;
-    overflow: visible;
-    overscroll-behavior: auto;
-    min-height: 0;
-  }
-  .screener-page .screener-body { padding-bottom: var(--screener-dock); }
   /* The manual-list source already has its own spacing and no group chips.
      Keep the missing-symbol notice and the first cards clear of the dock. */
   .screener-page:has(> .screener-body[data-manual]) { padding-top: 4px; }
@@ -62,9 +59,6 @@
   .screener-body[data-manual] .screener-density { padding-block: 0; }
   .screener-body .screener-watchlist-missing { padding-block: 0; }
   .screener-body .screener-watchlist-missing > summary { min-height: 44px; align-content: center; }
-  .screener-page .screener-body .screener-row {
-    scroll-margin-block: calc(var(--screener-tools-height, 44px) + 32px) var(--screener-dock);
-  }
   .screener-page .screener-body[data-density='detail'] :is(.screener-head, .screener-row) {
     grid-template-columns: minmax(0, 1fr) 78px 76px 44px;
     gap: 0;

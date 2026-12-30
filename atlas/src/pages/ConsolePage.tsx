@@ -1,6 +1,7 @@
 import { backupAvailability } from '../watchlists/backupDomains';
 import {categories,downloadBackup,parseBackup,restoreBackup,type Category} from '../watchlists/backup';
 import { MarketReportDates } from '../ui/PreviousReportDate';
+import { loadChartPatterns } from '../report/chartPatterns';
 import { loadInsiderBuys } from '../report/insiderBuys';
 import { loadMonthlyRevenue } from '../report/monthlyRevenue';
 import { DataFacts, DisplaySettings } from '../ui/DisplaySettings';
@@ -51,7 +52,7 @@ import '../ui/research.css';
 import { accessState } from '../auth/access';
 import { canPersist } from '../auth/storage';
 
-import { getDailyBars, getScreenerPeFigures } from '../app/dataSources';
+import { getDailyBars, getScreenerPeFigures, resolveTaiwanCodes } from '../app/dataSources';
 import { loadScreenerFixedMAs } from './screenerFixedMAs';
 import { HoldingsPanel } from '../holdings/HoldingsPanel';
 import { getStorageContextKey } from '../auth/storage';
@@ -284,7 +285,8 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       const filters = parseFilters(selected.filters);
       const monthlyRevenue = selected.market === 'TW' && (filters.mrev || filters.mrev3 != null) ? await loadMonthlyRevenue() : undefined;
       const insiderBuys = selected.market === 'US' && filters.insiderCluster ? await loadInsiderBuys() : undefined;
-      const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys);
+      const chartPatterns = filters.kp ? await loadChartPatterns() : undefined;
+      const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys, chartPatterns);
       if (!active) return;
       const latest = store.getSnapshot().document.lists.find((entry) => entry.id === selected.id);
       if (!latest || latest.filters !== selected.filters || latest.group !== selected.group) return;
@@ -303,7 +305,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         members,
         dataDate.slice(0, 10),
       );
-      const reasons = explainWatchlistChanges(result, latest, items, { market: selected.market, growth, fixedMAs, pe, monthlyRevenue, insiderBuys });
+      const reasons = explainWatchlistChanges(result, latest, items, { market: selected.market, growth, fixedMAs, pe, monthlyRevenue, insiderBuys, chartPatterns });
       store.save(result.list);
       setVisit({ ...result, reasons });
       try {
@@ -368,6 +370,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       setAttempt((value) => value + 1);
       setCloudMessage('雲端清單已匯入；之後開啟會先讀取每日紀錄，再比較上次開啟時的名單。');
     });
+  const [resolving, setResolving] = useState(false);
   const manualName = useRef<HTMLInputElement>(null);
   const startManual = () => {
     setActionsOpen(false);
@@ -408,18 +411,27 @@ export default function ConsolePage({ report, navigate, openChart, list: request
     })}>確認還原</button>
     <button className="ghost-button" onClick={()=>setPreview(undefined)}>取消</button>
   </fieldset>;
-  const create = (event: FormEvent) => {
+  const create = async (event: FormEvent) => {
     event.preventDefault();
+    let symbols = manual.split(/[\s,，、]+/).filter(Boolean).map((symbol) => symbol.toUpperCase());
+    // Bare Taiwan codes (2330) get their market suffix from the directory; an unknown code is named, never guessed.
+    const bare = market === 'TW' ? symbols.filter((symbol) => /^\d[0-9A-Z]*$/.test(symbol)) : [];
+    if (bare.length) {
+      setResolving(true);
+      try {
+        const resolved = await resolveTaiwanCodes(bare);
+        symbols = symbols.map((symbol) => resolved.get(symbol) ?? symbol);
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : '股票代號讀取失敗，請加上 .TW 或 .TWO 再試。');
+        return;
+      } finally {
+        setResolving(false);
+      }
+      if (context !== getStorageContextKey()) return;
+    }
+    symbols = [...new Set(symbols)];
     action(() => {
-      const symbols = [
-        ...new Set(
-          manual
-            .split(/[\s,，]+/)
-            .filter(Boolean)
-            .map((symbol) => symbol.toUpperCase()),
-        ),
-      ];
-      if (!symbols.length) throw new Error('請至少輸入一個完整代號，例如 2330.TW 或 NVDA。');
+      if (!symbols.length) throw new Error('請至少輸入一個代號，例如 2330 或 NVDA。');
       if (symbols.some((symbol) => symbolMarket(symbol) !== market))
         throw new Error('請使用所選市場的完整代號；台股股票代號包含 .TW 或 .TWO。');
       const next = createWatchlist({
@@ -435,6 +447,8 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       setCreating(false);
       setName('');
       setManual('');
+      // The form sits below the list, so without this the new list opens above the visible area.
+      requestAnimationFrame(() => window.document.getElementById('main')?.scrollTo?.({ top: 0 }));
     });
   };
   const activeVisit = visit?.list.id === selected?.id ? visit : null;
@@ -567,7 +581,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'parameters':
           return <ParameterConsole key={stockParameters.context} part="stocks" stockParameters={stockParameters} />;
         case 'lists':
-          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} monitored={access.breakoutMonitoring === true} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
+          return <ListManager openChart={openChart} navigate={navigate} monitored={access.breakoutMonitoring === true} />;
         case 'notifications':
           return <div className="console-card me-app"><PushPanel /></div>;
         case 'app':
@@ -723,7 +737,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             {backupLink()}
           </div>
           {creating && (
-            <form className="console-form console-card" onSubmit={create}>
+            <form className="console-form console-card" onSubmit={(event) => void create(event)}>
               <label>
                 清單名稱
                 <input ref={manualName} aria-label="手動清單名稱" value={name} onChange={(event) => setName(event.target.value)} maxLength={40} required />
@@ -742,10 +756,10 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                   value={manual}
                   onChange={(event) => setManual(event.target.value)}
                   required
-                  placeholder="2330.TW, 2317.TW"
+                  placeholder={market === 'TW' ? '2330, 6488' : 'NVDA, AAPL'}
                 />
               </label>
-              <button type="submit" className="primary-button">
+              <button type="submit" className="primary-button" disabled={resolving}>
                 {access.storageMode === 'none' ? '套用手動清單' : '儲存手動清單'}
               </button>
             </form>

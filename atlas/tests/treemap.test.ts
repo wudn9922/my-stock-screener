@@ -8,10 +8,12 @@ import {
   median,
   squarify,
   tipPosition,
+  tipPositionInView,
   wrapLines,
   type GroupInput,
   type Rect,
   cellLabelFit,
+  cellPercentText,
   textWidth,
 } from '../src/pages/treemap';
 
@@ -245,4 +247,27 @@ it('fits a readable cell label on one line without splitting an identifier such 
     expect(fitted.text).not.toMatch(/GLP-(?:…|$)/);
     if (fitted.fit !== 'none') expect(textWidth(fitted.text, fitted.fontSize)).toBeLessThanOrEqual(34);
   }
+});
+
+it('drops the decimal only when the return would be cut at the edge of a narrow cell', () => {
+  expect(cellPercentText(35.3, 60, 11)).toBe('+35.3%');
+  expect(cellPercentText(14.3, 29, 10)).toBe('+14%');
+  expect(cellPercentText(-21.6, 29, 10)).toBe('-22%');
+  expect(cellPercentText(-0.4, 30, 10)).toBe('-0.4%');
+});
+
+describe('tipPositionInView', () => {
+  const tip = { w: 248, h: 250 };
+  const view = { top: 0, bottom: 450 };
+  it('goes above or below when there is room', () => {
+    expect(tipPositionInView({ x: 500, y: 300, w: 50, h: 40 }, 1300, view, tip)).toEqual({ left: 401, top: 44 });
+    expect(tipPositionInView({ x: 500, y: 100, w: 50, h: 40 }, 1300, view, tip)).toEqual({ left: 401, top: 146 });
+  });
+  it('goes beside a cell in the middle, on the side that has room, and never leaves the part in sight', () => {
+    expect(tipPositionInView({ x: 500, y: 200, w: 50, h: 40 }, 1300, view, tip)).toEqual({ left: 556, top: 95 });
+    expect(tipPositionInView({ x: 1240, y: 200, w: 50, h: 40 }, 1300, view, tip).left).toBe(986);
+    const scrolled = tipPositionInView({ x: 500, y: 200, w: 50, h: 40 }, 1300, { top: 150, bottom: 420 }, tip);
+    expect(scrolled.top).toBeGreaterThanOrEqual(154);
+    expect(scrolled.top + tip.h).toBeLessThanOrEqual(416);
+  });
 });

@@ -5,7 +5,9 @@ import {
   MEXC_ERRORS,
   validateMexcState,
   validateSkippedAssetNames,
+  validateSkippedValue,
   type MexcState,
+  type SkippedValue,
 } from '../../../supabase/functions/user-settings/mexcContract';
 import type { MexcRealized } from './mexcMetrics';
 import { holdingsStore } from './store';
@@ -29,6 +31,7 @@ const inactive = {
   accountErrors: {} as Record<string, string>,
   accountSkippedAssets: {} as Record<string, number>,
   accountSkippedAssetNames: {} as Record<string, string[]>,
+  accountSkippedValues: {} as Record<string, SkippedValue | null>,
   accountRetainedQuotes: {} as Record<string, string[]>,
   accountFutures: {} as Record<string, MexcFutures>,
   accountHistory: {} as Record<string, MexcRealized>,
@@ -47,6 +50,7 @@ export class MexcStore {
     accountErrors: {} as Record<string, string>,
     accountSkippedAssets: {} as Record<string, number>,
     accountSkippedAssetNames: {} as Record<string, string[]>,
+    accountSkippedValues: {} as Record<string, SkippedValue | null>,
     accountRetainedQuotes: {} as Record<string, string[]>,
     accountFutures: {} as Record<string, MexcFutures>,
     accountHistory: {} as Record<string, MexcRealized>,
@@ -71,7 +75,9 @@ export class MexcStore {
       this.snapshot.loading ||
       this.snapshot.accountErrors[accountId] === MEXC_ERRORS.credentials ||
       Date.now() < Date.parse(this.snapshot.state.retryAt ?? '') ||
-      Date.now() - Math.max(Date.parse(c.syncedAt), this.spotAttempts.get(accountId) ?? -Infinity) < 300000
+      Date.now() - (this.spotAttempts.get(accountId) ?? -Infinity) < 300000 ||
+      // A reopened page has no total until its own first sync, however recent the saved one is.
+      (accountId in this.snapshot.accountSkippedAssets && Date.now() - Date.parse(c.syncedAt) < 300000)
     )
       return;
     this.spotAttempts.set(accountId, Date.now());
@@ -304,18 +310,22 @@ export class MexcStore {
       const skippedAssetNames = syncing
         ? validateSkippedAssetNames(raw.skippedAssetNames, Number(skippedAssets))
         : [];
+      const skippedValue = syncing ? validateSkippedValue(raw.skippedValue, Number(skippedAssets)) : null;
       holdingsStore().acceptCloudDocument(raw.document);
       const accountErrors = { ...this.snapshot.accountErrors };
       const accountSkippedAssets = { ...this.snapshot.accountSkippedAssets };
       const accountSkippedAssetNames = {
         ...this.snapshot.accountSkippedAssetNames,
       };
+      const accountSkippedValues = { ...this.snapshot.accountSkippedValues };
       const accountFutures = { ...this.snapshot.accountFutures };
       if (accountId) delete accountErrors[accountId];
       if (accountId && syncing) accountSkippedAssets[accountId] = Number(skippedAssets);
       if (accountId && syncing) accountSkippedAssetNames[accountId] = skippedAssetNames;
+      if (accountId && syncing) accountSkippedValues[accountId] = skippedValue;
       if (accountId && action === 'disconnect') delete accountSkippedAssets[accountId];
       if (accountId && action === 'disconnect') delete accountSkippedAssetNames[accountId];
+      if (accountId && action === 'disconnect') delete accountSkippedValues[accountId];
       if (accountId && action === 'disconnect') delete accountFutures[accountId];
       if (accountId && (action === 'connect' || action === 'disconnect')) {
         this.historyGeneration.set(accountId, (this.historyGeneration.get(accountId) ?? 0) + 1);
@@ -330,6 +340,7 @@ export class MexcStore {
         accountErrors,
         accountSkippedAssets,
         accountSkippedAssetNames,
+        accountSkippedValues,
         accountFutures,
       });
       if (accountId && syncing) {

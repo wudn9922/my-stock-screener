@@ -459,7 +459,10 @@ test("public signal outcomes show mature horizons and suppress small-sample retu
           '3': { ...window, pendingVerification: pending(2, ["2330.TW"]) },
           '6': { ...window, pendingVerification: pending(5, ["1101.TW", "2330.TW"]) } } },
         "daily-scan-v1": { startDate: "2026-08-01", lastSignalDate: "2026-11-25", capturedSessions: 12,
-          pendingVerification: pending(6, ["2317.TW"]), windows: { '1': window, '3': window, '6': window } },
+          pendingVerification: pending(6, ["2317.TW"]), windows: {
+            '1': { ...window, coverage: { firstDate: '2026-11-03', lastDate: '2026-11-25', sessions: 4 } },
+            '3': { ...window, coverage: { firstDate: '2026-09-04', lastDate: '2026-11-25', sessions: 8 } },
+            '6': window } },
         "ambush-v1": { startDate: "2026-11-16", lastSignalDate: "2026-11-26", capturedSessions: 9,
         windows: { '1': { ...window, pendingVerification: pending(0, []) }, '3': window, '6': window } } } } }
   } }));
@@ -479,8 +482,9 @@ test("public signal outcomes show mature horizons and suppress small-sample retu
   await expect(active.getByRole("note", { name: "近 1 月待查證訊號" })).toHaveCount(0);
   await expect(oldScan.getByRole("note", { name: "近 6 月待查證訊號（舊版資料）" })).toContainText("舊版資料未分列近 1 月；近 6 月有 6 筆");
   await expect(legacy.getByRole("note")).toHaveCount(0);
-  await expect(legacy).toContainText("自 2026-11-16 開始累積");
-  await expect(active).toContainText("自 2026-11-27 開始累積");
+  await expect(legacy).toContainText("近 1 月：2026-11-16 至 2026-11-26 · 9 個已記錄交易日");
+  await expect(active).toContainText("近 1 月：2026-11-27 至 2026-11-27 · 1 個已記錄交易日");
+  await expect(oldScan).toContainText("近 1 月：2026-11-03 至 2026-11-25 · 4 個已記錄交易日");
   await expect(active.getByLabel("T+1", { exact: true })).toContainText("60.0%");
   await expect(active.getByLabel("T+5", { exact: true }).locator("dd")).toHaveText(["—", "—", "—"]);
   await expect(active).toContainText("20 日內平均最大漲幅");
@@ -491,9 +495,11 @@ test("public signal outcomes show mature horizons and suppress small-sample retu
   await card.getByRole("button", { name: "近 3 月" }).click();
   await expect(card.getByRole("button", { name: "近 3 月" })).toHaveAttribute("aria-pressed", "true");
   await expect(comparison).toHaveAccessibleName(/近 3 月/);
+  await expect(oldScan).toContainText('近 3 月：2026-09-04 至 2026-11-25 · 8 個已記錄交易日');
   await expect(active.getByRole("note", { name: "近 3 月待查證訊號" })).toContainText("2 筆訊號待查證，暫不計入：封存調整待確認 1 檔（2330.TW）");
   await expect(oldScan.getByRole("note")).toContainText("舊版資料未分列近 3 月");
   await card.getByRole("button", { name: "近 6 月" }).click();
+  await expect(oldScan).toContainText("近 6 月：2026-08-01 至 2026-11-25 · 12 個已記錄交易日");
   await expect(active.getByRole("note", { name: "近 6 月待查證訊號" })).toContainText("5 筆訊號待查證，暫不計入：封存調整待確認 2 檔（1101.TW、2330.TW）");
   await expect(oldScan.getByRole("note", { name: "近 6 月待查證訊號" })).toContainText("近 6 月有 6 筆");
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
@@ -620,7 +626,7 @@ test('native disclosure keeps its accessible name and keyboard behavior (Batch 1
   } }));
   await page.goto('./?page=watchlist');
   const events = page.locator('details.upcoming-events');
-  const summary = events.locator('summary');
+  const summary = events.locator(':scope > summary');
   await expect(summary).toBeVisible();
   await expect(summary).toHaveAccessibleName('未來 14 天事件');
   const icon = await summary.evaluate(el => {

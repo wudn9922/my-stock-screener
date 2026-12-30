@@ -21,6 +21,7 @@ from lxml import etree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import build_conservative_pe as pe
+from atlas.scripts.sec_edgar_throttle import ArchivesThrottle, configured_agent
 
 US_SEC = pe.ROOT / "docs/report/fundamentals/us-sec.json"
 SOURCE = "SEC EDGAR submissions and 10-K iXBRL"
@@ -71,6 +72,7 @@ def latest_filing(document, cik, today):
 class Client:
     def __init__(self, session, agent, budget, *, clock=time.monotonic, sleep=time.sleep):
         self.session, self.agent, self.clock, self.sleep = session, agent, clock, sleep
+        self.throttle = ArchivesThrottle.network() if isinstance(session, requests.Session) else None
         self.deadline, self.next_request = clock() + budget, 0
 
     def remaining(self):
@@ -87,8 +89,18 @@ class Client:
             self.sleep(wait)
         timeout = min(30, self.remaining())
         self.next_request = self.clock() + 0.2
-        with self.session.get(url, headers={"User-Agent": self.agent}, timeout=timeout,
-                              allow_redirects=False, stream=True) as response:
+        headers = {"User-Agent": self.agent}
+        opts = dict(headers=headers, timeout=timeout, allow_redirects=False, stream=True)
+        if self.throttle:
+            if self.throttle.active():
+                raise StopFetch("SEC shared EDGAR cooldown active")
+            try:
+                context = self.throttle.requests_get(self.session.get, url, **opts)
+            except (OSError, ValueError) as err:
+                raise StopFetch("SEC transport unavailable") from err
+        else:
+            context = self.session.get(url, **opts)
+        with context as response:
             if response.status_code in (403, 429):
                 raise StopFetch(f"SEC HTTP {response.status_code}: {url}")
             if response.status_code != 200:
@@ -143,13 +155,15 @@ def refresh_priority(symbol, company, rows):
         return (1, row["filed"], symbol)
     if row.get("parser", 1) < pe.SEGMENT_PARSER_VERSION and not pe.usable_segment_facts(row):
         return (2, row["filed"], symbol)
-    return (3, row["filed"], symbol)
+    if "productSales" not in row:  # read before sales by product were kept
+        return (3, row["filed"], symbol)
+    return (4, row["filed"], symbol)
 
 
 def due(selected, rows):
-    """US stocks whose filing row is missing, unreadable or from another fiscal year than their statements."""
+    """US stocks whose filing row is missing, unreadable, from another fiscal year, or without sales by product."""
     return {symbol: company for symbol, company in selected.items()
-            if company["market"] == "US" and refresh_priority(symbol, company, rows)[0] < 2}
+            if company["market"] == "US" and refresh_priority(symbol, company, rows)[0] in (0, 1, 3)}
 
 
 def refresh(selected, ciks, path, client, current):
@@ -171,6 +185,7 @@ def refresh(selected, ciks, path, client, current):
                     continue
                 old = rows.get(symbol)
                 if (pe.valid_segment_row(old) and old["cik"] == cik and old["accession"] == row["accession"]
+                        and "productSales" in old
                         and (old.get("parser") == pe.SEGMENT_PARSER_VERSION
                              or old.get("parser") == 3 and pe.usable_segment_facts(old))):
                     print(f"{symbol}: unchanged {row['accession']}", flush=True)
@@ -187,6 +202,10 @@ def refresh(selected, ciks, path, client, current):
                 if result.reason is not None:
                     row["reason"] = result.reason
                 try:
+                    row["productSales"] = pe.product_sales(body, row["periodEnd"], company["baseline"]["currency"])
+                except (ValueError, TypeError, etree.LxmlError, AttributeError, IndexError):
+                    row["productSales"] = {}
+                try:
                     risks, risk_reason = pe.risk_factors(body)
                 except (ValueError, TypeError, etree.LxmlError, AttributeError, IndexError):
                     risks, risk_reason = [], "risk-parse-error"
@@ -197,7 +216,7 @@ def refresh(selected, ciks, path, client, current):
                     raise pe.Invalid("invalid parsed filing")
                 rows[symbol] = row
                 changed = True
-                print(f"{symbol}: {len(result.facts)} segment facts"
+                print(f"{symbol}: {len(result.facts)} segment facts, {len(row['productSales'].get('products', {}))} products"
                       + (f" ({result.reason})" if result.reason else ""), flush=True)
             except (pe.Invalid, requests.RequestException, ValueError, KeyError, TypeError, IndexError, etree.LxmlError) as error:
                 print(f"WARNING {symbol}: failed ({type(error).__name__}); previous cache kept", flush=True)
@@ -228,7 +247,7 @@ def refresh_due(selector, budget, out):
     from build_sec_radar import SecHttp
     current = pe.now()
     selected = due(pe.select_public(selector, current), read_existing(out))
-    print(f"US stocks whose 10-K evidence is missing or from another year: {len(selected)}", flush=True)
+    print(f"US stocks whose 10-K evidence is missing, from another year or without product sales: {len(selected)}", flush=True)
     if not selected:
         return 0
     ciks = cik_map(json.loads(US_SEC.read_text(encoding="utf-8")))
@@ -255,14 +274,14 @@ def main(argv=None):
         return refresh_due(args.selector, args.budget, args.out)
     # The existing local-only SEC policy and User-Agent implementation are shared.
     sys.path.insert(0, str(pe.ROOT / "atlas/scripts"))
-    from seed_financials_sec import refusal_reason, resolve_user_agent, UserAgentError
+    from seed_financials_sec import refusal_reason
     from sec_client import TICKERS_URL, parse_ticker_map
 
     if reason := refusal_reason(os.environ):
         parser.error(reason)
     try:
-        agent = resolve_user_agent(os.environ)
-    except UserAgentError as error:
+        agent = configured_agent()
+    except ValueError as error:
         parser.error(str(error))
     current = pe.now()
     selected = pe.select_public(args.selector, current)

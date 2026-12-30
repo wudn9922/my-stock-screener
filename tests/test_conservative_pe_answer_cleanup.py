@@ -41,14 +41,19 @@ class AnswerCleanupTest(unittest.TestCase):
         validated = m.validate_answer(json.dumps(loose), NEWS, SEGMENTS)
         self.assertIsNone(validated["riskEvidence"])
         self.assertNotIn("notes", validated)
-        for broken, line in (({key: value for key, value in ANSWER.items() if key != "concern"}, "schema_shape missing=concern"),
-                             (dict(ANSWER, segmentEvidence=["a"]), "schema_shape field=segmentEvidence type=list")):
+        partial = {key: value for key, value in ANSWER.items() if key != "concern"}
+        for broken, line, reason in (
+                (partial, "schema_shape missing=concern", "missing-field"),
+                (dict(ANSWER, segmentEvidence=["a"]), "schema_shape field=segmentEvidence type=list", "schema"),
+                ({"concern": "只有一欄"}, None, "schema")):
             with self.subTest(line=line), patch("builtins.print") as log, \
-                    self.assertRaisesRegex(m.ProviderInvalid, "^validation:schema$"):
+                    self.assertRaisesRegex(m.ProviderInvalid, f"^validation:{reason}$"):
                 try:
                     m.validate_answer(json.dumps(broken), NEWS, SEGMENTS)
                 finally:
-                    log.assert_called_once_with(line, flush=True)
+                    log.assert_called_once()
+                    if line:
+                        log.assert_called_once_with(line, flush=True)
 
     def test_long_context_routes_get_the_whole_half_year_input(self):
         news = [dict(NEWS[0], url=f"https://news.google.com/rss/articles/{i}", title="Test lawsuit " + "x" * 400)

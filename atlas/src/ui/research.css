@@ -81,19 +81,3 @@
 /* 我的: section heading sized like the other cards' titles, and the empty table message inside the frame. */
 .parameter-console > h2 { margin: 0 0 4px; font-size: 18px; line-height: 1.35; overflow-wrap: anywhere; }
 .parameter-stock-scroll > p.muted { margin: 0; padding: 14px 12px; }
-
-/* The backup disclosure uses an outline chevron, the same affordance as the other 我的 panels. */
-.console-cloud-disclosure > summary { list-style: none; }
-.console-cloud-disclosure > summary::-webkit-details-marker { display: none; }
-.console-cloud-disclosure > summary::before {
-  content: '';
-  display: inline-block;
-  inline-size: .48em;
-  block-size: .48em;
-  margin-inline-end: .63em;
-  border-inline-end: 1px solid currentColor;
-  border-block-end: 1px solid currentColor;
-  transform: rotate(-45deg);
-  vertical-align: .06em;
-}
-.console-cloud-disclosure[open] > summary::before { transform: rotate(45deg); }

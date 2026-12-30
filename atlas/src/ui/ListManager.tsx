@@ -2,11 +2,18 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { OpenChartOptions } from '../app/Site';
 import type { Route } from '../app/routes';
 import { getChartStore, initializeChartStore } from '../app/chartStore';
+import { resolveTaiwanCodes } from '../app/dataSources';
+import { usePageActive } from '../app/pageActivity';
 import { chartList } from '../app/listContext';
 import { parameterStorageMessage } from '../cloud/settingsApi';
 import { parameterTickerKey, stockParameterMap } from '../cloud/stockParameters';
-import { createList, deleteList, renameList, setListMembership, useUnifiedLists } from '../lists/listActions';
+import { createList, deleteList, renameList, setListMembership, useCloudListCatalog, useUnifiedLists } from '../lists/listActions';
 import { DEFAULT_LIST_MAS, listAvailability, type UnifiedList } from '../lists/unifiedLists';
+import { getStorageContextKey } from '../auth/storage';
+import { watchlistStore } from '../watchlists/store';
+import { watchlistSchema } from '../watchlists/model';
+import type { CloudWatchlist } from '../watchlists/cloud';
+import { cloudRestoreSession, cloudRowName, importCloudWatchlists } from '../watchlists/restore';
 import { FixedStockParameters } from './FixedStockParameters';
 import { ALERT_KIND_LABELS, canNotify, listAlertFlags, useAlertSettings, withAllLists, withListAlert, type AlertKind, type AlertSettings } from '../lists/alertSettings';
 import { HelpDisclosure } from './HelpDisclosure';
@@ -24,7 +31,9 @@ export function ListManager({ openChart, navigate, monitored }: { openChart: (op
   useEffect(() => {
     void initializeChartStore(chartStore);
   }, [chartStore]);
-  const data = useUnifiedLists(true, chartStore);
+  const active = usePageActive();
+  const data = useUnifiedLists(active, chartStore);
+  const catalog = useCloudListCatalog(active);
   const serverAlerts = data.cloud && monitored;
   const alerts = useAlertSettings(serverAlerts);
   const notify: NotifyProps | null = serverAlerts && alerts.loaded
@@ -83,6 +92,7 @@ export function ListManager({ openChart, navigate, monitored }: { openChart: (op
       {data.error && <p role="alert" className="console-message">分組暫時無法載入：{data.error}</p>}
       {error && <p role="alert" className="console-message">{error}</p>}
       {message && <p role="status" className="console-message">{message}</p>}
+      {catalog.allowed && <CloudCatalog key={catalog.context} catalog={catalog} />}
       <section className="list-notify console-card" aria-label="清單通知">
         <h3>通知</h3>
         {serverAlerts ? (
@@ -128,6 +138,48 @@ export function ListManager({ openChart, navigate, monitored }: { openChart: (op
   );
 }
 
+/** Remote-only lists can be seen before importing; an automatic read never
+ * replaces a device copy or changes its monitoring/sync configuration. */
+function CloudCatalog({ catalog }: { catalog: ReturnType<typeof useCloudListCatalog> }) {
+  const store = watchlistStore();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const missing = catalog.userId ? cloudRestoreSession.available(catalog.userId, catalog.rows, store) : [];
+  const useOnDevice = async (row: CloudWatchlist) => {
+    if (busy || catalog.context !== getStorageContextKey()) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      const outcome = await importCloudWatchlists(store, [row]);
+      if (catalog.context !== getStorageContextKey()) return;
+      setMessage(outcome.restored.length ? `已將「${cloudRowName(row)}」加入這台裝置。`
+        : outcome.existing.length ? '這台裝置已有這份清單，未覆蓋原有內容。' : '無法加入這份清單，原有內容未變更。');
+    } catch {
+      if (catalog.context === getStorageContextKey()) setMessage('無法加入這份清單，請稍後再試。');
+    } finally {
+      if (catalog.context === getStorageContextKey()) setBusy(false);
+    }
+  };
+  return <section className="console-card" aria-label="雲端清單">
+    <h3>雲端清單</h3>
+    {catalog.loading ? <p role="status">正在讀取雲端清單…</p> : catalog.error ? <>
+      <p role="alert">暫時無法讀取雲端清單：{catalog.error}</p>
+      <button type="button" className="ghost-button" onClick={catalog.retry}>重新載入雲端清單</button>
+    </> : missing.length ? <ul className="list-manager-lists">
+      {missing.map(row => {
+        const parsed = watchlistSchema.safeParse(row.definition);
+        const usable = parsed.success && parsed.data.id === row.id;
+        return <li key={row.id} className="console-actions">
+          <span>{cloudRowName(row)}</span>
+          {usable ? <button type="button" className="ghost-button" disabled={busy}
+            onClick={() => void useOnDevice(row)}>加入這台裝置</button> : <span className="muted">清單格式無法辨識</span>}
+        </li>;
+      })}
+    </ul> : <p className="muted">{catalog.rows.length ? '目前沒有需要加入這台裝置的清單。' : '這個帳號還沒有雲端清單。'}</p>}
+    {message && <p role="status">{message}</p>}
+  </section>;
+}
+
 type NotifyProps = { settings: AlertSettings; onChange: (list: UnifiedList, kind: AlertKind, value: boolean) => void };
 
 function ListCard({ list, busy, fixed, run, openChart, navigate, onEditMas, notify, serverAlerts }: {
@@ -146,9 +198,11 @@ function ListCard({ list, busy, fixed, run, openChart, navigate, onEditMas, noti
   const renamable = list.watchlistId !== undefined || list.customGroupId !== undefined;
   const add = (event: FormEvent) => {
     event.preventDefault();
-    const ticker = symbol.trim().toUpperCase();
-    const reason = listAvailability(list, ticker);
+    const typed = symbol.trim().toUpperCase();
     void run(async () => {
+      const bare = list.market !== 'US' && /^\d[0-9A-Z]*$/.test(typed);
+      const ticker = bare ? (await resolveTaiwanCodes([typed])).get(typed)! : typed;
+      const reason = listAvailability(list, ticker);
       if (reason) throw new Error(`${ticker}：${reason}`);
       const result = await setListMembership(list, ticker, true, getChartStore());
       setSymbol('');
@@ -167,7 +221,7 @@ function ListCard({ list, busy, fixed, run, openChart, navigate, onEditMas, noti
         <div className="list-card-body">
           {list.editable && (
             <form className="list-card-add" onSubmit={add}>
-              <input aria-label={`加入股票到 ${list.name}`} placeholder={list.market === 'TW' ? '2330.TW' : list.market === 'US' ? 'NVDA' : '2330.TW 或 NVDA'}
+              <input aria-label={`加入股票到 ${list.name}`} placeholder={list.market === 'TW' ? '2330' : list.market === 'US' ? 'NVDA' : '2330 或 NVDA'}
                 value={symbol} maxLength={32} required onChange={(event) => setSymbol(event.target.value)} />
               <button type="submit" className="ghost-button" disabled={busy || !symbol.trim()}>加入</button>
             </form>

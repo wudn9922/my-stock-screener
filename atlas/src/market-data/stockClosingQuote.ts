@@ -2,18 +2,30 @@ import { marketCalendar, type CalendarSession } from './MarketCalendar';
 import type { BarResult, Quote, Timeframe } from './MarketDataProvider';
 import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionDate, type MarketProfile } from './MarketProfile';
 
-/** A cached response arriving later is not a later trade. Prefer the feed on an equal stamp. */
-export function newestStockQuote(feed: Quote | null | undefined, fallback: Quote | null | undefined) {
+/** A vendor daily-bucket stamp alone is not a closing print. */
+export function atTaiwanClose(quote: Pick<Quote, 'asOf' | 'dailyBucketTime'> | null | undefined, close: number) {
+  return quote?.asOf === close && !quote.dailyBucketTime;
+}
+
+/** Prefer a certified auction even if a later packet carries an after-hours timestamp. */
+export function newestStockQuote(feed: Quote | null | undefined, fallback: Quote | null | undefined, close?: number | null) {
+  if (close != null && feed && atTaiwanClose(feed, close)) return feed;
+  if (close != null && fallback && atTaiwanClose(fallback, close)) return fallback;
   return feed && (!fallback || feed.asOf >= fallback.asOf) ? feed : fallback ?? null;
 }
 
-/** On an actual Taiwan session after regular close, do not call a prior-day print today's close. */
-export function waitingForStockClose(quote: Pick<Quote, 'asOf'> | null, profile: MarketProfile, now: number, session?: CalendarSession | null) {
-  if (profile.market !== 'TW' || session === null) return false;
+/** Expected regular close only after a real Taiwan session has ended. */
+export function taiwanCloseDue(profile: MarketProfile, now: number, session?: CalendarSession | null) {
+  if (profile.market !== 'TW' || session === null) return null;
   const day = calendarDate(now, profile);
-  if (!session && [0, 6].includes(new Date(day).getUTCDay())) return false;
+  if (!session && [0, 6].includes(new Date(day).getUTCDay())) return null;
   const close = session?.close ?? marketDateTime(day, profile.sessionCloseMinutes, profile);
-  return now >= close && (!quote || quote.asOf < close || quote.asOf > now + 30);
+  return now >= close ? close : null;
+}
+
+export function waitingForStockClose(quote: Pick<Quote, 'asOf' | 'dailyBucketTime'> | null, profile: MarketProfile, now: number, session?: CalendarSession | null) {
+  const close = taiwanCloseDue(profile, now, session);
+  return close !== null && !atTaiwanClose(quote, close);
 }
 
 /**
@@ -49,4 +61,29 @@ export function usDailyClose(symbol: string, tf: Timeframe, series: BarResult, q
     extended: { pre: quote.extended?.pre, post: post && sessionDate(post.asOf, profile) === day ? post : undefined },
   };
   return { headline, day, hasPrevious: !!previous };
+}
+
+/** Display-only reading. Never feeds an estimate, historical profile or comparison with another feed. */
+export interface DailyClosingVolume { date: string; shares: number | null }
+export function chartClosingVolume(symbol: string, daily: BarResult | null, now: number, provisional: boolean,
+  calendar: Pick<typeof marketCalendar, 'sessionForDate'> = marketCalendar): DailyClosingVolume | undefined {
+  const profile = getMarketProfile(symbol), date = sessionDate(now, profile);
+  const session = calendar.sessionForDate(profile.market, date);
+  if (session === null || (!session && [0, 6].includes(new Date(date + 'T12:00:00Z').getUTCDay()))
+    || daily?.closedSessions?.includes(date)) return undefined;
+  const close = session?.close ?? marketDateTime(date, profile.sessionCloseMinutes, profile);
+  if (now < close) return undefined;
+  const unavailable = { date, shares: null };
+  const bar = daily?.bars.at(-1);
+  if (!daily || !bar || provisional || daily.dataState === 'simulated' || daily.session !== 'regular'
+    || daily.sourceStale || daily.cacheStatus === 'stale' || calendarDate(bar.time, profile) !== date
+    || bar.volumeUnknown || bar.volumeSuspect || daily.missingVolumeAt?.includes(bar.time)
+    || daily.volumeConflictDates?.includes(date) || !Number.isFinite(bar.volume) || bar.volume < 0) return unavailable;
+  // A late download of an intraday snapshot does not certify the closing volume.
+  const archived = daily.archive && daily.archive.status !== 'split' && daily.archive.lastDate === date;
+  const q = daily.quote;
+  const print = q?.regularSessionPrint ?? (!q?.dailyBucketTime ? q : undefined);
+  const closingPrint = q?.symbol === symbol && print && print.asOf >= close && print.asOf <= Math.min(now, close + 900)
+    && Math.abs(bar.close - print.price) < 0.005 && (daily.asOf ?? 0) >= close;
+  return archived || closingPrint ? { date, shares: bar.volume } : unavailable;
 }

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from xml.sax.saxutils import escape
 
 from scripts import build_conservative_pe as m
@@ -114,6 +114,12 @@ class RiskNewsTests(unittest.TestCase):
         result = m.news_items(session, "2330.TW", "TW", "台積電", TODAY)
         self.assertEqual([row["title"] for row in result], ["三星2奈米追趕台積電", "英特爾18A挑戰台積電", "台積電11月營收創新高"])
 
+    def test_mainland_share_of_the_same_name_is_not_the_company(self):
+        session = feeds([("東洋第三季營收年增8%", TODAY - dt.timedelta(days=3)),
+                         ("*ST東洋營收大減 股票停牌", TODAY - dt.timedelta(days=4))], [])
+        result = m.news_items(session, "4105.TWO", "TW", "東洋", TODAY)
+        self.assertEqual([row["title"] for row in result], ["東洋第三季營收年增8%"])
+
     def test_risk_search_failure_keeps_the_general_news(self):
         def answer(url, params, **kwargs):
             if "lawsuit" in params["q"]:
@@ -158,6 +164,35 @@ class ReportWindowTests(unittest.TestCase):
         plan = m.plan_reports(selected, m.empty_budget(NOW), 30, self.output, NOW)
         self.assertEqual([p["symbol"] for p in plan], ["NEW", "THIN", "AGED"])
 
+    def test_rules_refresh_before_upgrade_and_only_once_when_bank_data_arrives(self):
+        selected = {s: dict(PUBLIC, symbol=s, market="US") for s in ("NEW", "WEAK", "OWN", "BANK", "UP", "DONE")}
+        state = m.empty_budget(NOW)
+        def upgrade(old):
+            return 20 if old["symbol"] == "UP" else None
+
+        def plan():
+            return [c["symbol"] for c in m.plan_reports(selected, state, 30, self.output, NOW, upgrade=upgrade)]
+
+        for symbol in ("WEAK", "OWN", "UP", "BANK", "DONE"):
+            path = self.output / (symbol + ".json")
+            m.write_report(path, selected[symbol], self.answer, NOW, window=m.FIRST_LOOKBACK_DAYS)
+            old = json.loads(path.read_text())
+            if symbol in ("WEAK", "OWN"):
+                if symbol == "OWN":
+                    old["scenarioRules"] = 1
+                else:
+                    del old["scenarioRules"]
+                old.update(affectedEarningsRatio=.1, quantitativeCitations=[dict(kind="margin-now" if symbol == "OWN" else "earnings-history")])
+            if symbol == "BANK":
+                old["pendingLossFigures"] = True
+            path.write_text(json.dumps(old))
+        self.assertEqual(plan(), ["NEW", "WEAK", "OWN", "UP"])
+        state["attempted"]["WEAK"] = state["day"]
+        with patch.object(releases, "current_lender_figures", return_value=True):
+            self.assertEqual(plan(), ["NEW", "BANK", "OWN", "UP"])
+            m.write_report(self.output / "BANK.json", selected["BANK"], self.answer, NOW)
+            self.assertEqual(plan(), ["NEW", "OWN", "UP"])
+
     def test_named_stocks_are_redone_first_even_when_recent(self):
         selected = {s: dict(PUBLIC, symbol=s) for s in ("NEW", "DONE", "2330.TW")}
         for symbol in ("DONE", "2330.TW"):
@@ -167,6 +202,8 @@ class ReportWindowTests(unittest.TestCase):
         self.assertEqual((focus, unknown), (["2330.TW", "DONE"], ["NOPE"]))
         plan = m.plan_reports(selected, m.empty_budget(NOW), 2, self.output, NOW, focus=focus)
         self.assertEqual([p["symbol"] for p in plan], ["2330.TW", "DONE"])
+        self.assertEqual([p["symbol"] for p in m.plan_reports(selected, m.empty_budget(NOW), 30, self.output, NOW, focus=focus)],
+                         ["2330.TW", "DONE"])
         tried = m.empty_budget(NOW)
         tried["attempted"].update({"2330.TW": tried["day"], "NEW": tried["day"]})
         self.assertEqual([p["symbol"] for p in m.plan_reports(selected, tried, 30, self.output, NOW, focus=focus)],
@@ -210,6 +247,41 @@ class SecHistoryTests(unittest.TestCase):
         self.assertEqual(releases.waiting_symbols(self.reports, self.financials, ["DONE", "2330.TW", "ZZZ"]),
                          ["DONE", "ABC"])
 
+    def test_releases_are_looked_up_in_the_order_reports_are_redone(self):
+        def report(symbol, written, ratio, reviewed=None):
+            (self.financials / f"{symbol}.json").write_text("{}")
+            (self.reports / f"{symbol}.json").write_text(json.dumps(
+                {"generatedAt": written, "affectedEarningsRatio": ratio} | ({"halfYearReviewedOn": reviewed} if reviewed else {})))
+        report("RATIO", "2026-12-01T00:00:00+00:00", .1)
+        # Reviewed, but without a ratio and before company figures could be cited: redone first.
+        report("BLANK", "2026-12-21T00:00:00+00:00", None, "2026-12-21")
+        (self.financials / "ZSEG.json").write_text("{}")
+        rows = Mock(rows={"ZSEG": {}})
+        with patch.object(m, "SecSegments", return_value=rows):
+            self.assertEqual(releases.waiting_symbols(self.reports, self.financials),
+                             ["BLANK", "RATIO", "ZSEG", "DONE", "ABC"])
+
+    def test_company_outside_the_radar_is_found_in_the_sec_financials_file(self):
+        self.radar.write_text(json.dumps({"events": [], "checkedSymbols": {}}))
+        us_sec = self.radar.with_name("us-sec.json")
+        us_sec.write_text(json.dumps({"fields": ["symbol", "cik"], "rows": [["ABC", int(CIK)]]}))
+        http = Mock(get=Mock(return_value=json.dumps({"cik": CIK, "filings": {"recent": {}}}).encode()))
+        releases.fetch(self.cache, self.radar, self.reports, http=http, today=dt.date(2026, 12, 20),
+                       financials=self.financials, us_sec=us_sec)
+        http.get.assert_called_once_with(f"https://data.sec.gov/submissions/CIK{CIK}.json")
+        self.assertTrue(releases.history_read("ABC", self.cache))
+        self.assertEqual(releases.sec_ciks(us_sec.with_name("none.json")), {})
+
+    def test_history_is_looked_up_again_when_a_newer_quarter_is_due(self):
+        release = dict(accession=ACC, date="2026-10-28", url="https://www.sec.gov" + FOLDER + "abc-ex991.htm", body="x")
+        read_on = dt.date(2026, 11, 1)
+        self.assertTrue(releases.history_due("ABC", read_on, self.cache))
+        releases.keep(self.cache, "ABC", release, read_on, history_read_on=read_on.isoformat())
+        self.assertFalse(releases.history_due("ABC", dt.date(2026, 12, 20), self.cache))
+        self.assertTrue(releases.history_due("ABC", dt.date(2027, 1, 20), self.cache))
+        releases.keep(self.cache, "ABC", None, dt.date(2027, 1, 20), history_read_on="2027-01-20")
+        self.assertFalse(releases.history_due("ABC", dt.date(2027, 1, 25), self.cache))
+
     def test_earnings_filings_are_item_2_02_eight_ks_of_the_half_year(self):
         rows = releases.earnings_filings(self.submissions(), CIK, dt.date(2026, 12, 20))
         self.assertEqual([r["date"] for r in rows], ["2026-12-09", "2026-09-09"])
@@ -226,7 +298,7 @@ class SecHistoryTests(unittest.TestCase):
         pages["https://data.sec.gov/submissions/CIK0000000001.json"] = json.dumps({"cik": "1", "filings": {"recent": {
             "form": [], "accessionNumber": [], "filingDate": [], "primaryDocument": []}}}).encode()
         http = Mock(get=Mock(side_effect=lambda url: pages[url]))
-        self.assertEqual(releases.waiting_symbols(self.reports, self.financials), ["ABC"])
+        self.assertEqual(releases.waiting_symbols(self.reports, self.financials), ["DONE", "ABC"])
         kept = releases.fetch(self.cache, self.radar, self.reports, http=http, today=dt.date(2026, 12, 20),
                               financials=self.financials)
         self.assertEqual(kept, (2, 0))

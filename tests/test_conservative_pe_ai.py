@@ -125,8 +125,8 @@ class ScenarioTests(unittest.TestCase):
         session, publish = Mock(), Mock()
         state = m.empty_budget(NOW)
         provider = self.provider(session, state=state, publish=publish)
-        state["providers"]["gemini-hydrogen"] = provider.rows["gemini-hydrogen"]["daily_limit"]
-        state["providers"]["gemini-flash"] = provider.rows["gemini-flash"]["daily_limit"]
+        for row in (provider.rows["gemini-hydrogen"], provider.rows["gemini-flash"]):
+            state["windows"][m.quota_key(row)] = dict(day=m.quota_day(row, NOW), used=row["daily_limit"], tokens=1)
 
         def post(*args, **kwargs):
             self.assertGreater(state["providers"]["groq-qwen"], 0)
@@ -145,6 +145,27 @@ class ScenarioTests(unittest.TestCase):
         session.post.side_effect = dispatch
         self.assertEqual(provider.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], "cloudflare-qwen")
         self.assertEqual(state["providers"]["groq-qwen"], 1)
+
+    def test_gemini_quota_reopens_at_pacific_midnight_not_the_next_utc_day(self):
+        row, groq = configured("gemini-hydrogen")[0], configured("groq-qwen")[0]
+        before = dt.datetime(2026, 12, 23, 7, 59, tzinfo=dt.UTC)  # 23:59 the day before in California
+        after = before + dt.timedelta(minutes=1)
+        state = m.empty_budget(before)
+        for each in (row, groq):
+            state["providers"][each["id"]] = each["daily_limit"]
+            state["windows"][m.quota_key(each)] = dict(day=m.quota_day(each, before), used=each["daily_limit"], tokens=1)
+        self.assertFalse(m.provider_available(state, row, before))
+        self.assertTrue(m.provider_available(state, row, after))
+        self.assertFalse(m.provider_available(state, groq, after))
+        for _ in range(row["daily_limit"]):
+            m.reserve_provider(state, row, after, "public", Mock())
+        self.assertFalse(m.provider_available(state, row, after))
+
+    def test_every_gemini_and_openrouter_route_reads_the_long_input(self):
+        for row in (*configured("gemini-hydrogen", "gemini-flash"), m.aa_openrouter_provider("vendor/model:free", 5)):
+            self.assertTrue(m.long_context(row), row["id"])
+        for row in configured("groq-qwen", "cloudflare-qwen"):
+            self.assertFalse(m.long_context(row), row["id"])
 
     def test_market_narrative_translates_internal_tokens_without_rewriting_citations(self):
         raw = ANSWER | {"evidence": "（segments 為 null）參考 riskFactors，故將 affectedEarningsRatio 設為 null。"}
@@ -180,7 +201,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", message)
         self.assertNotIn("test-secret", message)
         self.assertEqual(json.loads(message.split("Input:\n", 1)[1])["company"]["baseline"]["eps"], 10)
-        self.assertLessEqual(len(message.encode()), m.MAX_PROMPT_BYTES)
+        self.assertLessEqual(len(message.encode()), m.LONG_PROMPT_BYTES)
 
     def test_thirty_day_cache_and_calculated_eps(self):
         with TemporaryDirectory() as directory:
@@ -214,7 +235,7 @@ class ScenarioTests(unittest.TestCase):
             m.write_json(path, dict(next_state, used=-1))
             with self.assertRaises(m.Invalid):
                 m.budget_state(path, next_day)
-        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "99"}), m.DAILY_LIMIT)
+        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "999"}), m.DAILY_LIMIT)
         self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "12"}), 12)
 
     def test_priorities_and_no_report_rotation(self):
@@ -279,7 +300,8 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(session.post.call_count, 4)
         bodies = [c.kwargs["json"] for c in session.post.call_args_list]
         prompts = [b["contents"][0]["parts"][0]["text"] if "contents" in b else b["messages"][0]["content"] for b in bodies]
-        self.assertEqual(len(set(prompts)), 1)
+        long = {p for b, p in zip(bodies, prompts, strict=True) if "contents" in b}  # Gemini reads the long input.
+        self.assertEqual((len(long), len(set(prompts) - long)), (1, 1))
         self.assertEqual(sum(provider.used.values()), 4)
 
     def test_probe_symbols_are_balanced_sorted_and_backfilled(self):
@@ -331,12 +353,17 @@ class ScenarioTests(unittest.TestCase):
             ({"segmentEvidence": private}, "segment-not-in-input"),
         ):
             cases.append(("groq", model_answer("groq", json.dumps(dict(ANSWER, **change))), "validation:" + reason))
+        kept = {key: value for key, value in ANSWER.items() if key != "concern"}
+        cases.append(("groq", model_answer("groq", json.dumps(kept)), "validation:missing-field"))
         for family, outcome, reason in cases:
             for mode in ("probe", "normal"):
                 with self.subTest(family=family, reason=reason, mode=mode):
                     session = Mock()
                     attempts = 3 if reason in ("http-503", "timeout", "connection") else 1
-                    if mode == "normal" and reason in ("validation:citation-not-in-input", "validation:risk-not-in-input", "validation:missing-clickable-source"):
+                    if family == "gemini" and reason == "timeout":
+                        attempts = 2
+                    if mode == "normal" and reason in ("validation:citation-not-in-input", "validation:risk-not-in-input", "validation:missing-clickable-source",
+                                                        "validation:missing-field"):
                         attempts = 2  # One corrective request; a twice-invalid answer stays a hard failure.
                     session.post.side_effect = [outcome] * attempts
                     config = [row for row in m.load_providers() if row["id"] ==
@@ -357,7 +384,7 @@ class ScenarioTests(unittest.TestCase):
                     self.assertEqual(session.post.call_count, attempts)
                     self.assertEqual(provider.retries.get(key, 0), attempts - 1)
                     self.assertEqual(bool(provider.disabled), reason == "http-429")
-                    if attempts == 3:
+                    if reason in ("http-503", "timeout", "connection"):
                         self.assertEqual(provider.transient_streak[key], 1)
                         self.assertEqual(provider.state["providers"][key], attempts)
                         self.assertEqual(provider.cooling[key], provider.clock() + m.PROVIDER_COOLDOWN)
@@ -380,10 +407,10 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(provider.failures, {"groq-qwen": {"http-429": 1}})
         session.post.assert_called_once()
 
-    def test_normal_main_summary_counts_fallback_and_repeated_invalid_answers(self):
+    def test_normal_main_summary_counts_repeated_invalid_answers_and_never_asks_a_weaker_model(self):
         session = Mock()
         session.post.side_effect = [
-            response(503), response(429), model_answer("gemini", "not JSON"), model_answer("gemini", "not JSON"),
+            response(503), model_answer("gemini", "not JSON"), model_answer("gemini", "not JSON"),
         ]
         stamp = m.now()
         state = m.empty_budget(stamp)
@@ -408,12 +435,13 @@ class ScenarioTests(unittest.TestCase):
                   patch.object(m, "evidence_for", return_value=(PUBLIC, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
-        self.assertIn("| gemini-hydrogen | http-429 | 1 |", content)
         self.assertIn("| gemini-hydrogen | http-503 | 1 |", content)
-        self.assertIn("| gemini-hydrogen | 2 | 1 | 2 |", content)
-        self.assertIn("| gemini-flash | invalid-json | 2 |", content)
+        self.assertIn("| gemini-hydrogen | invalid-json | 2 |", content)
+        self.assertIn("| gemini-hydrogen | 3 | 1 | 3 |", content)
+        self.assertIn("Not used, below DeepSeek 1214 or unrated: gemini-flash", content)
+        self.assertNotIn("| gemini-flash |", content)
         self.assertNotIn("not JSON", content)
-        self.assertEqual(session.post.call_count, 4)
+        self.assertEqual(session.post.call_count, 3)
 
     def test_retry_waits_reserve_before_each_post_and_probe_success(self):
         session, publish = Mock(), Mock()
@@ -426,7 +454,7 @@ class ScenarioTests(unittest.TestCase):
         def post(*args, **kwargs):
             self.assertEqual(publish.call_count, session.post.call_count)
             self.assertEqual(provider.state["providers"][key], session.post.call_count)
-            self.assertEqual(kwargs["timeout"], 180)
+            self.assertEqual(kwargs["timeout"], 300)
             return next(outcomes)
 
         session.post.side_effect = post
@@ -501,7 +529,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_timeout_config_and_reasoning_output(self):
         config = m.load_providers()
-        for row, timeout in zip(config, (180, 180, 180, 180), strict=False):
+        for row, timeout in zip(config, (180, 300, 180, 300), strict=True):
             session = Mock()
             raw = json.dumps(ANSWER)
             if row["type"] == "gemini":
@@ -980,17 +1008,19 @@ class SegmentBuilderTests(unittest.TestCase):
 
     def test_segment_refresh_only_supplements_missing_ciks_and_stops_on_throttle(self):
         builder = self.builder()
-        seed = Mock(refusal_reason=Mock(return_value=None), resolve_user_agent=Mock(return_value="fixture"))
+        seed = Mock(refusal_reason=Mock(return_value=None))
         sec = Mock(TICKERS_URL="directory", parse_ticker_map=Mock(return_value={"A": "0000000002", "B": "0000000003"}))
         selected = {symbol: dict(PUBLIC, symbol=symbol) for symbol in ("A", "B", "C")}
         path = Mock()
         path.read_text.return_value = json.dumps({"fields": ["symbol", "cik"], "rows": [["A", 1]]})
-        with (patch.dict(sys.modules, {"seed_financials_sec": seed, "sec_client": sec}),
+        with (patch.dict(os.environ, {"SEC_USER_AGENT": "Atlas fixture contact@example.invalid"}),
+              patch.dict(sys.modules, {"seed_financials_sec": seed, "sec_client": sec}),
               patch.object(sys, "path", sys.path.copy()), patch.object(builder.pe, "select_public", return_value=selected),
               patch.object(builder, "US_SEC", path), patch.object(builder, "Client") as client,
               patch.object(builder, "refresh", return_value=0) as refresh):
             client.return_value.get.return_value = b'{}'
             self.assertEqual(builder.main(["--selector", "offline"]), 0)
+            self.assertEqual(client.call_args.args[1], "Atlas fixture contact@example.invalid")
             client.return_value.get.assert_called_once_with("directory")
             self.assertEqual(refresh.call_args.args[1], {"A": 1, "B": 3})
             client.return_value.get.side_effect = builder.StopFetch("SEC HTTP 429")
@@ -1077,7 +1107,7 @@ class SegmentBuilderTests(unittest.TestCase):
         builder = self.builder()
         from build_sec_radar import Cooldown, SourceError
         company = lambda end: dict(PUBLIC, baseline=dict(PUBLIC["baseline"], annualEnd=end))  # noqa: E731
-        same_year = cached_row(parser=m.SEGMENT_PARSER_VERSION, metric="operating-income", riskFactors=[],
+        same_year = cached_row(parser=m.SEGMENT_PARSER_VERSION, metric="operating-income", riskFactors=[], productSales={},
                                riskReason="risk-section-not-found")
         selected = {"SAME": company("2025-12-31"), "NEWYEAR": company("2026-12-31"), "NONE": company("2025-12-31"),
                     "2330.TW": dict(company("2026-12-31"), market="TW")}

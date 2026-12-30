@@ -31,8 +31,8 @@ def write(folder, reports):
 
 
 REPORTS = {
-    "QWEN": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=ago(5)),        # gap 25 -> 27
-    "GLM": dict(provider="openrouter-aa", model="z-ai/glm-5.3-flash:free", generatedAt=ago(30)),  # 13 + 12 = 25
+    "QWEN": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", modelEffort="low", generatedAt=ago(5)),        # gap 25 -> 27
+    "GLM": dict(provider="openrouter-aa", model="z-ai/glm-5.3-flash:free", modelEffort="high", generatedAt=ago(30)),  # 13 + 12 = 25
     "HY4": dict(provider="orcarouter-aa", model="tencent/hy4-preview-free", modelEffort="max",
                 generatedAt=ago(2)),                                                         # 6 + 0.8
     "HYDOLD": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=ago(30)),  # stale: 12
@@ -42,6 +42,7 @@ REPORTS = {
     "V41MAX": dict(provider="orcarouter-aa", model="deepseek/deepseek-v4.1-flash-free", modelEffort="max",
                    generatedAt=ago(1)),
     "V41BARE": dict(provider="zro-aa", model="deepseek-v4.1-flash", generatedAt=ago(1)),     # effort unknown
+    "QNOEFFORT": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=ago(5)),
     "OWNNEW": dict(provider="openrouter-free", model="meta/muse-ember-1.1-20261208:free", generatedAt=ago(10)),
     "OWNOLD": dict(provider="openrouter-free", model="meta/muse-ember-1.1:free", generatedAt=ago(30)),  # stale: 12
     "FUTURE": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=(NOW + dt.timedelta(days=3)).isoformat()),
@@ -79,9 +80,16 @@ class ScoreTests(unittest.TestCase):
                 self.assertIsNone(report(model=model, modelEffort=effort), (model, effort))
         # An unverified provider default never borrows a plain AA score.
         self.assertIsNone(report(model="gemini-4-hydrogen", modelEffort=policy.UNVERIFIED_EFFORT))
-        self.assertEqual(report(model="gemini-3.8-flash-20261201", modelEffort="high"), 22)  # snapshot fallback
-        self.assertEqual(report(model="qwen/qwen3.8-27b"), 16)  # exact id wins
-        self.assertEqual(report(model="other/qwen3.8-27b"), 18)  # alias: the higher score
+        # The current high level cannot borrow Gemini Flash's old low-level snapshot score.
+        self.assertIsNone(report(model="gemini-3.8-flash-20261201", modelEffort="high"))
+        self.assertEqual(report(model="gemini-3.8-flash-20261201", modelEffort="low"), 22)
+        self.assertIsNone(report(model="qwen/qwen3.8-27b"))
+        self.assertIsNone(report(model="other/qwen3.8-27b"))
+        self.assertEqual(report(model="qwen/qwen3.8-27b", modelEffort="low"), 16)
+        self.assertEqual(report(model="other/qwen3.8-27b", modelEffort="medium"), 18)
+        self.assertEqual(report(model="z-ai/glm-5.3-flash:free", modelEffort="high"), 28)  # unlisted model
+        self.assertIsNone(report(model="z-ai/glm-5.3-flash:free"))  # old effort unknown
+        self.assertIsNone(report(model="meta/muse-ember-1.1:free", modelEffort="high"))  # explicit null
         self.assertIsNone(report(model=None))
 
 
@@ -99,7 +107,7 @@ class ScoreTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             output = Path(directory)
             for name in ("RATE38", "RATE39"):
-                (output / (name + ".json")).write_text(json.dumps(dict(model=name, generatedAt=ago(1))))
+                (output / (name + ".json")).write_text(json.dumps(dict(model=name, modelEffort="max", generatedAt=ago(1))))
             selected = {name: company(name) for name in ("RATE38", "RATE39")}
             chosen = policy.plan(selected, output, route, book, NOW, stale=False)
             self.assertEqual([(kind, row["symbol"]) for kind, row in chosen], [("lower-score", "RATE38")])
@@ -130,7 +138,7 @@ class RankTests(unittest.TestCase):
         names = [e.id for e in policy.rank(BOOK, today)]
         # Ember (free until 2026-12-18) before the open-ended Hydrogen at 41.
         self.assertEqual(names[:4], ["ember", "gemini-hydrogen", "orca-v41-1214", "orca-hy4"])
-        self.assertEqual(names[-2:], ["orca-v41", "zro-v41"])  # unknown scores last
+        self.assertEqual(names[-3:], ["gemini-flash", "orca-v41", "zro-v41"])  # unknown scores last
         top = (policy.Level("max", 41), policy.Level("high", None))
         routes = dict(REPO.routes, ember=entry("ember", free_until="2026-12-31"),
                       **{"orca-hy4": entry("orca-hy4", levels=top, free_until="2026-12-20")})
@@ -177,7 +185,7 @@ class PlanTests(unittest.TestCase):
         # Never: equal or higher scores under 25 days, unknown scores under 25 days, ember's own newer
         # report, a future timestamp, unreadable files, symlinks (even dangling) and directories.
         flat = {symbol for _, symbol in chosen}
-        for symbol in ("HYDNEW", "UNKNEW", "V41MAX", "V41BARE", "OWNNEW", "FUTURE", "BROKEN", "LINK", "DANGLING", "DIR"):
+        for symbol in ("HYDNEW", "UNKNEW", "V41MAX", "V41BARE", "QNOEFFORT", "OWNNEW", "FUTURE", "BROKEN", "LINK", "DANGLING", "DIR"):
             self.assertNotIn(symbol, flat)
         self.assertEqual(left, {"missing": 2, "lower-score": 3, "stale": 3})
 

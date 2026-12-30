@@ -73,8 +73,10 @@ import sys
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 
 from build_valuation_us import Yahoo, finite_number, read_json, write_atomic
+import revenue_consistency
 
 TIMESERIES_URL = (
     "https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}"
@@ -110,17 +112,22 @@ SEC_MARKET_OUTCOMES = ("advanced", "no-verified-new-quarter")
 SEC_MARKET_HELD_REASONS = (
     "no-sec-ticker", "no-company-facts", "no-newer-quarter", "unsupported-basis", "short-history",
     "identity-mismatch", "anchor-not-sec", "anchor-unverified", "anchor-conflict", "quarter-gap", "period-label",
+    "quarter-not-filed", "no-direct-quarter", "filing-conflict", "parent-unverified", "diluted-eps-unverified", "reviewed-row",
     "filing-unverified", "concept-changed", "share-basis", "restated", "q4-unreconciled", "invalid-facts",
 )
 # Gaps inside a file that SEC's data could not close (sec_history_heal.py), and what each code means for the reader:
 # {"version": 1, "items": {KEY: {"on": day of the check, "gaps": {code: [targets]}}}}, targets as sec_history_heal.gaps
 SEC_GAPS_KEY = "usSecGaps"
+CORRECTION_RULES_KEY = "usCorrectionRules"      # number of the rules the files in usParentIncome were checked with
+OLDER_PERIODS_KEY = "usOlderPeriods"    # {"rules": n, "asked": [KEY]}: short files SEC was asked for older years (sec_older_periods.py)
+PARENT_INCOME_KEY = "usParentIncome"    # {KEY: day SEC was asked for the shareholders' net income} (sec_parent_income.py)
+SHARE_GAPS_KEY = "usShareGaps"          # {KEY: [day Yahoo was asked, today's share count / the filed one]} (split_follow.carry)
 SPLIT_CHECKS_KEY = "usSplitChecks"      # {KEY: day Yahoo was asked about a split-sized share jump} (split_follow.py)
 SEC_GAPS_NONE = (           # SEC has no such figure: settled
     "no-concept", "components-only", "not-reported", "q4-eps-underivable", "not-derivable", "no-filed-period",
-    "calendar-change", "year-recast", "no-company-facts",
+    "calendar-change", "year-recast", "no-company-facts", "pre-listing", "predecessor",
 )
-SEC_GAPS_PENDING = ("not-filed-yet", "short-history")
+SEC_GAPS_PENDING = ("filing-list-pending", "not-filed-yet", "short-history")
 SEC_GAPS_HELD = (           # SEC has a figure, or may have one, that no rule can prove: needs a person
     "conflict", "unproven", "scope-changed", "share-basis", "reviewed-row", "duplicate-quarter", "no-sec-ticker",
     "identity-mismatch", "unsupported-basis", "invalid-facts",
@@ -137,6 +144,8 @@ KEEP_QUARTERLY = 60
 SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
+ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
+PROVEN_KINDS = ("interest-review", "filed-revenue-scope", "tw-filed-revenue-quarter", "q4-recast-cycle", "filed-duplicate-period", "filed-fiscal-comparison", "filed-debt-total", "foreign-statement-attribution", "sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -158,6 +167,8 @@ KEEP_UNLISTED_DAYS = 180
 SHARE_JUMP_UP = 1.8
 SHARE_JUMP_DOWN = 0.55
 MIN_SPLIT_RATIO = 1.5
+PROVEN_MATCH = 0.01                     # a dated event is the split SEC's share counts proved before
+PROVEN_DAYS = 200                       # ... when it lies this long before the report that states it
 SPLIT_MATCH = 0.25
 # repair_split_eps: EPS must be this close to a split-factor multiple of net income / shares to be rewritten
 REPAIR_MATCH = 0.2
@@ -237,8 +248,11 @@ SECTION_KEYS = ("end", "fy", "fq", "src", "values")
 
 
 def parse_day(value):
-    if not isinstance(value, str):
-        return None
+    return _parsed(value) if isinstance(value, str) else None
+
+
+@lru_cache(1 << 16)
+def _parsed(value):
     try:
         return datetime.strptime(value, "%Y-%m-%d").date()
     except ValueError:
@@ -394,6 +408,11 @@ def parse_timeseries(payload, today, currency=None, market="US", *, explicit_uni
                     # Never mixed into a series of another currency (e.g. a USD conversion of a TWD statement)
                     if any(other_currency(kinds.get(kind) or {}, chosen) for kind in sources):
                         parsed["skipped"] += 1
+            # Yahoo stopped publishing TotalRevenue in December 2026. Its gross profit is that total less the cost of
+            # revenue, so the two lines give it back; OperatingRevenue leaves other income out and is not the same.
+            total = revenue_consistency.statement_total({"cost": row.get("costOfRevenue"), "gross": row.get("grossProfit")})
+            if row.get("revenue") is None and total is not None:
+                row["revenue"] = clean_value(total)
             # Share counts alone (e.g. every other point in a foreign currency) do not make a period
             if any(field != "dilutedShares" for field in row):
                 parsed[frequency][end] = row
@@ -629,6 +648,14 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
                         if old is not None and item["values"].get(field) is not None]
             if not overlaps or any(not annual_basis_matches(old, incoming) for old, incoming in overlaps):
                 continue
+        # A filing can explicitly state that the company has never generated
+        # revenue without printing a numeric zero. Keep that *specific* blank
+        # through a Yahoo refresh; a directly filed numeric zero remains eligible.
+        no_revenue = (target["extra"].get("recentRevenueProof") or {})
+        filed_blank = (isinstance(no_revenue, dict) and no_revenue.get("method") == "explicit-no-revenue"
+                       and target["values"].get("revenue") is None
+                       and no_revenue.get("end") == (target["extra"].get("secEnd") or target["end"])
+                       and no_revenue.get("netIncome") == target["values"].get("netIncome"))
         if official_period(target) or backfilled:
             for field in ("revenue", "netIncome"):
                 old_value, new_value = target["values"].get(field), item["values"].get(field)
@@ -639,6 +666,8 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
             # Only fill gaps; per-share fields only as a set, so EPS and share count share a basis
             per_share_free = all(target["values"].get(f) is None for f in PER_SHARE_FIELDS)
             for field, value in item["values"].items():
+                if filed_blank and field == "revenue":
+                    continue
                 if backfilled and field in PER_SHARE_FIELDS:
                     continue
                 if field in PER_SHARE_FIELDS and not per_share_free:
@@ -652,7 +681,7 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
         sources = target["extra"].get("fieldSrc") or {}
         # An amount that SEC filled (fill_us_sec_coverage.py) stays; per-share figures move as one Yahoo set
         values = {field: value for field, value in item["values"].items()
-                  if sources.get(field) != "mops"
+                  if sources.get(field) != "mops" and not (filed_blank and field == "revenue")
                   and not (field not in PER_SHARE_FIELDS and sources.get(field) == "sec")
                   and not (field == "interestExpense" and sources.get(field) == "finmind")}
         # An explicitly filled EPS belongs to one stored quarter on one net-income basis.
@@ -692,6 +721,65 @@ def revision(kind, frequency, end, field, old, new, seen):
     return {"kind": kind, "period": frequency, "end": end, "field": field, "old": old, "new": new, "seen": seen}
 
 
+def keep_filed_loss_signs(document, seen, previous=None):
+    """Protect same-basis verified cells during source refresh, even when tonight's SEC archive is unavailable."""
+    if previous and any(r.get("kind") == "sign-corrected" for r in (previous.get("quality") or {}).get("revisions") or []):
+        from filed_eps_sign import retain_previous_revisions
+        document = retain_previous_revisions(previous, document)
+    if (document and document.get("market") == "US" and
+            any(r.get("kind") == "filed-loss-sign" for r in (document.get("quality") or {}).get("revisions") or [])):
+        from filed_eps_sign import restore_document
+        document = restore_document(document, seen) or document
+    if document and any(r.get("kind") == "filed-share-unit" for r in (document.get("quality") or {}).get("revisions") or []):
+        from filed_share_units import restore
+        document = restore(document, seen) or document
+    if document and any(r.get("kind") in ("filed-quarter-scope", "filed-quarter-duration") for r in (document.get("quality") or {}).get("revisions") or []):
+        from filed_quarter_recovery import restore_refuted
+        restore_refuted(document)
+    if document and any(r.get("kind") == "filed-debt-total" for source in (document, previous or {})
+                        for r in (source.get("quality") or {}).get("revisions") or []):
+        from sec_total_debt import restore
+        document = restore(document, previous) or document
+    if document and any(r.get("kind") == "filed-duplicate-period" for source in (document, previous or {})
+                        for r in (source.get("quality") or {}).get("revisions") or []):
+        from duplicate_filed_periods import restore as restore_duplicate_periods
+        restore_duplicate_periods(document, previous)
+    if document and any(r.get("kind") == "filed-gross-review" and r.get("strictGross")
+                        for r in (document.get("quality") or {}).get("revisions") or []):
+        from sec_gross_reconcile import restore
+        restore(document)
+    if document and any(r.get("kind") == "filed-fiscal-comparison" for source in (document, previous or {})
+                        for r in (source.get("quality") or {}).get("revisions") or []):
+        from fiscal_reconcile import protect
+        protect(document, previous)
+    if document and any(r.get("kind") == "filed-revenue-scope" for source in (document, previous or {})
+                        for r in (source.get("quality") or {}).get("revisions") or []):
+        from sec_revenue_scope import protect
+        protect(document, previous)
+    if document and any(r.get("kind") == "q4-recast-cycle" for source in (document, previous or {})
+                        for r in (source.get("quality") or {}).get("revisions") or []):
+        from sec_recast_q4 import protect as protect_recast
+        protect_recast(document, previous)
+    if document and document.get("market") == "US" and any(
+            r.get("kind") in ("q4-filing-basis", "foreign-filing-basis")
+            for r in (document.get("quality") or {}).get("revisions", ())):
+        # The ordinary Yahoo merge can fill an as-reported Q4 which was explicitly
+        # rejected. Do not wait for the issuer to rotate through SEC again.
+        from filed_review_arbitration import vendor_holds
+        vendor_holds(document)
+    if document:
+        from interest_expense import protect as protect_interest
+        protect_interest(document, previous)
+    return document
+
+
+def refuted(document, frequency, end, field, value):
+    """Whether this value was taken out of the cell because SEC's own filings contradict it, with nothing to put in its place."""
+    return any(r.get("kind") in PROVEN_KINDS and r.get("new") is None and r.get("old") == value
+               and (r.get("period"), r.get("end"), r.get("field")) == (frequency, end, field)
+               for r in (document.get("quality") or {}).get("revisions") or ())
+
+
 def merge_revisions(previous, new, annual, quarterly, renamed):
     """Stored + new revisions of periods still in the file (one entry per value seen)."""
     ends = {"annual": {p["end"] for p in annual}, "quarterly": {p["end"] for p in quarterly}}
@@ -700,9 +788,20 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
         item = dict(item)
         frequency = item.get("period")
         item["end"] = (renamed.get(frequency) or {}).get(item["end"], item["end"])
-        if item["end"] not in ends.get(frequency, ()):
+        if item["end"] not in ends.get(frequency, ()) and item.get("kind") != ROW_KIND:
             continue
         identity = (item.get("kind"), frequency, item["end"], item.get("field"), item.get("new"))
+        if item.get("kind") in ("interest-review", "filed-revenue-scope", "filed-debt-total", "filed-duplicate-period", "filed-fiscal-comparison"):
+            identity += (item.get("old"), item.get("accn"))
+        if item.get("kind") in ("q4-filing-basis", "q4-recast-cycle"):
+            identity += (item.get("old"), item.get("accn"), item.get("nineMonthAccn"), item.get("restatedAccn"))
+        if item.get("kind") == "filed-gross-review":
+            identity += (item.get("old"), item.get("reason"), item.get("source"), item.get("strictGross"),
+                         item.get("currency") if item.get("strictGross") else None)
+        if item.get("kind") == "foreign-statement-attribution":
+            identity += (item.get("old"), item.get("currency"), item.get("accn"))
+        if item.get("kind") == "foreign-filing-basis":
+            identity += (item.get("old"), item.get("currency"))
         if item.get("kind") in ("restated", "basis-unrestated") and item.get("accn") and item.get("originalAccn"):
             identity += (item.get("old"), item["accn"], item.get("filed"),
                          item["originalAccn"], item.get("originalFiled"))
@@ -713,10 +812,14 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
     result.sort(key=lambda r: (str(r.get("seen")), r["period"], r["end"], str(r.get("field")), r["kind"]))
     # New opt-in SEC audit records must retain every original filed value on later
     # ordinary refreshes too. Legacy revisions (without originalAccn) keep their cap.
-    protected = [r for r in result if r.get("kind") in ("restated", "basis-unrestated") and r.get("accn") and r.get("originalAccn")]
+    def kept(r):
+        return r.get("kind") in PROVEN_KINDS or (
+            r.get("kind") in ("restated", "basis-unrestated") and r.get("accn") and r.get("originalAccn"))
+
+    protected = [r for r in result if kept(r)]
     if not protected:
         return result[-KEEP_REVISIONS:]
-    ordinary = [r for r in result if not (r.get("kind") in ("restated", "basis-unrestated") and r.get("accn") and r.get("originalAccn"))]
+    ordinary = [r for r in result if not kept(r)]
     return sorted(ordinary[-KEEP_REVISIONS:] + protected,
                   key=lambda r: (str(r.get("seen")), r["period"], r["end"], str(r.get("field")), r["kind"]))
 
@@ -921,7 +1024,31 @@ def merge_events(stored, fetched):
     return [[day, events[day]] for day in sorted(events)]
 
 
-def adjust_splits(sections, events):
+def known_splits(split):
+    """The events of a document's split block, and the splits only SEC's share counts prove (split.proven: [[filing date of
+    the report that states it, ratio]], sec_history_heal.on_one_basis) until a dated event for the same split arrives."""
+    events = [list(event) for event in split.get("events") or []]
+    return sorted(events + [[day, ratio] for day, ratio in split.get("proven") or [] if not any(
+        abs(by / ratio - 1) <= PROVEN_MATCH and 0 <= days_between(at, day) <= PROVEN_DAYS for at, by in events)])
+
+
+def split_basis(split):
+    """What a rewritten split block keeps: the day through which every period follows the splits, and proven splits."""
+    return {name: split[name] for name in ("carried", "proven") if split.get(name)}
+
+
+def followed_rows(stored, split):
+    """(day, rows) for adjust_splits: a file moved through split.carried has these (period end, share count) on that basis."""
+    day = split.get("carried") if stored["adjusted"] else None
+    return (day, {(p["end"], shares_of(p)) for kind in ("annual", "quarterly") for p in stored[kind]}) if day else None
+
+
+def _basis_day(item, followed):
+    """The day after which a split is still to be applied to the row: its own end, or the day it has been moved through."""
+    return max(item["end"], followed[0]) if followed and (item["end"], shares_of(item)) in followed[1] else item["end"]
+
+
+def adjust_splits(sections, events, followed=None):
     """
     Put share counts / EPS of periods Yahoo has not restated on the latest basis, in place.
 
@@ -929,7 +1056,8 @@ def adjust_splits(sections, events):
     some time after its end, so it misses some suffix of the split events after its end: the factor
     (product of such a suffix) that brings its share count closest to the next newer period's count
     is applied when that lands within ±25% and beats leaving it alone. Returns True if anything
-    changed.
+    changed. followed (followed_rows): rows that have moved already; next to shares issued since, a second
+    move can look closer.
     """
     usable = sorted(
         (day, ratio) for day, ratio in events
@@ -944,7 +1072,7 @@ def adjust_splits(sections, events):
     for item in entries:
         shares = shares_of(item)
         if reference is not None:
-            after = [ratio for day, ratio in usable if day > item["end"]]
+            after = [ratio for day, ratio in usable if day > _basis_day(item, followed)]
             best, best_distance = 1, abs(math.log(shares / reference))
             factor = 1
             for ratio in reversed(after):
@@ -999,7 +1127,7 @@ def reference_shares(periods, index):
     return sum(near) / len(near) if near else None
 
 
-def repair_split_eps(sections, events):
+def repair_split_eps(sections, events, followed=None):
     """
     Rewrite SEC EPS that sits on the wrong side of a split, in place. Returns the number of periods.
 
@@ -1027,7 +1155,7 @@ def repair_split_eps(sections, events):
             ratio = eps / implied
             if 1 - SPLIT_MATCH / 2 <= ratio <= 1 + SPLIT_MATCH / 2:
                 continue
-            for factor in split_factors(events, item["end"]):
+            for factor in split_factors(events, _basis_day(item, followed)):
                 if abs(ratio * factor - 1) <= REPAIR_MATCH or abs(ratio / factor - 1) <= REPAIR_MATCH:
                     new_eps = round(implied, 4) + 0.0
                     basic = values.get("epsBasic")
@@ -1079,6 +1207,9 @@ Q4_EPS_SOURCE = "sec"           # only SEC periods take a derived Q4 EPS (and on
 # Per-period column: the us-gaap concept of an epsBasic that sec_merge.fill_lp_unit_eps filled from a partnership's
 # per-unit net income (never a piece of a derived Q4: fill_q4_eps leaves such a field alone)
 EPS_BASIC_CONCEPT = "epsBasicConcept"
+# Per-period column of an older SEC period (sec_older_periods.py) whose share basis is not proven: its EPS stay blank
+BASIS_UNPROVEN = "shareBasisUnproven"
+LINE_TOTALS = "lineTotals"      # {field: "tag" or "tag+tag"} of a period, see sec_line_totals.py
 Q4_ISSUE = "q4-derived"
 DERIVED_COLUMN = "derived"      # per-period quarterly column: 1 when a value of the period was subtracted
 EPS_TOLERANCE = 0.15            # |EPS − net income / diluted shares| / |EPS| above this: the EPS disagrees with its figures
@@ -1142,6 +1273,8 @@ def fill_q4_eps(annual, quarterly):
         if item.get("src") == Q4_EPS_SOURCE:
             years.setdefault(item.get("fy"), []).append(item)
     for item in quarterly:
+        if item.get("fq") == 4 and (item.get("extra") or {}).get("filedQuarter"):
+            continue  # A newly recovered 10-Q/10-K row may only acquire directly disclosed EPS.
         if item.get("src") == Q4_EPS_SOURCE and item.get("fq") in (1, 2, 3, 4):
             quarters.setdefault((item.get("fy"), item["fq"]), []).append(item)
     filled = []
@@ -1151,6 +1284,9 @@ def fill_q4_eps(annual, quarterly):
         pieces = [_single(quarters.get((fy, number), [])) for number in (1, 2, 3)]
         if item is None or year is None:
             continue
+        extra = item.get("extra") or {}
+        if extra.get("foreignHistoryFill") or (extra.get("secFilingBasis") or {}).get("nineMonthAccn"):
+            continue  # neither proved monetary Q4 history nor a recast nine-month basis proves EPS
         from sec_restatements import BLOCKED, REASON, same_basis
         if any(piece is None for piece in pieces):
             if (year.get("extra", {}).get("secFilingBasis") or {}).get("restated"):
@@ -1166,6 +1302,8 @@ def fill_q4_eps(annual, quarterly):
             continue
         for field in Q4_EPS_FIELDS:
             if item["values"].get(field) is not None:
+                continue
+            if any((period.get("extra", {}).get("filedUnitEps") or {}).get(field) for period in (year, *pieces)):
                 continue
             if field == "epsBasic" and any(period.get("extra", {}).get(EPS_BASIC_CONCEPT)
                                            for period in (year, *pieces)):
@@ -1208,12 +1346,18 @@ def repair_q4_document(document):
         items = [
             {
                 "end": end, "fy": fys[index], "fq": fqs[index], "src": sources[index],
-                "extra": {key: block[key][index] for key in ("secFilingBasis", "secQ4EpsBlockedReason", EPS_BASIC_CONCEPT)
+                "extra": {key: block[key][index] for key in ("yearBasis", "secFilingBasis", "secQ4EpsBlockedReason", EPS_BASIC_CONCEPT, "foreignHistoryFill")
                           if isinstance(block.get(key), list) and len(block[key]) == count},
                 "values": {field: column[index] for field, column in columns.items()},
             }
             for index, end in enumerate(ends)
         ]
+        for column in ("filedQuarter", "filedUnitEps"):
+            cells = block.get(column)
+            if isinstance(cells, list) and len(cells) == count:
+                for item, cell in zip(items, cells, strict=True):
+                    if cell:
+                        item["extra"][column] = cell
         sections[name] = (block, items)
     filled = fill_q4_eps(sections["annual"][1], sections["quarterly"][1])
     if not filled:
@@ -1327,8 +1471,11 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
 
     anchors = []
     confirmed = []
+    annual_actual_ends = {}
     for item in annual:
         end = (row_actual_end(item) if prefer_sec else item["end"])
+        if prefer_sec and (item.get("extra") or {}).get("secEnd"):
+            annual_actual_ends[item["end"]] = end
         item["fy"] = fiscal_year(end)
         day = parse_day(end)
         if day is not None:
@@ -1355,6 +1502,10 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
     eligible = None if eligible_quarter_ends is None else set(eligible_quarter_ends)
     for item in quarterly:
         end = row_actual_end(item) if prefer_sec else item["end"]
+        if prefer_sec and not (item.get("extra") or {}).get("secEnd"):
+            # A fiscal year-end quarter with the same displayed date belongs to that annual
+            # filing's confirmed actual end, even when Yahoo's month-end differs by a few days.
+            end = annual_actual_ends.get(item["end"], end)
         quarter_day = parse_day(end)
         if transition_end and quarter_day > transition_end and not any(
                 transition_end < anchor[0] <= quarter_day for anchor in confirmed):
@@ -1416,13 +1567,22 @@ def reconcile(annual, quarterly):
         if item["fq"] is None or item["values"].get("revenue") is None:
             continue
         quarters = by_year.setdefault(item["fy"], {})
-        quarters[item["fq"]] = None if item["fq"] in quarters else item["values"]["revenue"]
+        quarters[item["fq"]] = None if item["fq"] in quarters else item
     for item in annual:
         total = item["values"].get("revenue")
         quarters = by_year.get(item["fy"]) or {}
-        values = [quarters.get(q) for q in (1, 2, 3, 4)]
-        if not total or any(value is None for value in values):
+        rows = [quarters.get(q) for q in (1, 2, 3, 4)]
+        if not total or None in rows:
             continue
+        values = [row["values"]["revenue"] for row in rows]
+        if (item.get("extra", {}).get("yearBasis") or {}).get("revenue") == "A-recast-annual":
+            continue
+        marker = rows[-1].get("extra", {}).get("secFilingBasis") or {}
+        if marker.get("q4Evidence"):
+            from sec_q4_repair import explained
+            ends = [r.get("extra", {}).get("secEnd") or r["end"] for r in rows]
+            if explained(marker, "revenue", total, values, ends, item.get("extra", {}).get("secEnd") or item["end"]):
+                continue
         if abs(sum(values) - total) > MISMATCH_TOLERANCE * abs(total):
             issues.add("quarter-annual-mismatch")
             # Compare adjacent quarters, not the unpaired final quarter.
@@ -1501,9 +1661,11 @@ def write_section(periods, extras, quarterly):
 
 def preserve_backfill_quality(previous, grade, annual):
     """Backfill does not authorize a daily writer to discard historical audit notes."""
+    prior = (previous or {}).get("quality") or {}
+    if "twQuarterlyRevenueReview" in prior:
+        grade["twQuarterlyRevenueReview"] = prior["twQuarterlyRevenueReview"]
     if not previous or not any(p["extra"].get("yahooAnnualBackfill") for p in annual):
         return
-    prior = previous.get("quality") or {}
     grade["issues"] = list(dict.fromkeys((prior.get("issues") or []) + grade["issues"]))
     history = list(prior.get("revisions") or [])
     history.extend(r for r in grade.get("revisions", []) if r not in history)
@@ -1665,7 +1827,8 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     info["restated"] = sum(1 for r in revised_a + revised_q if r["kind"] == "restated")
 
     events = stored["events"]
-    adjusted = adjust_splits([annual, quarterly], events)
+    followed = followed_rows(stored, (previous or {}).get("split") or {})
+    adjusted = adjust_splits([annual, quarterly], events, followed)
     if fetch_splits is not None and share_jump([annual, quarterly]):
         try:
             fetched = parse_splits(fetch_splits())
@@ -1675,8 +1838,8 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
             print(f"{key}: split events unavailable: {error}", file=sys.stderr)
         else:
             events = merge_events(events, fetched)
-            adjusted = adjust_splits([annual, quarterly], events) or adjusted
-    adjusted = repair_split_eps([annual, quarterly], events) > 0 or adjusted
+            adjusted = adjust_splits([annual, quarterly], events, followed) or adjusted
+    adjusted = repair_split_eps([annual, quarterly], events, followed) > 0 or adjusted
     adjusted = split_adjusted(adjusted, stored["adjusted"], annual + quarterly)
 
     from us_fiscal_basis import authoritative_fy_end_month, fiscal_transition
@@ -1729,7 +1892,9 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
         "fyEndMonth": end_month or 12,
         "annual": write_section(annual, stored["extras"]["annual"], False),
         "quarterly": write_section(quarterly, stored["extras"]["quarterly"], True),
-        "split": {"adjusted": adjusted, "events": events},
+        # The stored rows stay on the basis after a split no report carries yet (split_follow.carry).
+        "split": {"adjusted": adjusted, "events": events, **(
+            split_basis((previous or {}).get("split") or {}) if adjusted else {})},
         "quality": grade,
     }
     for name, value in stored["other"].items():
@@ -1754,7 +1919,10 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     elif changed:
         info["status"] = "currency-changed"
         print(f"::warning::{key}: Yahoo now reports in {parsed['detected']}, file kept in {currency}")
-    return document, info
+    if foreign_filer(document):
+        from foreign_filing_basis import retain as retain_filing_basis
+        retain_filing_basis(document, previous)
+    return keep_filed_loss_signs(document, today_iso, previous), info
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2410,8 +2578,13 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         "failures": dict(sorted(failed.items())),
         **({SEC_MARKET_ROTATION_KEY: market_rotation} if market_rotation else {}),
         **({SEC_NEW_FILES_KEY: coverage} if isinstance(coverage, dict) else {}),
+        **({"usQuarterRecovery": index["usQuarterRecovery"]} if isinstance(index.get("usQuarterRecovery"), dict) else {}),
         **({SEC_GAPS_KEY: index[SEC_GAPS_KEY]} if isinstance(index.get(SEC_GAPS_KEY), dict) else {}),
         **({SPLIT_CHECKS_KEY: index[SPLIT_CHECKS_KEY]} if isinstance(index.get(SPLIT_CHECKS_KEY), dict) else {}),
+        **({SHARE_GAPS_KEY: index[SHARE_GAPS_KEY]} if isinstance(index.get(SHARE_GAPS_KEY), dict) else {}),
+        **({OLDER_PERIODS_KEY: index[OLDER_PERIODS_KEY]} if isinstance(index.get(OLDER_PERIODS_KEY), dict) else {}),
+        **({PARENT_INCOME_KEY: index[PARENT_INCOME_KEY]} if isinstance(index.get(PARENT_INCOME_KEY), dict) else {}),
+        **({CORRECTION_RULES_KEY: index[CORRECTION_RULES_KEY]} if CORRECTION_RULES_KEY in index else {}),
         **({FOREIGN_COVERAGE_KEY: index[FOREIGN_COVERAGE_KEY]}
            if isinstance(index.get(FOREIGN_COVERAGE_KEY), dict) else {}),
         **({"currencyObservations": {k: v for k, v in sorted(observations.items()) if k in final}}

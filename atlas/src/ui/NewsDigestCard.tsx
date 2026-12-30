@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { fetchNewsDigest, newsImageUrl, newsSnapshotDisplay, staleSnapshot, type NewsDigestResult, type NewsImage } from '../report/newsDigest';
+import { fetchBarronsPause, fetchNewsDigest, newsImageUrl, newsSnapshotState, type NewsDigestResult, type NewsImage } from '../report/newsDigest';
 import './newsDigest.css';
 
 function NewsThumbnail({ image, onOpen }: { image: NewsImage; onOpen: () => void }) {
@@ -10,7 +10,7 @@ function NewsThumbnail({ image, onOpen }: { image: NewsImage; onOpen: () => void
   </button>;
 }
 
-function ImageViewer({ image, onClose }: { image: NewsImage; onClose: () => void }) {
+function ImageViewer({ image, ageLabel, onClose }: { image: NewsImage; ageLabel: string | null; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
@@ -27,6 +27,7 @@ function ImageViewer({ image, onClose }: { image: NewsImage; onClose: () => void
       <button disabled={failed} onClick={() => setZoom(n => clamp(n + .5))} aria-label="放大">＋</button>
       <button disabled={failed} onClick={reset}>重設</button><button onClick={onClose}>關閉</button>
       <span>{Math.round(zoom * 100)}%</span>
+      {ageLabel && <strong>{ageLabel}</strong>}
     </div>
     {failed ? <p className="news-viewer-error" role="status">{image.source} 截圖載入失敗，請關閉後查看其他截圖。</p> :
     <div ref={viewport} className="news-viewer-scroll" onWheel={event => setZoom(n => clamp(n + (event.deltaY < 0 ? .25 : -.25)))}
@@ -68,17 +69,38 @@ export function NewsDigestCard() {
   // Collapsed by default so the digest does not push the market cards down; the report still loads in
   // the background, so opening it is instant.
   const [open, setOpen] = useState(false);
+  const [hasOpened, setHasOpened] = useState(false);
+  const readIndex = useRef(false);
+  const [indexPause, setIndexPause] = useState<string>();
   const bodyId = useId();
   useEffect(() => {
     const controller = new AbortController();
     void fetchNewsDigest(controller.signal).then(data => {
-      if (!controller.signal.aborted) setLoad(data);
+      if (controller.signal.aborted) return;
+      if ('images' in data) {
+        readIndex.current = true;
+        setIndexPause(data.pause);
+      }
+      setLoad(data);
     }).catch(() => {
       if (!controller.signal.aborted) setLoad({ status: 'error' });
     });
     // Even if an aborted fetch resolves later, only the current attempt may update the card.
     return () => controller.abort();
   }, [attempt]);
+  // A failed or slow status file must never block the independently published news.
+  // The fallback already read the index; on a healthy digest read it once when first opened.
+  useEffect(() => {
+    if (!hasOpened || load.status !== 'ready' || readIndex.current) return;
+    const controller = new AbortController();
+    void fetchBarronsPause(controller.signal).then(message => {
+      if (!controller.signal.aborted) {
+        readIndex.current = true;
+        setIndexPause(message);
+      }
+    }).catch(() => { /* optional capture status */ });
+    return () => controller.abort();
+  }, [load.status, hasOpened]);
   const retry = () => {
     setLoad({ status: 'loading' });
     setAttempt(value => value + 1);
@@ -87,12 +109,24 @@ export function NewsDigestCard() {
   const entry = entries?.find(row => row.generatedAt === selected) ?? entries?.[0];
   const snapshots = entry?.screenshots ?? ('images' in load ? load.images : []);
   const historical = !!entry && entry.generatedAt !== entries?.[0]?.generatedAt;
+  const pause = historical ? undefined : load.status === 'ready' ? indexPause : 'pause' in load ? load.pause : undefined;
+  const [, refreshClock] = useState(0);
   const now = Date.now();
-  const images = snapshots.filter(item => newsSnapshotDisplay(item, now, historical) === 'image');
-  const hidden = snapshots.filter(item => newsSnapshotDisplay(item, now, historical) !== 'image');
+  const timed = snapshots.map(item => ({ item, ...newsSnapshotState(item, now, historical) }));
+  const images = timed.filter(({ display }) => display === 'image');
+  const hidden = timed.filter(({ display }) => display !== 'image');
+  const viewing = images.find(({ item }) => item === image);
+  // An open card or viewer can cross 36h without another render. Update only at the
+  // next local display boundary; this does not poll or repeat a network request.
+  const nextChange = open ? Math.min(...timed.map(item => item.nextChange)) : Infinity;
+  useEffect(() => {
+    if (!Number.isFinite(nextChange)) return;
+    const timer = window.setTimeout(() => refreshClock(n => n + 1), Math.max(0, nextChange - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [nextChange]);
   const latestLabel = entry ? new Date(entry.generatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '';
   return <section className={`card news-digest-card${open ? ' open' : ''}`} aria-label="華爾街新聞">
-    <h2><button type="button" className="news-digest-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(value => !value)}>
+    <h2><button type="button" className="news-digest-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => { setOpen(value => !value); setHasOpened(true); }}>
       <span>華爾街新聞</span>
       {latestLabel && <small>{latestLabel}</small>}
       <span className="news-digest-chevron" aria-hidden="true" />
@@ -111,19 +145,21 @@ export function NewsDigestCard() {
       <p role="alert">{load.status === 'summary-error' ? (images.length ? '文字摘要載入失敗，以下是可用的公開新聞截圖。' : '文字摘要載入失敗，且沒有可用的公開截圖。') : '新聞載入失敗，請稍後重試。'}</p>
       <button type="button" className="ghost-button" onClick={retry}>重新載入新聞</button>
     </> : <p role="status">{load.status === 'ready' ? '目前沒有新聞報告。' : '正在載入新聞…'}</p>}
-    {hidden.length > 0 && <ul aria-label="暫無可用的新聞截圖">{hidden.map(item => <li key={item.file}>
-      {item.source} · {newsSnapshotDisplay(item, now) === 'expired' && item.snapshot
-        ? <>快照 {new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })} · 超過 36 小時，已隱藏截圖</>
+    {(hidden.length > 0 || pause) && <ul aria-label="暫無可用的新聞截圖">
+      {pause && <li>{pause}</li>}{hidden.map(({ item, label }) => <li key={item.file}>
+      {item.source} · {label && item.snapshot
+        ? <><strong>{label}</strong> · 快照 {new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })} · 超過 36 小時，已隱藏截圖</>
         : '快照時間未核實，已隱藏截圖'}
       {' · 上次成功發布 ' + new Date(item.sentAt).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' })}
     </li>)}</ul>}
     {images.length > 0 &&
-      <div className="news-digest-images">{images.map(item => <figure key={`${entry?.generatedAt ?? 'public'}:${item.file}`}>
+      <div className="news-digest-images">{images.map(({ item, label }) => <figure key={`${entry?.generatedAt ?? 'public'}:${item.file}`}>
         <NewsThumbnail image={item} onOpen={() => setImage(item)} />
-        <figcaption>{item.source} · {item.snapshot ? '快照 ' + new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : '快照時間未提供'} {staleSnapshot(item) ? '（舊）· 截圖已過期，超過 36 小時' : ''}
-        </figcaption>
+        <figcaption>{item.source} · {label
+          ? <strong className="news-capture-age">{label}</strong>
+          : item.snapshot ? '快照 ' + new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : '快照時間未提供'}</figcaption>
       </figure>)}</div>}
     </div>
-    {image && images.includes(image) && <ImageViewer key={image.file} image={image} onClose={() => setImage(null)} />}
+    {viewing && <ImageViewer key={viewing.item.file} image={viewing.item} ageLabel={viewing.label} onClose={() => setImage(null)} />}
   </section>;
 }

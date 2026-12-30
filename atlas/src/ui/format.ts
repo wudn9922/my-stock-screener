@@ -1,5 +1,8 @@
 import { isPublishedIndex } from '../market-data/MarketProfile';
 import { worldAssetFor } from '../market-data/worldAssets';
+import { displayRounded, formatPercent } from '../../../supabase/functions/_shared/displayNumber';
+
+export { formatPercent };
 /** Display formatting shared by the site pages (zh-TW conventions, tabular numbers). */
 const priceFormats = new Map<number, Intl.NumberFormat>();
 function priceFormat(digits: number) {
@@ -27,23 +30,6 @@ export function formatHeaderChange(value: number, market: string): string {
   return taiwanHeaderChange.format(Math.abs(value) < .005 ? 0 : value);
 }
 
-/** Decimal shifts avoid binary rounding at values such as 6.85 and 0.05. */
-function displayRounded(value: number, digits: number): number {
-  const shift = (n: number, by: number) => {
-    const [mantissa, exponent = '0'] = n.toString().split('e');
-    return Number(`${mantissa}e${Number(exponent) + by}`);
-  };
-  const shifted = shift(Math.abs(value), digits);
-  if (!Number.isFinite(shifted)) return value;
-  return Math.sign(value) * shift(Math.round(shifted), -digits);
-}
-
-export function formatPercent(value: number | null | undefined, digits = 2): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  const rounded = displayRounded(value, digits) || 0;
-  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(digits)}%`;
-}
-
 export function formatCandleChange(change: number, previous: number, price: (value: number) => string): string {
   const signed = `${change > 0 ? '+' : ''}${price(change)}`;
   return `${signed} (${previous ? formatPercent(change / previous * 100) : '—'})`;
@@ -59,10 +45,14 @@ export function formatPe(value: number | null | undefined, loss: boolean): strin
   return loss ? '虧損' : formatRatio(value);
 }
 
-/** CSS tone class for a signed change; colors follow the 紅漲綠跌 / 綠漲紅跌 preference. */
-export function toneClass(value: number | null | undefined): 'up' | 'down' | 'flat' {
-  if (value === null || value === undefined || !Number.isFinite(value) || Math.abs(value) < 1e-9) return 'flat';
-  return value > 0 ? 'up' : 'down';
+/** CSS tone class for a signed change; colors follow the 紅漲綠跌 / 綠漲紅跌 preference.
+ * For a rounded percent label, pass the same precision as formatPercent so
+ * displayed zero is neutral without rounding a value used in calculations. */
+export function toneClass(value: number | null | undefined, displayDigits?: number): 'up' | 'down' | 'flat' {
+  if (value === null || value === undefined || !Number.isFinite(value)) return 'flat';
+  const shown = displayDigits === undefined ? value : displayRounded(value, displayDigits);
+  if (Math.abs(shown) < 1e-9) return 'flat';
+  return shown > 0 ? 'up' : 'down';
 }
 
 const taipeiTime = new Intl.DateTimeFormat('en-US', {
@@ -127,11 +117,21 @@ export function formatMarketVolume(shares: number | null | undefined, symbolOrMa
 
 /** A count short enough for a phone's price axis: 1.25萬, 1749萬, 3.4億. The unit is in the legend. */
 export function compactAxisCount(value: number): string {
+  return compactCount(value, false);
+}
+
+/** Table/closing-volume labels have space for grouped thousands; raw shares stay sortable. */
+export function compactShareCount(shares: number): string {
+  return compactCount(Math.trunc(shares), true);
+}
+
+function compactCount(value: number, grouped: boolean): string {
   if (!Number.isFinite(value)) return '';
   const size = Math.abs(value), yi = size >= 99_995_000;
   if (size < 10_000) return volumeNumber(value, size < 10 ? 2 : 0);
   const scaled = value / (yi ? 100_000_000 : 10_000), whole = Math.abs(scaled);
-  return Number(scaled.toFixed(whole >= 1000 ? 0 : whole >= 100 ? 1 : 2)) + (yi ? '億' : '萬');
+  const digits = whole >= 1000 ? 0 : whole >= 100 ? 1 : 2;
+  return (grouped ? volumeNumber(scaled, digits) : Number(scaled.toFixed(digits))) + (yi ? '億' : '萬');
 }
 
 /** Three digits (435萬, 45.1億): an index's volume pane must not be wider than its price labels. */

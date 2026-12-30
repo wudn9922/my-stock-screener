@@ -132,7 +132,10 @@ class DailyHolds(unittest.TestCase):
                   "bounded_followup": {"A": "validation:risk-not-in-input", "B": "validation:citation-not-in-input"}}
         self.assertEqual(m.analysis_outcome(counts), "bounded-followup")
         self.assertIn("A: validation:risk-not-in-input", m.validation_skip_summary(counts))
-        for extra in ({"attempted": 19}, {"written": 0}, {"failed": 4},
+        self.assertEqual(m.analysis_outcome(counts | {"attempted": 8, "written": 5}), "bounded-followup")
+        self.assertEqual(m.analysis_outcome(counts | {"attempted": 40, "failed": 5, "capacity_failed": 0,
+                                                     "bounded_followup": dict.fromkeys("ABCDE")}), "failed")
+        for extra in ({"attempted": 8, "written": 0}, {"written": 0}, {"failed": 4},
                       {"bounded_followup": {"A": "a", "B": "b", "C": "c"}, "failed": 4},
                       {"validation_skips": dict.fromkeys("CDE")}):
             self.assertEqual(m.analysis_outcome(counts | extra), "failed")

@@ -83,7 +83,7 @@ function KeyCard({ tile, view, currency }: { tile: KeyTile; view: FinancialsView
     <li className="fin-key-tile" title={tile.value === null ? (tile.reason ?? undefined) : undefined}>
       <div className="fin-key-top">
         <span className="fin-key-label">{tile.label}</span>
-        {tile.basis === 'derived' && <span className="fin-chip basis">推算</span>}
+        {(tile.doubtful || tile.basis === 'derived') && <span className={`fin-chip ${tile.doubtful ? 'warn' : 'basis'}`}>{tile.doubtful ? '可能不準' : '推算'}</span>}
       </div>
       {tile.value === null ? (
         <>

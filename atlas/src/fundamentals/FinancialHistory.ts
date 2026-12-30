@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { reportUrl } from '../report/loadReport';
 import { INDEX_SYMBOL_REGEX, TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
+import { onAdsBasis } from './usAds';
 
 /**
  * Per-symbol statement history (`report/financials/<KEY>.json`, written by atlas/scripts/build_financials.py
@@ -13,7 +14,9 @@ import { INDEX_SYMBOL_REGEX, TAIWAN_SYMBOL_REGEX } from '../market-data/MarketPr
  * YoY…) are not in the file: financialMetrics.ts computes them in one place.
  */
 
-/** Canonical raw fields (amounts in the statement currency, EPS per share, capex as a positive outflow). */
+/** Canonical raw fields (amounts in statement currency; EPS per share).
+ * CapEx outflows are positive at the source; Taiwan single-quarter YTD differences can be negative.
+ */
 export const RAW_FIELDS = [
   'revenue',
   'costOfRevenue',
@@ -105,6 +108,9 @@ export interface SecIncomeFiling {
   filedAt?: string;
 }
 
+/** doubtful: net income over the quarter's own shares says something else. */
+export type Q4EpsDifference = 'plain' | 'doubtful';
+
 export interface FinancialSeries {
   /** Period end dates, ascending (YYYY-MM-DD). */
   end: string[];
@@ -115,6 +121,14 @@ export interface FinancialSeries {
   epsFiled?: (string | null)[];
   /** Field overrides to the row source (e.g. an annual Yahoo null fill in an SEC row). */
   fieldSrc?: Partial<Record<RawField, PeriodSource>>[];
+  /** The period's revenue is a bank's net interest + noninterest income (atlas/scripts/sec_bank_revenue.py); it tags no total. */
+  bankRevenue?: boolean[];
+  /** Filed gross cannot be reconstructed from mixed/unverified lines; keep a blank blank. */
+  grossReview?: ('unverified' | 'revenue-unverified' | 'basis-unverified' | null)[];
+  grossNotApplicable?: boolean;
+  grossCostHeld?: boolean[];
+  /** The period's EPS is its continuing + discontinued EPS (atlas/scripts/sec_line_totals.py); the filing tags no total. */
+  addedEps?: boolean[];
   /** Fiscal year as written by the builder (labels are recomputed by financialMetrics.ts). */
   fy: (number | null)[];
   /** Fiscal quarter as written by the builder; all null for annual periods. */
@@ -125,6 +139,12 @@ export interface FinancialSeries {
   src: PeriodSource[];
   /** Per-period EPS grade and filing dates; absent in files written before grading. */
   epsQuality?: (EpsQuality | null)[];
+  /** Co-filed comparison for a single pair of revenue cells. */
+  revenueComparison?: ({ end: string; baseEnd: string; value: number; stored: number; comparable: number } | null)[];
+  /** Field holds and the revenue presentation of earlier periods. */
+  yearBasis?: (Partial<Record<'revenue' | 'revenueScope' | 'netIncome' | 'epsDiluted', string>> | null)[];
+  /** The fourth quarter's EPS is the year minus the first three quarters, not a figure of the company (markQ4Difference). */
+  q4EpsDifference?: (Q4EpsDifference | null)[];
   values: Record<RawField, (number | null)[]>;
 }
 
@@ -145,7 +165,8 @@ export interface FinancialHistory {
   fyEndMonth: number | null;
   annual: FinancialSeries;
   quarterly: FinancialSeries;
-  split: { adjusted: boolean; events: { date: string; ratio: number }[] };
+  /** carried: every period is already on the share basis after the splits through this day (split_follow.py). */
+  split: { adjusted: boolean; events: { date: string; ratio: number }[]; carried?: string };
   /** Taiwan stock dividend (配股) events; null when the file has no such block (adjusted EPS stays unavailable). */
   stockDividends: StockDividendEvent[] | null;
   /** Taiwan capital reductions (減資); null when the file has no such block (nothing is restated for them). */
@@ -160,6 +181,19 @@ export interface FinancialHistory {
     /** Values the builder saw change (restated) or kept from SEC over a differing Yahoo value; newest last. */
     revisions: Revision[];
   };
+  /** Older annual years under another accounting standard or currency, newest section first; absent without any. */
+  earlier?: EarlierYears[];
+}
+
+/**
+ * One block of `earlier` (atlas/scripts/foreign_breaks.py): years that must never be compared with the ones after them.
+ * They are a history of their own, in the currency they were filed in, so nothing that reads `annual` sees them.
+ */
+export interface EarlierYears {
+  /** What differs from the years right after this block. */
+  changed: ('standard' | 'currency')[];
+  standard: 'ifrs' | 'us-gaap';
+  history: FinancialHistory;
 }
 
 /** 1 ADR = `epsFactor` ordinary shares: the EPS in this file is per ADR (SEC per-share EPS × epsFactor). */
@@ -291,6 +325,9 @@ function parseTwSplits(value: unknown): TwSplitEvent[] | null {
   });
 }
 
+/** `revenueConcept` of a computed bank revenue. */
+const BANK_REVENUE = 'InterestIncomeExpenseNet+NoninterestIncome';
+
 const arrayOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const recordOf = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -320,7 +357,7 @@ function parseQuality(value: unknown): EpsQuality | null {
   return Object.keys(out).length > 0 ? out : null;
 }
 
-export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
+export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false): FinancialSeries {
   const block = recordOf(raw);
   const ends = arrayOf(block.end);
   const fy = arrayOf(block.fy);
@@ -334,6 +371,8 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   const fieldSources = Array.isArray(block.fieldSrc) ? block.fieldSrc : null;
   const incomeFilings = kind === 'quarterly' && Array.isArray(block.secIncomeFiling) && block.secIncomeFiling.length === ends.length
     ? block.secIncomeFiling : null;
+  const revenueConcepts = Array.isArray(block.revenueConcept) ? block.revenueConcept : null;
+  const lineTotals = Array.isArray(block.lineTotals) ? block.lineTotals : null;
   const rawValues = recordOf(block.values);
   const columns = RAW_FIELDS.map((field) => arrayOf(rawValues[field]));
   const byEnd = new Map<string, number>();
@@ -344,6 +383,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   });
   const order = [...byEnd.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(-MAX_PERIODS[kind]);
   const out = emptySeries();
+  if (noGross) out.grossNotApplicable = true;
   for (const [end, index] of order) {
     out.end.push(end);
     if (secEnds) (out.secEnd ??= []).push(validDateOnly(secEnds[index]));
@@ -356,6 +396,33 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
             (source === 'issuer' && (field === 'epsBasic' || field === 'epsDiluted'))) sources[field] = source;
       }
       (out.fieldSrc ??= []).push(sources);
+    }
+    if (Array.isArray(block.grossReview)) {
+      const review = recordOf(block.grossReview[index]);
+      const category = review.category;
+      (out.grossReview ??= []).push(category === 'unverified' || category === 'revenue-unverified' || category === 'basis-unverified' ? category : null);
+      (out.grossCostHeld ??= []).push(category === 'basis-unverified' && arrayOf(review.held).includes('costOfRevenue'));
+    }
+    if (revenueConcepts) (out.bankRevenue ??= []).push(revenueConcepts[index] === BANK_REVENUE);
+    if (lineTotals) {
+      const added = recordOf(lineTotals[index]);
+      (out.addedEps ??= []).push([added.epsBasic, added.epsDiluted].some((tags) => typeof tags === 'string' && tags.includes('+')));
+    }
+    if (Array.isArray(block.revenueComparison) && block.revenueComparison.length === ends.length) {
+      const proof = recordOf(block.revenueComparison[index]);
+      const current = validDateOnly(proof.end), baseEnd = validDateOnly(proof.baseEnd);
+      const value = finiteOrNull(proof.value), stored = finiteOrNull(proof.stored), comparable = finiteOrNull(proof.comparable);
+      (out.revenueComparison ??= []).push(current && baseEnd && value !== null && stored !== null && comparable !== null && comparable > 0
+        ? { end: current, baseEnd, value, stored, comparable } : null);
+    }
+    if (Array.isArray(block.yearBasis) && block.yearBasis.length === ends.length) {
+      const mark = recordOf(block.yearBasis[index]);
+      const fields: Partial<Record<'revenue' | 'revenueScope' | 'netIncome' | 'epsDiluted', string>> = {};
+      for (const key of ['revenue', 'revenueScope', 'netIncome', 'epsDiluted'] as const) {
+        const reason = mark[key];
+        if (typeof reason === 'string' && reason) fields[key] = reason;
+      }
+      (out.yearBasis ??= []).push(fields.revenue || fields.revenueScope || fields.netIncome || fields.epsDiluted ? fields : null);
     }
     const year = finiteOrNull(fy[index]);
     out.fy.push(year !== null && Number.isInteger(year) ? year : null);
@@ -393,12 +460,8 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
         && raw.form === '10-Q' && actual && filed && filed === raw.filed && filed >= actual && cik && accession;
       (out.secIncomeFiling ??= []).push(verified ? { cik, accession, filed, filedAt } : null);
     }
-    RAW_FIELDS.forEach((field, column) => {
-      let value = finiteOrNull(columns[column]![index]);
-      // Capex is stored as a positive outflow; a stray sign must not inflate free cash flow.
-      if (field === 'capex' && value !== null) value = Math.abs(value);
-      out.values[field].push(value);
-    });
+    // Preserve signed cash-flow differences for aggregation. Period metrics decide applicability.
+    RAW_FIELDS.forEach((field, column) => out.values[field].push(finiteOrNull(columns[column]![index])));
   }
   return out;
 }
@@ -492,6 +555,61 @@ function markHistoricalStatement(history: FinancialHistory, raw: unknown, kind: 
   });
 }
 
+/**
+ * US fourth quarters whose diluted EPS is the year minus the first three quarters and nothing else. Same rules and
+ * limits as derived_eps() and doubtful() in atlas/scripts/fill_us_q4_eps.py, which replaces them by the filed values.
+ */
+function markQ4Difference(history: FinancialHistory, file: { quarterly: unknown; quality: unknown; q4EpsSources: unknown; secQ4EpsFacts: unknown }): void {
+  const block = recordOf(file.quarterly);
+  const { quarterly, annual } = history;
+  const stored = new Map(arrayOf(block.end).map((end, index) => [end, index]));
+  const corrected = new Set(arrayOf(recordOf(file.quality).revisions).map(recordOf)
+    .flatMap((item) => (item.period === 'quarterly' && item.field === 'epsDiluted' ? [item.end] : [])));
+  const marks = quarterly.end.map((end, index): Q4EpsDifference | null => {
+    const at = stored.get(end), eps = quarterly.values.epsDiluted[index] ?? null, fiscal = quarterly.fy[index] ?? null;
+    if (quarterly.yearBasis?.[index]?.epsDiluted || at === undefined || eps === null || fiscal === null || quarterly.fq[index] !== 4) return null;
+    const noted = (name: string) => arrayOf(block[name])[at];
+    if (noted('derived') !== 1 || recordOf(noted('epsQuality')).epsDiluted !== 'Y' || corrected.has(end) ||
+        ['epsFiling', 'epsClass', 'fieldSrc'].some((name) => Object.keys(recordOf(noted(name))).length > 0) ||
+        recordOf(file.q4EpsSources)[end] !== undefined || recordOf(recordOf(file.secQ4EpsFacts)[end]).epsDiluted !== undefined) return null;
+    const year = annual.fy.indexOf(fiscal);
+    const quarters = [1, 2, 3].map((fq) => quarterly.fy.findIndex((value, i) => value === fiscal && quarterly.fq[i] === fq));
+    if (year < 0 || annual.fy.lastIndexOf(fiscal) !== year || quarters.includes(-1)) return null;
+    if (annual.yearBasis?.[year]?.epsDiluted || quarters.some(i => quarterly.yearBasis?.[i]?.epsDiluted)) return null;
+    const rest = (field: 'epsDiluted' | 'dilutedShares', times: number) => {
+      const values = [annual.values[field][year] ?? null, ...quarters.map((i) => quarterly.values[field][i] ?? null)];
+      return values.reduce((sum, value, i) => (sum === null || value === null ? null : i ? sum - value : value * times), 0);
+    };
+    const difference = rest('epsDiluted', 1);
+    if (difference === null || Math.abs(difference - eps) >= 0.0006) return null;
+    const shares = rest('dilutedShares', 4), income = quarterly.values.netIncome[index] ?? null;
+    return shares !== null && shares > 0 && income !== null && Math.abs(income / shares - eps) > Math.max(0.02, 0.05 * Math.abs(eps))
+      ? 'doubtful' : 'plain';
+  });
+  if (marks.some(Boolean)) quarterly.q4EpsDifference = marks;
+}
+
+function parseEarlier(value: unknown, file: FinancialHistory): EarlierYears[] {
+  let next = file.annual.end[0], currency = file.currency;
+  return arrayOf(value).flatMap((item): EarlierYears[] => {
+    const raw = recordOf(item);
+    const changed = (['standard', 'currency'] as const).filter((what) => arrayOf(raw.changed).includes(what));
+    const standard = raw.standard === 'ifrs' || raw.standard === 'us-gaap' ? raw.standard : null;
+    const annual = parseSeries(raw.annual, 'annual', file.annual.grossNotApplicable === true || raw.grossProfitNotApplicable === true);
+    const own = typeof raw.currency === 'string' && /^[A-Z]{3}$/.test(raw.currency) ? raw.currency : null;
+    // A block that a rebuild of the file has overtaken says nothing true any more
+    if (!standard || !own || !changed.length || !next || !annual.end.length || annual.end.at(-1)! >= next ||
+        changed.includes('currency') === (own === currency)) return [];
+    next = annual.end[0]!;
+    currency = own;
+    return [{ changed, standard, history: {
+      ...file, currency: own, annual, quarterly: parseSeries(null, 'quarterly'),
+      split: { adjusted: true, events: [] },      // EPS is on today's share basis or blank
+      quality: { level: null, annualYears: annual.end.length, quarters: 0, issues: [], revisions: [] },
+    } }];
+  });
+}
+
 const historySchema = z
   .object({
     version: z.unknown().optional(),
@@ -499,6 +617,7 @@ const historySchema = z
     market: z.unknown().optional(),
     currency: optionalText,
     foreignReporter: z.unknown().optional(),
+    grossProfitNotApplicable: z.unknown().optional(),
     adrRatio: z.unknown().optional(),
     generatedAt: optionalText,
     checkedAt: optionalText,
@@ -507,11 +626,13 @@ const historySchema = z
     annual: z.unknown().optional(),
     quarterly: z.unknown().optional(),
     q4EpsSources: z.unknown().optional(),
+    secQ4EpsFacts: z.unknown().optional(),
     split: z.unknown().optional(),
     stockDividends: z.unknown().optional(),
     capitalReductions: z.unknown().optional(),
     twSplits: z.unknown().optional(),
     quality: z.unknown().optional(),
+    earlier: z.unknown().optional(),
   })
   .transform((raw) => {
     const symbol = (raw.symbol ?? '').toUpperCase();
@@ -535,8 +656,8 @@ const historySchema = z
       checkedAt: validDate(raw.checkedAt),
       source: raw.source,
       fyEndMonth: month !== null && Number.isInteger(month) && month >= 1 && month <= 12 ? month : null,
-      annual: parseSeries(raw.annual, 'annual'),
-      quarterly: parseSeries(raw.quarterly, 'quarterly'),
+      annual: parseSeries(raw.annual, 'annual', raw.grossProfitNotApplicable === true),
+      quarterly: parseSeries(raw.quarterly, 'quarterly', raw.grossProfitNotApplicable === true),
       split: {
         adjusted: split.adjusted === true,
         events: arrayOf(split.events).flatMap((event) => {
@@ -545,6 +666,7 @@ const historySchema = z
           const ratio = finiteOrNull(pair[1]);
           return date && ratio !== null && ratio > 0 ? [{ date, ratio }] : [];
         }),
+        ...(split.adjusted === true && validDate(split.carried) ? { carried: validDate(split.carried)! } : {}),
       },
       stockDividends: parseStockDividends(raw.stockDividends),
       capitalReductions: parseCapitalReductions(raw.capitalReductions),
@@ -561,6 +683,8 @@ const historySchema = z
         revisions: parseRevisions(quality.revisions),
       },
     };
+    const earlier = raw.earlier && history.foreignReporter ? parseEarlier(raw.earlier, history) : [];
+    if (earlier.length) history.earlier = earlier;
     if (market === 'US' && history.currency === 'USD' && !history.foreignReporter) {
       if (raw.q4EpsSources) markHistoricalQ4(history, raw.q4EpsSources);
       if (!history.split.adjusted && !history.split.events.length) {
@@ -568,7 +692,8 @@ const historySchema = z
         markHistoricalStatement(history, raw.annual, 'annual');
       }
     }
-    return history;
+    if (market === 'US') markQ4Difference(history, raw as Parameters<typeof markQ4Difference>[1]);
+    return onAdsBasis(history);
   });
 
 /**

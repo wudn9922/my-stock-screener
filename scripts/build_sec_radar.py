@@ -20,7 +20,6 @@ import re
 import sys
 import time
 import urllib.error
-import urllib.request
 import zlib
 from research_io import ROOT, SourceError, meta, read, stamp, universe, write
 from research_store import MarketStore
@@ -28,8 +27,8 @@ from sec_daily_index import company_rows
 
 sys.path.insert(0, str(ROOT / "atlas/scripts"))
 from seed_financials_sec import parse_ticker_map, TICKERS_URL
-from sec_client import MIN_INTERVAL, resolve_user_agent, sec_request
-from sec_edgar_throttle import ArchivesThrottle, REQUEST_GAP_SECONDS, identified_agent
+from sec_client import MIN_INTERVAL, sec_request
+from sec_edgar_throttle import ArchivesThrottle, REQUEST_GAP_SECONDS, configured_agent
 
 ITEMS = {
     "1.01": ("agreement", "重大正式協議"),
@@ -76,15 +75,11 @@ def cooldown_seconds(exc, retries, limited):
 
 
 class SecHttp:
-    def __init__(self, state, opener=urllib.request.urlopen, sleeper=time.sleep):
-        self.state, self.opener, self.sleep, self.last = state, opener, sleeper, 0
-        if not os.environ.get("SEC_USER_AGENT", "").strip():
-            raise ValueError(
-                "SEC_USER_AGENT is required; no fallback identity is permitted"
-            )
-        self.agent = resolve_user_agent(os.environ)
-        self.agent = identified_agent(self.agent)
-        self.throttle = ArchivesThrottle()
+    def __init__(self, state, opener=None, sleeper=time.sleep):
+        self.state, self.sleep, self.last = state, sleeper, 0
+        self.agent = configured_agent()
+        self.throttle = ArchivesThrottle.network() if opener is None else ArchivesThrottle()
+        self.opener = opener or self.throttle.opener(self.agent)
         self.successful = 0
         self.retries = 0
         self.deadline = None
@@ -108,15 +103,16 @@ class SecHttp:
                     self.successful += 1
                     return body
             except urllib.error.HTTPError as exc:
-                if exc.code == 404:
+                instructed_wait = "Retry-After" in (exc.headers or {})
+                if exc.code == 404 and not instructed_wait:
                     raise NotPublished("SEC HTTP 404") from exc
-                if exc.code not in (403, 429):
+                if exc.code not in (403, 429) and not instructed_wait:
                     raise SourceError(f"SEC HTTP {exc.code}") from exc
                 endpoint = ("daily-index" if "/daily-index/" in url else "submissions" if "/submissions/" in url
                             else "ticker-map" if url == TICKERS_URL else "filing")
                 print(f"SEC {endpoint}: HTTP {exc.code}", flush=True)
-                limited = exc.code == 429
-                if not limited:
+                limited = exc.code == 429 or (exc.code != 403 and instructed_wait)
+                if exc.code == 403 and not limited:
                     # SEC also answers 403 when its fair-access threshold is exceeded.
                     try:
                         limited = b"rate threshold exceeded" in exc.read(8192).lower()

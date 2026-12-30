@@ -17,8 +17,6 @@ import { marketProxyAccess, type MarketProxyAccess } from './marketProxyAccess';
 export const LIVE_EXTENDED_INTERVAL_MS = 60_000;
 export const LIVE_EXTENDED_SOURCE = 'Yahoo 延遲行情';
 const US = getMarketProfile();
-/** Same tolerance as selectExtendedQuote for timestamps slightly ahead of the local clock. */
-const FUTURE_TOLERANCE_SECONDS = 300;
 
 export interface LiveExtendedQuote extends Partial<Record<ExtendedMode, ExtendedPrice>> {
   symbol: string;
@@ -55,7 +53,7 @@ const chartSchema = z.object({
         postMarketTime: z.number().int().positive().optional().catch(undefined),
       }),
       timestamp: z.array(z.number().int().positive()).catch([]),
-      indicators: z.object({ quote: z.array(z.object({ open: series.optional(), high: series.optional(), low: series.optional(), close: series.optional(), volume: series.optional() })).catch([]) }),
+      indicators: z.object({ quote: z.array(z.object({ open: series.optional(), high: series.optional(), low: series.optional(), close: series.optional(), volume: series.optional() })).catch([]) }).optional(),
     })).min(1),
   }),
 });
@@ -73,15 +71,25 @@ export function extendedFromChart(raw: unknown, symbol: string, retrievedAt: num
   const result = parsed.data.chart.result[0]!;
   if (result.meta.symbol.trim().toUpperCase() !== symbol) return null;
   const times = result.timestamp;
-  const bars = result.indicators.quote[0];
+  const bars = result.indicators?.quote[0];
   const references: Partial<Record<ExtendedMode, ExtendedPrice>> = {};
   const canReference = result.meta.hasPrePostMarketData && result.meta.dataGranularity === '1m'
     && result.meta.exchangeTimezoneName === US.timezone;
-  const latest = retrievedAt + FUTURE_TOLERANCE_SECONDS;
   const value: LiveExtendedQuote = { symbol, retrievedAt };
-  const current = times.filter((time) => time <= latest);
-  // Only the response's latest New York trading date counts (an older session is the snapshot's job).
-  const newestDate = current.length ? sessionDate(Math.max(...current), US) : undefined;
+  // Before the first minute print Yahoo can already provide a dated session quote.
+  // Choose the NY day from both sources, not yesterday's bars alone. Only an
+  // observed price in its own exchange window can advance that day.
+  const lastBarTime = times.reduce((last, at) => at <= retrievedAt && at > last ? at : last, 0);
+  const meta: Partial<Record<ExtendedMode, ExtendedPrice>> = {};
+  let latestTime = lastBarTime;
+  for (const mode of ['pre', 'post'] as const) {
+    const price = mode === 'pre' ? result.meta.preMarketPrice : result.meta.postMarketPrice;
+    const time = mode === 'pre' ? result.meta.preMarketTime : result.meta.postMarketTime;
+    if (!positive(price) || !time || time > retrievedAt || extendedWindowAt(time, calendar)?.mode !== mode) continue;
+    meta[mode] = { price, asOf: time, source: LIVE_EXTENDED_SOURCE };
+    latestTime = Math.max(latestTime, time);
+  }
+  const newestDate = latestTime ? sessionDate(latestTime, US) : undefined;
   const windows = newestDate ? extendedWindowsFor(newestDate, calendar) : [];
   for (let i = times.length - 1; i >= 0; i--) {
     const time = times[i]!, price = bars?.close?.[i], traded = bars?.volume?.[i];
@@ -99,12 +107,8 @@ export function extendedFromChart(raw: unknown, symbol: string, retrievedAt: num
     }
   }
   for (const mode of ['pre', 'post'] as const) {
-    if (value[mode]) continue;
-    const price = mode === 'pre' ? result.meta.preMarketPrice : result.meta.postMarketPrice;
-    const time = mode === 'pre' ? result.meta.preMarketTime : result.meta.postMarketTime;
-    if (!positive(price) || !time || time > latest || extendedWindowAt(time, calendar)?.mode !== mode) continue;
-    if (newestDate && sessionDate(time, US) !== newestDate) continue;
-    value[mode] = { price, asOf: time, source: LIVE_EXTENDED_SOURCE };
+    const quote = meta[mode];
+    if (!value[mode] && quote && sessionDate(quote.asOf, US) === newestDate) value[mode] = quote;
   }
   for (const mode of ['pre', 'post'] as const) {
     const ref = references[mode];

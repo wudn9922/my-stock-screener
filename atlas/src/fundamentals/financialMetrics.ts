@@ -37,16 +37,20 @@ export interface MetricResult {
   notes: string[];
   /** Why the value is null, when it is. */
   reason?: string;
+  /** Why the source itself has no such figure (explainView); also inside `reason`. */
+  why?: string;
   /** Effective tax rate below 0% or above 60%: shown as is but flagged. */
   abnormal?: boolean;
   /** Which operating income line an OI-based metric used. */
   oiField?: 'operatingIncomeReported' | 'operatingIncome';
-  /** EPS only: the value on today's share basis (追溯調整); year-over-year and CAGR compare these. */
+  /** Comparison override for share adjustments and incompatible fiscal-year fields. */
   comparable?: number | null;
   /** EPS only, when `value` is the restated figure: the reported (公告) EPS behind it. */
   reported?: number | null;
   /** Source of the directly used diluted EPS (of the original input when this metric is adjusted). */
   epsDisclosure?: EpsDisclosure;
+  /** EPS only: the year minus three quarters, and another calculation says something clearly different. */
+  doubtful?: boolean;
 }
 
 export interface MetricContext {
@@ -269,6 +273,7 @@ function result(
     notes: extra.notes ?? [],
     ...(extra.reason ? { reason: extra.reason } : {}),
     ...(extra.abnormal ? { abnormal: true } : {}),
+    ...(extra.doubtful ? { doubtful: true } : {}),
     ...(extra.oiField ? { oiField: extra.oiField } : {}),
     ...(extra.comparable !== undefined ? { comparable: extra.comparable } : {}),
     ...(extra.reported !== undefined ? { reported: extra.reported } : {}),
@@ -308,10 +313,16 @@ export const raw = (field: RawField) => (ctx: MetricContext, index: number) => {
     ? missing(FIELD_LABELS[field], [], `缺${FIELD_LABELS[field]}`)
     : result(value, `財報原始數字（${FIELD_LABELS[field]}）`, []);
 };
-export const revenue = raw('revenue');
+/** revenueScope of Taiwan insurers' quarters under IFRS 17 (recent_tw_insurance.py). */
+const INSURANCE_SCOPE = 'ifrs17-insurance';
+const INSURANCE_NOTE = '2026 年起適用保險合約新準則（IFRS 17），這裡是「保險收入」，和以前的營收算法不同，不直接比較';
+export const revenue = (ctx: MetricContext, index: number): MetricResult => {
+  const value = raw('revenue')(ctx, index);
+  return value.value !== null && ctx.series.yearBasis?.[index]?.revenueScope === INSURANCE_SCOPE
+    ? { ...value, notes: [...value.notes, INSURANCE_NOTE] } : value;
+};
 export const netIncome = raw('netIncome');
 export const operatingCashFlow = raw('operatingCashFlow');
-export const capex = raw('capex');
 export const cash = raw('cash');
 
 /** Reasons a gross profit cannot be shown; the UI prints them under the dash. */
@@ -323,6 +334,9 @@ export const GROSS_NOT_SEPARATE = '財報未單獨列示營業成本／毛利';
  * of the cost-of-revenue fallback. A derived value below zero is not adopted, like the cost fallback.
  */
 export function grossProfit(ctx: MetricContext, index: number): MetricResult {
+  if (ctx.series.grossNotApplicable) return missing(FIELD_LABELS.grossProfit, [], GROSS_NOT_APPLICABLE);
+  if (ctx.series.grossReview?.[index] === 'unverified' ||
+      (ctx.series.grossReview?.[index] === 'basis-unverified' && at(ctx, 'grossProfit', index) === null)) return missing(FIELD_LABELS.grossProfit, [], '無法證明營收與成本為同份、同口徑的申報');
   const reported = at(ctx, 'grossProfit', index);
   if (reported !== null) return result(reported, `財報原始數字（${FIELD_LABELS.grossProfit}）`, []);
   const sales = at(ctx, 'revenue', index);
@@ -343,6 +357,7 @@ export function grossProfit(ctx: MetricContext, index: number): MetricResult {
 
 /** Cost of revenue stays raw in history; this display value may use a conservative same-period fallback. */
 export function costOfRevenue(ctx: MetricContext, index: number): MetricResult {
+  if (ctx.series.grossCostHeld?.[index]) return missing(FIELD_LABELS.costOfRevenue, [], '申報營運範圍或幣別待核對，不反推成本');
   const reported = at(ctx, 'costOfRevenue', index);
   if (reported !== null) return result(reported, `財報原始數字（${FIELD_LABELS.costOfRevenue}）`, []);
   const sales = at(ctx, 'revenue', index);
@@ -415,6 +430,7 @@ export function eps(ctx: MetricContext, index: number): MetricResult {
     comparable: restated,
     reported: reported.value,
     epsDisclosure: reported.epsDisclosure,
+    doubtful: reported.doubtful,
   });
 }
 
@@ -423,6 +439,9 @@ export function epsReported(ctx: MetricContext, index: number): MetricResult {
   return reportedEps(ctx, index);
 }
 
+const DIFFERENCE_Q4_NOTE = '還沒取得公司公布的第四季 EPS，先用全年減前三季推算，可能差一兩美分';
+const DOUBTFUL_Q4_NOTE = '這格可能不準：還沒取得公司公布的第四季 EPS，先用全年減前三季推算，但和「淨利 ÷ 股數」的結果差距偏大。會優先改用公司公布的數字';
+
 function reportedEps(ctx: MetricContext, index: number): MetricResult {
   const diluted = at(ctx, 'epsDiluted', index);
   if (diluted !== null) {
@@ -430,6 +449,13 @@ function reportedEps(ctx: MetricContext, index: number): MetricResult {
     const epsDisclosure = quality?.epsDilutedSource
       ? { source: quality.epsDilutedSource, end: quality.epsDilutedEnd ?? null }
       : undefined;
+    const difference = ctx.kind === 'quarterly' ? ctx.series.q4EpsDifference?.[index] : null;
+    if (difference)
+      return result(diluted, '全年稀釋 EPS − 前三季稀釋 EPS', [input(FIELD_LABELS.epsDiluted, diluted, 'eps')], {
+        basis: 'derived',
+        notes: [difference === 'doubtful' ? DOUBTFUL_Q4_NOTE : DIFFERENCE_Q4_NOTE],
+        doubtful: difference === 'doubtful',
+      });
     return result(diluted, '稀釋 EPS', [input(FIELD_LABELS.epsDiluted, diluted, 'eps')], { epsDisclosure });
   }
   const basic = at(ctx, 'epsBasic', index);
@@ -462,6 +488,8 @@ export const comparableValues = (results: readonly MetricResult[]): (number | nu
 
 /** Gross profit ÷ revenue; without gross profit, (revenue − cost of revenue) ÷ revenue. Revenue ≤ 0 → null. */
 export function grossMargin(ctx: MetricContext, index: number): MetricResult {
+  if (ctx.series.grossNotApplicable) return missing('毛利 ÷ 營收', [], GROSS_NOT_APPLICABLE);
+  if (ctx.series.grossReview?.[index]) return missing('毛利 ÷ 營收', [], '同期間營收、成本或毛利仍待核對');
   const sales = at(ctx, 'revenue', index);
   const gross = at(ctx, 'grossProfit', index);
   const cost = at(ctx, 'costOfRevenue', index);
@@ -547,13 +575,32 @@ export function effectiveTaxRate(ctx: MetricContext, index: number): MetricResul
 
 // ------------------------------------------------------------------ cash flow
 
-/** Operating cash flow − capex (capex stored as a positive outflow). */
+export const CAPEX_YTD_DECLINED = '累計數下降，單季無法拆分';
+const reportedCapex = raw('capex');
+
+/** A negative Taiwan YTD delta is useful for aggregate reconciliation, not standalone spending. */
+export function capex(ctx: MetricContext, index: number): MetricResult {
+  const value = at(ctx, 'capex', index);
+  if (value !== null && value < 0) {
+    const end = ctx.series.end[index]!;
+    const source = ctx.series.fieldSrc?.[index]?.capex ?? ctx.series.src[index];
+    const ytdDifference = ctx.market === 'TW' && ctx.kind === 'quarterly' &&
+      (source === 'finmind' || source === 'mops') && (ctx.series.fq[index] ?? fiscalQuarterOf(end, 12)) > 1;
+    const reason = ytdDifference ? CAPEX_YTD_DECLINED : '資本支出正負號未確認';
+    return missing(FIELD_LABELS.capex, [], reason);
+  }
+  return reportedCapex(ctx, index);
+}
+
+/** Operating cash flow − interpretable standalone spending (quarter or full fiscal year). */
 export function freeCashFlow(ctx: MetricContext, index: number): MetricResult {
   const ocf = at(ctx, 'operatingCashFlow', index);
-  const spend = at(ctx, 'capex', index);
+  const capexResult = capex(ctx, index);
+  const spend = capexResult.value;
   const yahoo = at(ctx, 'fcfYahoo', index);
   const formula = '營業現金流 − 資本支出';
   const inputs = [input('營業現金流', ocf), input('資本支出', spend)];
+  if (spend === null && capexResult.reason && at(ctx, 'capex', index) !== null) return missing(formula, inputs, capexResult.reason);
   if (ocf === null || spend === null) return missing(formula, inputs, ocf === null ? '缺營業現金流' : '缺資本支出');
   const value = ocf - spend;
   const notes: string[] = [];
@@ -602,7 +649,7 @@ export function roe(ctx: MetricContext, index: number): MetricResult {
   let profit: number | null;
   const inputs: MetricInput[] = [];
   if (quarterly) {
-    const sum = ttm(ends, index, (i) => at(ctx, 'netIncome', i));
+    const sum = ttm(ends, index, (i) => ctx.series.yearBasis?.[i]?.netIncome ? null : at(ctx, 'netIncome', i));
     if (!sum) return missing(formula, [], '需要連續 4 季淨利（TTM）');
     profit = sum.value;
     inputs.push(input('近 4 季淨利', profit));
@@ -751,6 +798,12 @@ export interface ChangeResult {
   reason?: string;
 }
 
+/** Ratios over revenue: they move with the way revenue is counted, not only with the business. */
+const REVENUE_RATIOS = new Set(['grossMargin', 'operatingMargin', 'netMargin', 'fcfMargin']);
+const SCOPE_REASON = '營收的計算方式改變，不能直接比較';
+const sameRevenueScope = (series: FinancialSeries | undefined, a: number, b: number) =>
+  series?.yearBasis?.[a]?.revenueScope === series?.yearBasis?.[b]?.revenueScope;
+
 const PROFIT_LINES = new Set(['grossProfit', 'operatingIncome', 'nonOperatingIncome', 'pretaxIncome', 'netIncome', 'eps', 'epsAdjusted']);
 
 function signLabel(current: number, base: number, profit: boolean): ChangeResult['label'] {
@@ -765,12 +818,22 @@ function signLabel(current: number, base: number, profit: boolean): ChangeResult
  * Year over year against the period that ended 365 ± 25 days earlier. Money and EPS change in percent
  * (base ≤ 0 → null with a sign label); percentages and multiples change by their difference.
  */
-export function yoy(values: readonly (number | null)[], ends: readonly string[], index: number, unit: MetricUnit, line?: string): ChangeResult {
+export function yoy(values: readonly (number | null)[], ends: readonly string[], index: number, unit: MetricUnit, line?: string, series?: FinancialSeries): ChangeResult {
   const mode = unit === 'pct' || unit === 'times' ? 'diff' : 'growth';
   const baseIndex = yearAgoIndex(ends, index);
   if (baseIndex === null) return { value: null, mode, label: null, baseIndex, reason: '沒有一年前的同期資料' };
   const current = values[index] ?? null;
-  const base = values[baseIndex] ?? null;
+  let base = values[baseIndex] ?? null;
+  if (line === 'revenue' && series) {
+    const proof = series.revenueComparison?.[index];
+    const marks = series.yearBasis;
+    if (marks?.[index]?.revenue || marks?.[baseIndex]?.revenue) base = null;
+    else if (proof && proof.end === (series.secEnd?.[index] ?? ends[index])
+      && proof.baseEnd === (series.secEnd?.[baseIndex] ?? ends[baseIndex])
+      && current === proof.value && base === proof.stored) base = proof.comparable;
+    else if (!sameRevenueScope(series, index, baseIndex)) return { value: null, mode, label: null, baseIndex, reason: SCOPE_REASON };
+  } else if (REVENUE_RATIOS.has(line ?? '') && !sameRevenueScope(series, index, baseIndex))
+    return { value: null, mode, label: null, baseIndex, reason: SCOPE_REASON };
   if (current === null || base === null) return { value: null, mode, label: null, baseIndex, reason: '本期或去年同期缺值' };
   if (mode === 'diff') return { value: current - base, mode, label: null, baseIndex };
   const label = signLabel(current, base, unit === 'eps' || PROFIT_LINES.has(line ?? ''));
@@ -806,6 +869,7 @@ export function cagr(first: { value: number | null; end: string }, last: { value
 /**
  * CAGR over a window of period indices (ascending): latest non-null value against the earliest non-null
  * one. With `quarters`, the start must be the same fiscal quarter as the end (no seasonal distortion).
+ * Revenue starts at the earliest period counted the same way as the latest one.
  */
 export function windowCagr(
   values: readonly (number | null)[],
@@ -813,11 +877,13 @@ export function windowCagr(
   indices: readonly number[],
   quarters?: readonly (number | null)[],
   line?: MetricId,
+  series?: FinancialSeries,
 ): CagrResult {
   const present = indices.filter((index) => values[index] !== null && values[index] !== undefined);
   const lastIndex = present[present.length - 1];
   if (lastIndex === undefined) return { value: null, years: null, from: null, to: null, reason: '缺值' };
-  const firstIndex = present.find((index) => !quarters || quarters[index] === quarters[lastIndex]);
+  const firstIndex = present.find((index) => (!quarters || quarters[index] === quarters[lastIndex])
+    && (line !== 'revenue' || sameRevenueScope(series, index, lastIndex)));
   if (firstIndex === undefined || firstIndex === lastIndex)
     return { value: null, years: null, from: null, to: ends[lastIndex] ?? null, reason: '資料不足兩期' };
   return cagr({ value: values[firstIndex]!, end: ends[firstIndex]! }, { value: values[lastIndex]!, end: ends[lastIndex]! }, line);
@@ -901,7 +967,18 @@ export const METRIC_GROUPS: { id: MetricGroupId; title: string; metrics: MetricI
   { id: 'strength', title: '財務體質', metrics: ['debtToEquity', 'cash', 'interestCoverage'] },
 ];
 
+/** Keep displayed amounts. Only suppress comparisons that actually depend on a marked field. */
+export function comparisonResult(ctx: MetricContext, index: number, id: string, result: MetricResult): MetricResult {
+  const mark = ctx.series.yearBasis?.[index];
+  if (!mark) return result;
+  const fromSales = result.basis === 'derived' && (id === 'grossProfit' || id === 'costOfRevenue');
+  const blocked = (mark.revenue && (fromSales || ['revenue', 'grossMargin', 'operatingMargin', 'netMargin', 'fcfMargin'].includes(id)))
+    || (mark.netIncome && ['netIncome', 'netMargin', 'fcfToNetIncome', 'roe'].includes(id))
+    || (mark.epsDiluted && (id === 'eps' || id === 'epsAdjusted'));
+  return blocked ? { ...result, comparable: null } : result;
+}
+
 /** One metric over every period of a block (index-aligned with `series.end`). */
 export function metricSeries(ctx: MetricContext, id: MetricId): MetricResult[] {
-  return ctx.series.end.map((_, index) => METRICS[id].compute(ctx, index));
+  return ctx.series.end.map((_, index) => comparisonResult(ctx, index, id, METRICS[id].compute(ctx, index)));
 }

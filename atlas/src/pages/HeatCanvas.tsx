@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { formatPercent, toneClass } from '../ui/format';
 import { heatWithCap } from './themesView';
 import { toGroupInputs, type MapModel } from './themesMapModel';
-import { fitLayout, cellLabelFit, textWidth, tipPosition, type LayoutOptions, type Rect } from './treemap';
+import { fitLayout, cellLabelFit, cellPercentText, textWidth, tipPosition, tipPositionInView, type LayoutOptions, type Rect } from './treemap';
 
 /**
  * The treemap canvas shared by the industry map and its theme fallback: lays the cells out for the
@@ -29,6 +29,41 @@ const MAX_ROOMY_HEIGHT = 2400;
 function baseHeightFor(width: number, cellCount = 0): number {
   const plain = width < 600 ? 520 : Math.round(Math.min(680, Math.max(460, width * 0.5)));
   return Math.max(plain, Math.min(MAX_ROOMY_HEIGHT, Math.ceil((cellCount * AREA_PER_CELL) / Math.max(width, 1))));
+}
+
+/** One-screen map (desktop with a mouse: small cells give their name on hover): never shorter than this, so on a low window it is scrolled into view instead of squashed. */
+const MIN_ONE_SCREEN = 420;
+const SCREEN_GAP = 16;
+
+/**
+ * Height left on a desktop screen between the map's top and the bottom of the window (null: phones, tablets
+ * and other screens without a mouse, or the caller did not ask for it). The page scrolls inside #main.
+ */
+function useScreenRoom(node: HTMLElement | null, enabled: boolean): number | null {
+  const [room, setRoom] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const main = node?.closest<HTMLElement>('#main');
+    if (!enabled || !node || !main) return setRoom(null);
+    const desktop = window.matchMedia('(min-width: 1100px) and (hover: hover)');
+    const measure = () => {
+      if (!node.offsetParent) return; // a page kept in the background has no position
+      let top = 0; // offsets, not rects: neither the scroll position nor the page's entrance animation counts
+      for (let at: HTMLElement | null = node; at && at !== main; at = at.offsetParent as HTMLElement | null) top += at.offsetTop;
+      const next = desktop.matches ? Math.max(MIN_ONE_SCREEN, Math.floor(main.clientHeight - top - SCREEN_GAP)) : null;
+      setRoom((current) => (current !== null && next !== null && Math.abs(current - next) < 2 ? current : next));
+    };
+    measure();
+    // Anything above the map that appears or wraps moves its top and resizes the page column.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(main);
+    for (const child of main.children) observer?.observe(child);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [node, enabled]);
+  return room;
 }
 
 export interface HeatCellView {
@@ -59,10 +94,9 @@ function box(rect: Rect, inset: number): CSSProperties {
 
 /** Width of an element, kept current with a ResizeObserver (0 until measured). */
 function useWidth() {
-  const ref = useRef<HTMLDivElement | null>(null);
+  const [node, ref] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
-    const node = ref.current;
     if (!node) return;
     const measure = (next: number) => setWidth((current) => (Math.abs(current - next) < 2 ? current : next));
     measure(Math.floor(node.getBoundingClientRect().width));
@@ -70,8 +104,8 @@ function useWidth() {
     const observer = new ResizeObserver((entries) => measure(Math.floor(entries[0]?.contentRect.width ?? 0)));
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
-  return { ref, width };
+  }, [node]);
+  return { ref, node, width };
 }
 
 export default function HeatCanvas({
@@ -81,6 +115,7 @@ export default function HeatCanvas({
   cap,
   ariaLabel,
   empty,
+  oneScreen = false,
 }: {
   /** Weights per cell (from buildMapModel). */
   model: MapModel;
@@ -91,20 +126,23 @@ export default function HeatCanvas({
   cap: number;
   ariaLabel: string;
   empty: string;
+  /** Desktop only: fit the whole map between its top and the bottom of the window; small cells stay small. */
+  oneScreen?: boolean;
 }) {
-  const { ref, width } = useWidth();
+  const { ref, node, width } = useWidth();
+  const room = useScreenRoom(node, oneScreen);
   const layoutOptions = flat ? FLAT_LAYOUT : GROUPED_LAYOUT;
   const layout = useMemo(
     () =>
       width > 0
         ? fitLayout(toGroupInputs(model), width, {
-            baseHeight: baseHeightFor(width, model.cellCount),
-            maxHeight: model.mode === 'size' ? (width < 600 ? MAX_HEIGHT_RAW.phone : MAX_HEIGHT_RAW.wide) : MAX_HEIGHT,
+            baseHeight: room ?? baseHeightFor(width, model.cellCount),
+            maxHeight: room ?? (model.mode === 'size' ? (width < 600 ? MAX_HEIGHT_RAW.phone : MAX_HEIGHT_RAW.wide) : MAX_HEIGHT),
             minSide: model.mode === 'size' ? MIN_CELL_SIDE : 44,
             layout: layoutOptions,
           })
         : null,
-    [model, width, layoutOptions],
+    [model, width, room, layoutOptions],
   );
   const cellById = useMemo(() => {
     const map = new Map<string, HeatCellView>();
@@ -119,6 +157,8 @@ export default function HeatCanvas({
   }, [layout]);
 
   const [tipId, setTipId] = useState<string | null>(null);
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  const [tipView, setTipView] = useState<{ h: number; top: number; bottom: number } | null>(null);
   const press = useRef<{ timer: number | null; x: number; y: number; fired: boolean }>({ timer: null, x: 0, y: 0, fired: false });
   const hideTimer = useRef<number | null>(null);
   const clearPress = useCallback(() => {
@@ -145,6 +185,16 @@ export default function HeatCanvas({
     hideTimer.current = null;
     setTipId(null);
   }, []);
+
+  // On a one-screen map the tooltip can be as tall as half the map: place it by its real height and the part in sight.
+  useLayoutEffect(() => {
+    const tip = tipRef.current;
+    const main = tip?.closest<HTMLElement>('#main');
+    if (room === null || !tip || !main) return setTipView(null);
+    const canvas = tip.parentElement!.getBoundingClientRect();
+    const shown = main.getBoundingClientRect();
+    setTipView({ h: tip.offsetHeight, top: Math.max(0, shown.top - canvas.top), bottom: Math.min(canvas.height, shown.bottom - canvas.top) });
+  }, [tipId, room]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>, id: string) => {
     clearPress();
@@ -180,7 +230,9 @@ export default function HeatCanvas({
 
   const tipCell = tipId ? cellById.get(tipId) : undefined;
   const tipRect = tipId ? rectById.get(tipId) : undefined;
-  const tipAt = layout && tipRect ? tipPosition(tipRect, { w: layout.width, h: layout.height }, { w: TIP_WIDTH, h: TIP_HEIGHT }) : null;
+  const tipAt = !layout || !tipRect ? null
+    : tipView ? { ...tipPositionInView(tipRect, layout.width, tipView, { w: TIP_WIDTH, h: tipView.h }), above: false }
+      : tipPosition(tipRect, { w: layout.width, h: layout.height }, { w: TIP_WIDTH, h: TIP_HEIGHT });
 
   if (!groups.some((group) => group.cells.length)) {
     return (
@@ -229,7 +281,7 @@ export default function HeatCanvas({
                         onContextMenu={(event) => event.preventDefault()}
                       >
                         {fit !== 'none' && <b className="map-code">{text}</b>}
-                        {fit === 'full' && <span className="map-pct num">{formatPercent(cell.value, 1)}</span>}
+                        {fit === 'full' && <span className="map-pct num">{cellPercentText(cell.value, w - 1, fontSize)}</span>}
                       </button>
                     );
                   })}
@@ -246,6 +298,7 @@ export default function HeatCanvas({
             })}
             {tipCell && tipAt && (
               <div
+                ref={tipRef}
                 className="map-tip"
                 role="tooltip"
                 style={{ left: tipAt.left, top: tipAt.top, width: TIP_WIDTH, transform: tipAt.above ? 'translateY(-100%)' : undefined }}
@@ -256,7 +309,7 @@ export default function HeatCanvas({
           </div>
         ) : null}
       </div>
-      {layout && !layout.satisfied && (
+      {layout && !layout.satisfied && room === null && (
         <p className="map-note" role="status">
           部分方塊小於建議點選尺寸，建議切到「均衡」或「等大小」。
         </p>

@@ -223,7 +223,7 @@ export function InboxSettings() {
       <button type="button" onClick={loadStatus}>重試載入站內通知設定</button>
     </>}
     {saveFailed && <p role="alert" className="push-error">無法儲存站內通知設定。</p>}
-    {(unreadFailed || readFailed || unread.length > 0) && <section aria-label="未讀站內通知">
+    {(unreadFailed || readFailed || unread.length > 0) && <section className="atlas-inbox-unread" aria-label="未讀站內通知">
       <h4>未讀站內通知</h4>
       {unreadFailed && <>
         <p role="alert" className="push-error">無法載入未讀站內通知。</p>
@@ -232,7 +232,7 @@ export function InboxSettings() {
       {unread.length > 0 && <>
         <button type="button" disabled={reading} onClick={() => void markRead()}>全部標為已讀</button>
         <ul>{unread.map(item => <li key={item.eventId}>
-          <a href={chartLink(item)} onClick={event => openNotice(event, item.eventId, markRead)}>{item.title}</a>
+          <a href={chartLink(item)} onClick={event => openNotice(event, item.eventId, markRead)}>{item.title}<small>{item.body}</small></a>
           <button type="button" disabled={reading} onClick={() => void markRead(item.eventId)}>標為已讀</button>
         </li>)}</ul>
       </>}

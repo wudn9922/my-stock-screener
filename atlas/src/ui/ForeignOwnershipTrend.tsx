@@ -1,34 +1,41 @@
 import { palette } from '../app/palette';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { LineSeries, type IChartApi, type ISeriesApi, type AutoscaleInfoProvider, type UTCTimestamp } from 'lightweight-charts';
+import { LineSeries, type IChartApi, type AutoscaleInfoProvider, type UTCTimestamp } from 'lightweight-charts';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
+import { FLOW_UNIT, flowPeriodStart, type FlowTimeframe } from '../chart/ForeignFlowPeriods';
 import './foreignOwnershipTrend.css';
 import { useCompactForeignFlow, useNarrowForeignFlow } from './mobileForeignFlow';
+import type { ForeignNet } from './DailyForeignFlow';
 import type { ForeignSession } from './foreignSessionSelection';
-import { formatLots, lotAxisFormat, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
+import { bandAxisFormat, foreignBands, formatLots, inForeignBand, nothingShown, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
 import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadStockChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
 
 const title = '外資及陸資總持股（張）';
 const lineColor = palette.accent;
-export const holdingAxisFormat = { ...lotAxisFormat, formatter: (value: number) => value < 0 ? '' : lotAxisFormat.formatter(value) };
 type Point = { time: UTCTimestamp; value: number; date: string };
 
-/** A missing observation lifts the pen. Only dates that already belong to the daily candle axis are plotted. */
-export function ownershipSegments(bars: readonly Pick<Bar, 'time'>[], holding: ForeignShareChips, symbol: string): Point[][] {
+/** A missing observation lifts the pen. Only dates that already belong to the candle axis are plotted;
+ * a week or month shows the last holding published inside it, never a sum. */
+export function ownershipSegments(bars: readonly Pick<Bar, 'time'>[], holding: ForeignShareChips, symbol: string,
+  timeframe: FlowTimeframe = '1D'): Point[][] {
   const market = getMarketProfile(symbol);
-  const snapshots = new Map(holding.dates.map((date, i) => [date, holding.series[i]]));
+  const snapshots = new Map<string, Omit<Point, 'time'>>();
+  holding.dates.forEach((date, i) => {
+    const value = holding.series[i];
+    if (value !== null && value !== undefined && Number.isFinite(value) && value >= 0)
+      snapshots.set(flowPeriodStart(date, timeframe), { date, value });
+  });
   const segments: Point[][] = [];
   let segment: Point[] | undefined;
   for (const { time } of bars) {
-    const date = sessionDate(time, market);
-    const value = snapshots.get(date);
-    if (value === null || value === undefined || !Number.isFinite(value) || value < 0) {
+    const snapshot = snapshots.get(flowPeriodStart(sessionDate(time, market), timeframe));
+    if (!snapshot) {
       segment = undefined;
       continue;
     }
     if (!segment) segments.push(segment = []);
-    segment.push({ time: time as UTCTimestamp, date, value });
+    segment.push({ time: time as UTCTimestamp, ...snapshot });
   }
   return segments;
 }
@@ -48,10 +55,11 @@ export const sparseHoldingScale: AutoscaleInfoProvider = original => {
 
 type Props = {
   symbol: string;
+  timeframe: FlowTimeframe;
   bars: Bar[];
   chart: IChartApi;
   selection: ForeignSession;
-  histogram: ISeriesApi<'Histogram'> | null;
+  net: ForeignNet | null;
   legend: ForeignPaneLegend | null;
 };
 
@@ -73,7 +81,7 @@ export default function ForeignOwnershipTrend(props: Props) {
   return <OwnershipPlot {...props} holding={holding} stale={!!stale} missing={report ? '尚無已收錄快照' : '讀取中…'} />;
 }
 
-export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selection, holding, stale, missing, listed = false }:
+export function OwnershipPlot({ symbol, timeframe, bars, chart, net, legend, selection, holding, stale, missing, listed = false }:
   Props & { holding: (ForeignShareChips & { pct?: number | null }) | null; stale: boolean; missing: string; listed?: boolean }) {
   const compact = useCompactForeignFlow();
   const narrow = useNarrowForeignFlow();
@@ -81,41 +89,47 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
   // Shown by default; the button hides the line.
   const [enabled, setEnabled] = useState(true);
   const readout = useRef<HTMLOutputElement>(null);
-  const segments = useMemo(() => holding ? ownershipSegments(bars, holding, symbol) : [], [bars, holding, symbol]);
+  const segments = useMemo(() => holding ? ownershipSegments(bars, holding, symbol, timeframe) : [], [bars, holding, symbol, timeframe]);
   const points = useMemo(() => segments.flat(), [segments]);
   const hasTrend = segments.some(segment => segment.length >= 2);
-  const canPlot = Boolean(histogram) && hasTrend;
-  const firstHoldingDate = points[0]?.date;
+  const canPlot = Boolean(net) && hasTrend;
+  // A week/month point carries its last holding date; the range starts at the first one published.
+  const firstHoldingDate = timeframe === '1D' ? points[0]?.date : holding?.dates.find((_, i) => holding.series[i] !== null);
   useLayoutEffect(() => {
-    if (!histogram) return;
+    if (!net) return;
     const showHoldingSeries = enabled && segments.length > 0;
     // Own both series' scale decisions here. Parent and child layout effects can
     // arrive in either order when the same chart crosses the phone breakpoint.
     // On a phone only the right scale is visible; give it to holdings if drawn
     // (including isolated points), otherwise keep the net histogram scale visible.
     const netScale = compact ? (showHoldingSeries ? 'foreign-net' : 'right') : listed && narrow ? 'listed-net' : 'left';
-    histogram.applyOptions({ priceScaleId: netScale });
-    histogram.priceScale().applyOptions({
+    const pane = net.series.getPane();
+    // On a phone the readout is drawn inside the pane, for a listed stock as well.
+    const bands = () => foreignBands(pane.getHeight(), !compact && listed ? 'none' : compact && enabled && hasTrend ? 'two' : 'one', showHoldingSeries);
+    const flow = nothingShown(), held = segments.map(nothingShown);
+    net.series.applyOptions({ priceScaleId: netScale, priceFormat: bandAxisFormat([flow], false),
+      autoscaleInfoProvider: inForeignBand(() => bands().net, net.autoscale, flow) });
+    const scaleMargins = { top: 0, bottom: 0 };
+    net.series.priceScale().applyOptions({
       entireTextOnly: true,
       ...(!listed && !compact ? { ensureEdgeTickMarksVisible: true, tickMarkDensity: 1.5 } : {}),
-      scaleMargins: { top: compact ? 0.28 : listed ? 0.12 : 0.24, bottom: 0.12 },
+      scaleMargins,
     });
     if (!showHoldingSeries) return;
-    const pane = histogram.getPane();
-    const lines = segments.map(segment => {
+    const lines = segments.map((segment, i) => {
       const series = chart.addSeries(LineSeries, {
         priceScaleId: 'right', color: lineColor, lineWidth: 2,
         lastValueVisible: false, priceLineVisible: false, pointMarkersVisible: segment.length <= 3,
         pointMarkersRadius: 2.5,
-        ...(segment.length <= 3 ? { autoscaleInfoProvider: sparseHoldingScale } : {}),
-        priceFormat: holdingAxisFormat,
+        autoscaleInfoProvider: inForeignBand(() => bands().holding, segment.length <= 3 ? sparseHoldingScale : undefined, held[i]),
+        priceFormat: bandAxisFormat(held, true),
       }, pane.paneIndex());
-      series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: listed ? 0.12 : 0.34, bottom: 0.12 }, borderVisible: false });
+      series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins, borderVisible: false });
       series.setData(segment.map(({ time, value }) => ({ time, value: toLots(value) })));
       return series;
     });
     return () => { lines.forEach(line => chart.removeSeries(line)); };
-  }, [chart, histogram, enabled, segments, listed, compact, narrow]);
+  }, [chart, net, enabled, segments, listed, compact, narrow, hasTrend]);
   // A phone's price axis is only as wide as its labels. Keep the width it had when the line is
   // hidden or shown, so the candles stay where they are; another stock starts afresh.
   const heldAxis = useRef<{ width: number; before: number } | null>(null);
@@ -141,14 +155,14 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
       const point = time === undefined ? points.at(-1) : byTime.get(time);
       legend?.setHolding({ text: point
         ? `持股 ${formatLots(point.value)}${holding?.asOf === point.date && holding.pct != null ? `（${holding.pct.toFixed(2)}%）` : ''}`
-        : '持股 無紀錄', date: point?.date, color: lineColor });
-      if (readout.current) readout.current.value = point ? `${point.date} · ${formatLots(point.value)}` : '該交易日無總持股紀錄';
+        : '持股 無紀錄', date: point?.date, color: palette.text, swatch: lineColor });
+      if (readout.current) readout.current.value = point ? `${point.date} · ${formatLots(point.value)}` : `該${timeframe === '1D' ? '交易日' : FLOW_UNIT[timeframe]}無總持股紀錄`;
     });
     return () => {
       unsubscribe();
       legend?.setHolding(null);
     };
-  }, [selection, canPlot, enabled, points, legend, holding]);
+  }, [selection, canPlot, enabled, points, legend, holding, timeframe]);
 
   const latest = holding && `${formatLots(holding.count)}（${holding.asOf}${stale ? '，較舊快照' : ''}）`;
   // An invisible grid measuring cell reserves the widest real amount and full date before toggling.
@@ -175,7 +189,7 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
       </button></>
       : <>{' '}<small>{points.length < 2 ? '目前區間不足兩筆快照，尚無趨勢' : !hasTrend ? '快照之間有缺漏，尚無連續趨勢' : '買賣超圖表尚無資料'}</small></>}
       {!listed && firstHoldingDate && <small className="foreign-holding-range" data-testid="otc-holding-range">
-        {' '}持股自 {firstHoldingDate}{segments.length > 1 && ' · 缺日不連線'}
+        {' '}持股自 {firstHoldingDate}{segments.length > 1 && ` · 缺${FLOW_UNIT[timeframe]}不連線`}
       </small>}
     </> : missing}
   </span>;

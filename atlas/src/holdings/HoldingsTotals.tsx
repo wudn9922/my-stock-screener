@@ -16,6 +16,7 @@ export function HoldingsTotals({
   hidden,
   principalGroups,
   exchangeAccounts = [],
+  renderContractSymbol,
   children,
 }: {
   rows: { holding: Holding; result: HoldingValue }[];
@@ -25,6 +26,7 @@ export function HoldingsTotals({
   hidden: number;
   exchangeAccounts?: ExchangeMetrics[];
   principalGroups?: ReadonlyMap<HoldingCurrency, PrincipalMetrics>;
+  renderContractSymbol?: (pair: string) => ReactNode;
   children?: ReactNode;
 }) {
   const total = portfolioTotals(rows, futures, rates);
@@ -36,6 +38,15 @@ export function HoldingsTotals({
     const group = principalGroups?.get(currency);
     return group ? <PrincipalGroupSummary currency={currency} metrics={group} /> : null;
   };
+  const has = (currency: HoldingCurrency) =>
+    rows.some(({ holding }) => holding.costCurrency === currency) || !!principalGroups?.has(currency);
+  const showUsdt = has('USDT') || futures.length > 0 || exchangeAccounts.length > 0;
+  // Only markets in use are listed. While an account is pending, or with nothing at all, both stay.
+  const foreignUsed = has('USD') || showUsdt;
+  const showForeign = foreignUsed || pending || !has('TWD');
+  const showTw = has('TWD') || pending || !foreignUsed;
+  const convertsUsdt = rows.some(({ holding }) => holding.costCurrency === 'USDT') || futures.length > 0 || exchangeAccounts.length > 0;
+  const heldUsd = rows.some(({ holding }) => holding.costCurrency === 'USD');
   const metrics = (value: PortfolioAmount, currency: string) => (
     <dl className="portfolio-total-values">
       <div>
@@ -65,7 +76,7 @@ export function HoldingsTotals({
     <section className="console-card portfolio-totals" aria-label="持股總計">
       <h3>持股總計</h3>
       <div className="portfolio-total-groups">
-        <section aria-label="美股總計">
+        {showForeign && <section aria-label="美股總計">
           <h4>
             美股 <small>含加密資產</small>
           </h4>
@@ -90,7 +101,7 @@ export function HoldingsTotals({
                   !f.failed && f.data?.status === 'ok'
                     ? f.data.positions.map((p, i) => (
                         <li key={f.id + ':' + p.symbol + ':' + i}>
-                          {p.symbol} · {p.side === 'long' ? '多' : '空'} · {p.contracts} 口 · 未實現{' '}
+                          {renderContractSymbol?.(p.symbol) ?? p.symbol} · {p.side === 'long' ? '多' : '空'} · {p.contracts} 口 · 未實現{' '}
                           {formatAmount(p.unrealized)} USDT
                         </li>
                       ))
@@ -99,7 +110,7 @@ export function HoldingsTotals({
               </ul>
             </section>
           )}
-          {!total.factor && (
+          {!total.factor && showUsdt && (
             <div aria-label="USDT 分列總計">
               <p className="holdings-muted">
                 目前無 USDT/TWD 匯率或 USD/TWD 匯率，USDT 部位另列，未假設 USDT 與 USD 等值。
@@ -107,7 +118,7 @@ export function HoldingsTotals({
               {metrics(total.usdt, 'USDT')}
             </div>
           )}
-          {total.factor && (
+          {total.factor && showUsdt && (
             <p className="holdings-muted">
               換算基準：1 USDT＝{formatAmount(total.factor, 6)} USD，依同頁 USDT/TWD ÷ USD/TWD。
             </p>
@@ -117,12 +128,12 @@ export function HoldingsTotals({
               不含合約（暫時無法讀取）：{total.excludedFutures} 個帳戶；無權限或尚在載入亦不計入。
             </p>
           )}
-        </section>
-        <section aria-label="台股總計">
+        </section>}
+        {showTw && <section aria-label="台股總計">
           <h4>台股</h4>
           {metrics(total.tw, 'TWD')}
           {principalGroup('TWD')}
-        </section>
+        </section>}
       </div>
       {(pending || total.tw.missing + total.foreign.missing > 0) && (
         <p role="note">
@@ -136,7 +147,7 @@ export function HoldingsTotals({
           已隱藏 {hidden} 檔持股，未計入總計與小計。
         </p>
       )}
-      {rates.map((rate) => (
+      {rates.filter(rate => convertsUsdt || heldUsd && rate.currency === 'USD').map((rate) => (
         <p className="holdings-muted" key={rate.currency}>
           1 {rate.currency}＝{formatAmount(rate.twd, 4)} TWD · 匯率日期 {rate.asOf}
         </p>

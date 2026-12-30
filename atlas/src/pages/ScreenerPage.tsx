@@ -1,3 +1,4 @@
+import { insiderCoverageNotice } from '../report/insiderBuys';
 import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
 import { PageFooterNote } from '../ui/PageFooterNote';
 // Keep the original stylesheet order even when display controls live in child modules.
@@ -28,11 +29,11 @@ import { accessState } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
 import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import { useStockParameters } from '../cloud/useStockParameters';
-import { useCompactLayout } from '../ui/useCompactLayout';
+import { useCompactLayout, useWideCompactLayout } from '../ui/useCompactLayout';
 import { ScreenerGroups, useScreenerGroup } from './ScreenerGroups';
 import { useScreenerResults } from './useScreenerResults';
 import { screenerToolbar } from './ScreenerToolbar';
-import { ScreenerResultSummary } from './ScreenerResultSummary';
+import { ScreenerResultSummary, ScreenerSourceMeta, ScreenerSourceNote, ScreenerViewControls } from './ScreenerResultSummary';
 import { ScreenerResultList } from './ScreenerResultList';
 import '../ui/research.css';
 import './screener-overview.css';
@@ -87,11 +88,13 @@ function ScreenerView({
   const [listName, setListName] = useState('');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [explainSymbol, setExplainSymbol] = useState("");
   const [draftNeedsGrowth, setDraftNeedsGrowth] = useState(false);
   const [pe, setPe] = useState<Record<string, PeFigures>>({});
   const filterButtonRef = useRef<HTMLButtonElement>(null);
   const compact = useCompactLayout();
+  const tablet = useWideCompactLayout();
   const pageActive = usePageActive();
   // The 台股｜美股 switch returns to the group last shown in that market.
   const lastGroupOf = useRef<Partial<Record<UniverseMarketKey, string>>>({});
@@ -103,7 +106,7 @@ function ScreenerView({
   const { groupItems, groupDates, activeView, activeSort, items, viewItems, showStatusViews, hasFixedMAs,
     insiderBlocked, insiderBuys, insiderSourceStatus, monthlyRevenueBlocked, monthlyRevenue, growthBlocked,
     growth, growthLoading, valuationStatus, valuationStatusFor, availability, countFor, coverage,
-    resultsBlocked, ambushUnavailable, peFigures, peRiver, retryPe, retryPeRiver } = results;
+    resultsBlocked, ambushUnavailable, peFigures, peRiver, retryPe, retryPeRiver, chartPatterns, patternsBlocked } = results;
 
   const columns = useColumns();
   const viewport = useScreenerViewport(pageActive, items.length,
@@ -195,7 +198,7 @@ function ScreenerView({
   const scopedResults = fixedDailyGroup || !!universeMarket;
   // A fixed group can be empty, so its report date cannot depend on the rows' data dates.
   const reportDay = report.reportDate ? formatDateTime(report.reportDate, false) : '未提供';
-  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? (insiderBlocked ? insiderSourceStatus : null) ?? ambushUnavailable ??
+  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? (insiderBlocked ? insiderSourceStatus : null) ?? patternsBlocked ?? ambushUnavailable ??
     (universeMarket && universePending ? '全市場名單尚未取得' : resultCountText(items, viewItems.length, activeView, showStatusViews));
   const switchMarket = (next: UniverseMarketKey) => {
     if (next === market) return;
@@ -210,6 +213,7 @@ function ScreenerView({
     setListName, saveError, setSaveError, filters, query, setQuery, navigate, filterButtonRef, sheetOpen,
     setSheetOpen, groupPending, headDate, scopedResults, resultCount, setSort: next => { columns.reset(); setSort(next); },
   });
+  const changeDisplay = (mode: ScreenerDisplayMode) => { columns.reset(); setDisplayMode(mode); };
   const changes = (
     <ScreenerComparison
       source={source} results={results} group={group} filters={filters} query={query}
@@ -224,11 +228,15 @@ function ScreenerView({
         source={source} group={group} compact={compact} headDate={headDate} reportDay={reportDay}
         filterText={filterText} fixedDailyGroup={fixedDailyGroup} scopedResults={scopedResults}
         switchMarket={switchMarket} changeGroup={changeGroup} navigate={navigate} changes={changes}
+        tablet={tablet} moreOpen={moreOpen} setMoreOpen={setMoreOpen}
+        viewControls={!charts && <ScreenerViewControls density={density} displayMode={displayMode} setDisplayMode={changeDisplay} />}
+        sourceNotes={<><ScreenerSourceMeta data={universeMarketData} />
+          <ScreenerSourceNote data={universeMarketData} open={noteOpen} setOpen={setNoteOpen} /></>}
       />
       {tools}
-      <ScreenerResultSummary density={density}
+      <ScreenerResultSummary tablet={tablet} density={density}
         source={source} results={results} compact={compact} filters={filters} setFilters={setFilters}
-        setView={setView} charts={charts} displayMode={displayMode} setDisplayMode={mode=>{columns.reset();setDisplayMode(mode)}}
+        setView={setView} charts={charts} displayMode={displayMode} setDisplayMode={changeDisplay}
         scopedResults={scopedResults} fixedDailyGroup={fixedDailyGroup} reportDay={reportDay}
         resultCount={resultCount} groupDateText={groupDateText}
         universePending={universePending} noteOpen={noteOpen} setNoteOpen={setNoteOpen} openChart={openChart}
@@ -250,7 +258,8 @@ function ScreenerView({
         availability={availability}
         countFor={countFor}
         valuationStatusFor={valuationStatusFor}
-        insiderAsOf={insiderBuys?.asOf}
+        insiderNotice={insiderCoverageNotice(insiderBuys)}
+        patternsAsOf={chartPatterns?.[market]?.asOf}
         retryPe={peFigures === null ? retryPe : undefined}
         retryPeRiver={peRiver === null ? retryPeRiver : undefined}
         growth={growth}
@@ -272,7 +281,7 @@ function ScreenerView({
         onClose={closeSheet}
       />
     </div>
-    {/* Phone and tablet: below the list (which fills the screen above the dock), before the page footer. */}
+    {/* Phone and tablet: below the list, before the page footer. */}
     {compact && changes}
     {compact && <SignalOutcomesCard market={market} />}
     </>

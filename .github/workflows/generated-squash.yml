@@ -40,9 +40,51 @@ jobs:
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
         if: needs.delivery-slot.outputs.slot != '' && steps.squash_generated.outcome == 'success'
         run: echo 'Scheduled delivery publication was verified.'
+  adjusted-eps:
+    # The existing daily compact/receipt always finishes first. No price/GAAP/Pages job calls this lane.
+    needs: [delivery-slot, squash]
+    continue-on-error: true
+    concurrency:
+      group: adjusted-eps-us
+      cancel-in-progress: false
+    if: >-
+      !cancelled() &&
+      (needs.squash.result == 'success' || (needs.squash.result == 'skipped' &&
+       needs['delivery-slot'].result == 'success' && needs['delivery-slot'].outputs.skip == 'true')) &&
+      github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
+      vars.GENERATED_BRANCH_MODE == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GENERATED_BRANCH_MODE: '1'
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .cache/adjusted-eps-sec
+          key: adjusted-eps-sec-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: adjusted-eps-sec-v1-
+      - run: python scripts/generated_branch.py restore
+      - run: python -m scripts.build_adjusted_eps_us
+      - run: python scripts/generated_branch.py publish adjustedEpsUs
+      - if: always()
+        run: python -m scripts.build_adjusted_eps_us --trim-runner-cache
+      - if: always() && hashFiles('.cache/adjusted-eps-sec/**') != ''
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .cache/adjusted-eps-sec
+          key: adjusted-eps-sec-v1-${{ github.run_id }}-${{ github.run_attempt }}
   notify-system-failure:
-    needs: ["delivery-slot", "squash"]
-    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
+    needs: ["delivery-slot", "squash", "adjusted-eps"]
+    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) && (contains(fromJSON('["failure","cancelled"]'), needs['delivery-slot'].result) || contains(fromJSON('["failure","cancelled"]'), needs.squash.result)) }}
     permissions:
       contents: read
       actions: read

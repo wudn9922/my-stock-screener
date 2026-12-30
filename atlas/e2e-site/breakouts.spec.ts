@@ -227,7 +227,9 @@ test('saved 20-day test dates show their own original results and return to the 
   await page.goto('./?page=markets&market=tw');
   const dates = card(page).getByRole('combobox', { name: '突破條件測試日期' });
   await expect(dates.locator('option')).toHaveCount(3);
-  await expect(dates.locator('option[value=latest]')).toHaveText('10/09 資料（10/10 測試）');
+  await expect(dates.locator('option[value=latest]')).toHaveText('2026/10/09 資料日・2026/10/10 計算');
+  await expect(dates.locator('option[value="2026-09-19"]')).toHaveText('2026/09/19 資料日・已保存');
+  await expect(dates.locator('option[value="2026-08-30"]')).toHaveText('2026/08/30 資料日・已保存');
   await expect(row(page).locator('.bo-win')).toContainText('50.0%');
   await dates.selectOption('2026-09-19');
   await expect(card(page).locator('.bo-asof')).toHaveText('週報資料日 2026/09/19');
@@ -290,7 +292,13 @@ test('new swing cohorts show exclusions, follow the selected rule and do not com
   await mockBreakouts(page,payload); await page.goto('./?page=markets&market=tw');
   await expect(row(page)).toContainText('每個高點只算第一次、只算更高的高點');
   await expect(row(page)).toContainText('25.0%'); await expect(row(page)).toContainText('49.0%');
-  await expect(row(page)).toContainText('80（65）');
+  const retries = row(page).locator('.bo-metrics > div').filter({ has: page.getByText('再次突破同一高點', { exact: true }) });
+  await expect(retries).toHaveCount(1);
+  await expect(retries.locator('dd')).toHaveText('80 次');
+  await expect(row(page)).not.toContainText('重試次數');
+  await row(page).getByText('方法說明', { exact: true }).click();
+  await expect(row(page).getByText('同一高點再次突破 80 次，其中 65 次收盤沒有站上門檻。')).toBeVisible();
+  await row(page).getByText('方法說明', { exact: true }).click();
   await picker(page).getByRole('button',{ name:/隔日再創高/ }).click();
   // New swing follows the selected rule like the other methods (it used to stay on hold5).
   await expect(row(page).locator('.bo-win')).toContainText(`${swing.comparison.rules.nextHigh.winRate.toFixed(1)}%`);

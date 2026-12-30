@@ -5,6 +5,7 @@ import re
 
 from build_financials import PER_SHARE_FIELDS, SOURCE_MIXED, finite_number, parse_day, read_sections
 from sec_parse import QUARTER_DAYS, YAHOO_QUARTER_MATCH_DAYS
+from sec_total_debt import Debts
 
 
 # Direct, consolidated US GAAP facts only. No YTD subtraction, bank/segment
@@ -32,8 +33,6 @@ BALANCE_TAGS = {
     "totalAssets": ("Assets",),
     "cashBase": ("CashAndCashEquivalentsAtCarryingValue",),
     "cashInvestments": ("ShortTermInvestments", "MarketableSecuritiesCurrent"),
-    "debtNoncurrent": ("LongTermDebtNoncurrent",),
-    "debtCurrent": ("DebtCurrent",),
 }
 NEEDS_RECHECK = ("operatingIncome", "pretaxIncome", "taxProvision", "equity", "totalAssets")
 
@@ -52,7 +51,7 @@ def filing_facts(gaap, tags, unit, fy, fq):
                 yield fact
 
 
-def balance_values(gaap, fy, fq, accession, filed, end):
+def balance_values(gaap, fy, fq, accession, filed, end, cik=None):
     selected = {}
     for key, tags in BALANCE_TAGS.items():
         matched = {
@@ -63,12 +62,13 @@ def balance_values(gaap, fy, fq, accession, filed, end):
         selected[key] = singleton(matched)
     fields = {key: selected[key] for key in ("equity", "totalAssets") if selected[key] is not None}
     # Match the canonical definitions without guessing missing components or double counting.
-    for key, a, b in (
-        ("cash", "cashBase", "cashInvestments"),
-        ("totalDebt", "debtNoncurrent", "debtCurrent"),
-    ):
-        if selected[a] is not None and selected[b] is not None and min(selected[a], selected[b]) >= 0:
-            fields[key] = selected[a] + selected[b]
+    cash = (selected["cashBase"], selected["cashInvestments"])
+    if all(value is not None and value >= 0 for value in cash):
+        fields["cash"] = sum(cash)
+    debt, _ = Debts({"cik": cik, "facts": {"us-gaap": gaap}}).select(
+        end, ("quarterly",), today=filed.isoformat(), accession=accession)
+    if debt is not None and debt.filing.filed == filed.isoformat():
+        fields["totalDebt"] = debt.value
     if "totalAssets" in fields and fields["totalAssets"] <= 0:
         del fields["totalAssets"]
     return fields
@@ -137,7 +137,7 @@ def supplement(document, cik, facts, now):
     # Payments are stored as positive outflows. Don't infer one from an unrelated expense.
     if optional.get("capex") is not None:
         optional["capex"] = abs(optional["capex"])
-    optional.update(balance_values(gaap, fy, fq, accession, filed, end))
+    optional.update(balance_values(gaap, fy, fq, accession, filed, end, cik))
     updates = values | optional
     updates = {k: v for k, v in updates.items() if k not in fields and v is not None}
     if not updates:

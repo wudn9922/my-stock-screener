@@ -29,6 +29,29 @@ function csvBars(csv: string) {
     return [day!, ...values.map(v => v === "" ? null : Number(v))];
   });
 }
+type Rows = ReturnType<typeof csvBars>;
+/** Mainland FX holidays (scripts/research_freshness.py _CNY_CLOSED), as month × 100 + day. */
+const CNY_CLOSED: Record<string, [number, number][]> = {
+  2026: [[101, 103], [215, 223], [404, 406], [501, 505], [619, 621], [925, 927], [1001, 1007]],
+  2027: [[101, 103], [205, 213], [403, 405], [501, 505], [609, 609], [915, 915], [1001, 1007]],
+};
+/**
+ * The USD/CNY chart leaves out two kinds of retained rows and nothing else: days the market was closed, and the
+ * published `stagnantDates`, each of which must repeat the whole OHLC of the session before it.
+ */
+function marketRows(symbol: string, manifest: Record<string, unknown>, rows: Rows): Rows {
+  if (symbol !== "FX-USDCNY") return rows;
+  const stagnant = new Set((manifest.stagnantDates as string[] | undefined) ?? []);
+  const sessions = rows.filter(([day]) => {
+    const date = new Date(`${day}T00:00:00Z`), mmdd = (date.getUTCMonth() + 1) * 100 + date.getUTCDate();
+    return date.getUTCDay() % 6 !== 0 && !(CNY_CLOSED[String(day).slice(0, 4)] ?? []).some(([from, to]) => from <= mmdd && mmdd <= to);
+  });
+  return sessions.filter((row, i) => {
+    if (!stagnant.has(String(row[0]))) return true;
+    expect(row.slice(1, 5), `${row[0]} is not a repeated quote`).toEqual(sessions[i - 1]?.slice(1, 5));
+    return false;
+  });
+}
 function verifyPublished(id: string, symbol: string, manifest: Record<string, unknown>,
   snapshot: string, matchedCsv: string, checkoutCsv: string) {
   const { bars, symbol: actual } = researchCandlesSchema.parse(JSON.parse(snapshot));
@@ -39,11 +62,11 @@ function verifyPublished(id: string, symbol: string, manifest: Record<string, un
     asOf: bars.at(-1)![0], latest: bars.at(-1)![4],
   });
   // Always compare every date and OHLCV field with the records of *that publication*.
-  expect(bars).toEqual(csvBars(matchedCsv));
+  expect(bars).toEqual(marketRows(symbol, manifest, csvBars(matchedCsv)));
   if (matchedCsv !== checkoutCsv) {
     // A later publication can include source corrections; it cannot lose a retained day.
     const dates = new Set(bars.map(b => b[0]));
-    expect(csvBars(checkoutCsv).filter(([d]) => !dates.has(String(d)))).toEqual([]);
+    expect(marketRows(symbol, manifest, csvBars(checkoutCsv)).filter(([d]) => !dates.has(String(d)))).toEqual([]);
   }
 }
 describe("Research candle contracts", () => {
@@ -114,6 +137,12 @@ describe("Research candle contracts", () => {
     expect(() => check(snapshot, csv, { ...item, observations: 1 })).toThrow();
     expect(() => check(snapshot, csv, item, csv + "2026-12-03,84,88,83,85,88\n")).toThrow(); // stale tail
     expect(() => check(snapshot, csv, item, old.replace("2026-12-01", "2026-11-30"))).toThrow(); // lost historical date
+  });
+  it("omits only closed days and repeated quotes from USD/CNY", () => {
+    const rows = csvBars("Date,Open,High,Low,Close,Volume\n2026-10-08,7,8,6,7,\n2026-10-09,7,8,6,7,\n2026-10-10,7,8,6,7,\n2026-10-12,7,8,6,7.5,\n2026-10-01,7,8,6,7,\n");
+    expect(marketRows("FX-USDCNY", { stagnantDates: ["2026-10-09"] }, rows).map(row => row[0])).toEqual(["2026-10-08", "2026-10-12"]);
+    expect(() => marketRows("FX-USDCNY", { stagnantDates: ["2026-10-12"] }, rows)).toThrow();
+    expect(marketRows("FX-USDKRW", { stagnantDates: ["2026-10-09"] }, rows)).toEqual(rows);
   });
   if (process.env.ATLAS_RESEARCH_DIR) {
     const root = process.env.ATLAS_RESEARCH_DIR;

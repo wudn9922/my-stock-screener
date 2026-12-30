@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 import { accessEnvelope, DEVICE_USER_ID, mockDeviceAccount, mockMarketLogin, SECOND_USER_ID } from './account-fixture';
 import { searchSymbol } from '../e2e/site-helpers';
+import { archives } from './archive-fixture';
 import { dailyBars, mockSite, yahooChart } from './mocks';
 import { normalHistory, mockTwForecast, usForecastBars } from './volume-forecast-fixture';
 import { calendarDateOffset, marketCalendarWindow } from '../tests/fixtures/marketCalendarWindow';
@@ -183,7 +184,7 @@ test('a live ^TWII bar reconstructs the 5m quantity without certifying its sourc
   const legend = page.locator('[data-legacy-volume]');
   await expect(legend.locator('[data-volume-value]')).toHaveText('1,800,000 單位');
   await expect(legend.locator('[data-volume-value]')).toHaveAttribute('title', /5 分 K 累計.*未轉成股或張/);
-  await expect(legend.locator('.indicator-name')).toHaveText('來源量（口徑待確認）');
+  await expect(legend.locator('.indicator-name')).toHaveText('成交量（參考）');
   await expect(page.getByTestId('index-volume-missing')).toHaveCount(0);
   const comparison = page.getByTestId('same-time-volume');
   await expect(comparison).toBeVisible();
@@ -196,7 +197,7 @@ test('matching ^TWII daily and 5m history in lots is not proof of shares', async
   await chart(page, '^TWII', twii(120, 100), 0, undefined, NOW, 5_400);
   const legend = page.locator('[data-legacy-volume]');
   await expect(legend.locator('[data-volume-value]')).toHaveText('2,160 單位');
-  await expect(legend.locator('.indicator-name')).toHaveText('來源量（口徑待確認）');
+  await expect(legend.locator('.indicator-name')).toHaveText('成交量（參考）');
   const comparison = page.getByTestId('same-time-volume');
   await expect(comparison).toHaveText('量比(同時間)1.20×');
   await expect(comparison).toHaveAttribute('title', /累計 2,160 單位，.*同時段 1,800 單位/);
@@ -206,7 +207,7 @@ test('matching ^TWII daily and 5m history in lots is not proof of shares', async
 test('an unreconstructed ^TWII daily source quantity and its tooltip do not guess shares or lots', async ({ page }) => {
   await chart(page, '^TWII', twii(100_000), 4_723_000);
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('4,723,000 單位');
-  await expect(page.locator('[data-legacy-volume] .indicator-name')).toHaveText('來源量（口徑待確認）');
+  await expect(page.locator('[data-legacy-volume] .indicator-name')).toHaveText('成交量（參考）');
   await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /累計 1,800,000 單位，.*同時段 [\d,]+ 單位/);
   await expect(page.getByTestId('same-time-volume')).not.toHaveAttribute('title', /[\d,]+ [股張]/);
 });
@@ -474,7 +475,7 @@ test('NVDA daily legend keeps the complete volume and MA20 visible alongside an 
   await page.goto('./?page=chart&symbol=NVDA&tf=1D');
   expect((await volume).ok()).toBe(true);
   await expect(estimateChip(page)).toHaveAttribute('data-status', 'unavailable');
-  await expect(estimateChip(page)).not.toContainText('收盤較昨');
+  await expect(estimateChip(page)).not.toContainText(/收盤量?較昨/);
   if (page.viewportSize()!.width >= 1100) {
     const icon = (await page.locator('.ws-symbol-icon').boundingBox())!;
     const tag = (await page.locator('.ws-symbol .ws-market-tag').boundingBox())!;
@@ -824,4 +825,19 @@ test('TW same-tab account switch cannot reuse the previous account’s denial or
     releaseSettingsB();
     releaseB();
   }
+});
+
+test('a signed-out stock page identifies a current archived close as daily volume, not a forecast', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-10-08T06:10:00Z') });
+  await mockSite(page);
+  await mockCalendar(page);
+  await archives(page, ['2330.TW'], () => ['2026-10-06','2026-10-07','2026-10-08'].map(day => ({
+    time:open(day), open:99, high:101, low:98, close:100, volume:16_697_000,
+  })));
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const chip = page.getByTestId('stock-volume-forecast').filter({ visible:true });
+  await expect(chip).toContainText('收盤量 16,697 張');
+  await chip.click();
+  await expect(page.getByRole('tooltip')).toContainText('日 K 收盤成交量');
+  await expect(page.getByRole('tooltip')).not.toContainText('估量較基準日');
 });

@@ -1,5 +1,6 @@
 import { historyPath } from './mexc/history';
 import { manageFugleSelfGrant } from '../../../supabase/functions/_shared/fugleSelfGrant';
+import { createOwnerVolume } from '../../../supabase/functions/user-settings/ownerVolume';
 import * as accountIdentity from '../../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -14,6 +15,7 @@ import * as holdings from '../../../supabase/functions/user-settings/holdings';
 import { handleTradeReview } from '../../../supabase/functions/user-settings/tradeReview';
 import { handlePushAction, WebPushError } from '../../../supabase/functions/user-settings/webPush';
 import * as mexc from '../../../supabase/functions/user-settings/mexc';
+import { clearContractSizes } from '../../../supabase/functions/user-settings/mexcFutures';
 import type {
   MexcConnection,
   MexcBalance,
@@ -45,6 +47,7 @@ type Reservation = {
 
 /** Transactional relational substitute. No SQL executed; no real MEXC network calls. */
 export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
+  clearContractSizes(); // A new fixture is a cold server.
   let currentTime = Date.parse('2026-10-28T10:00:00Z');
   const documents = new Map<string, holdings.HoldingsDocument>();
   const connections = new Map<string, PrivateConnection>();
@@ -495,7 +498,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
     ).replace(/^import .*;\r?\n/gm, '');
     runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
       handlePushAction, WebPushError,
-      manageFugleSelfGrant,
+      manageFugleSelfGrant, createOwnerVolume,
       configuredBreakoutMonitor,
       ...policy,
       ...watchlists,

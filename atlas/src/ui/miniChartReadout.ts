@@ -1,6 +1,7 @@
 import type { CandlestickData, IChartApi, ISeriesApi, MouseEventParams, Time } from 'lightweight-charts';
 import { compactAxisPrice } from '../chart/AxisAppearance';
 import { indexVolumeShort, inspectionDate, inspectionVolume } from '../chart/InspectionReadout';
+import { TWII_VOLUME_LABEL } from '../market-data/IntradayVolume';
 import { calendarDate, getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
 import { barDateText } from './barDateText';
 import { formatCandleChange, formatPrice } from './format';
@@ -26,7 +27,7 @@ export function miniChartReadout(symbol: string, candle: ReadoutCandle, previous
       .map(([name, value]) => ({ text: `${name} ${price(value)}`, color })),
     { text: formatCandleChange(change, previous, whole && Math.abs(change) < 10 ? exact : price), color },
     ...averages.map(({ name, value, color }) => ({ text: `${name} ${price(value)}`, color })),
-    ...(volume === null ? [] : [{ text: `${symbol === '^TWII' ? '來源量' : '量'} ${indexVolumeShort(volume, symbol) ?? inspectionVolume(volume, symbol, false)}` }]),
+    ...(volume === null ? [] : [{ text: `${symbol === '^TWII' ? TWII_VOLUME_LABEL : '量'} ${indexVolumeShort(volume, symbol) ?? inspectionVolume(volume, symbol, false)}` }]),
   ];
 }
 

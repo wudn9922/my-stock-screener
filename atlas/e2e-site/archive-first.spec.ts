@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { settleLayout } from './layout';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { mockMarketLogin } from './account-fixture';
@@ -5,7 +6,9 @@ import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { dailyBars, mockSite } from './mocks';
 import { archives } from './archive-fixture';
+import { openStockMenu } from '../e2e/site-helpers';
 
+const marketCalendarFixture = JSON.parse(readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8'));
 const archiveRoot = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
 async function archived(page: Page, symbol = 'AAPL', staleYear?: number) {
   await mockMarketLogin(page); // market-chart (live quotes, Yahoo fallback) needs a LINE login
@@ -31,6 +34,31 @@ async function archived(page: Page, symbol = 'AAPL', staleYear?: number) {
   });
   return requested;
 }
+
+test('a guest viewing 2851.TW during a TW session sees the 12/22 close, not a delayed quote fetched at 12:25', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-23T12:25:06+08:00'));
+  await mockSite(page); // deliberately no mockMarketLogin
+  await archives(page, ['2851.TW'], () => [42.30, 42.45].map((close, i) => ({
+    time: Date.parse(`2026-12-${21 + i}T01:00:00Z`) / 1000, open: close, high: close + 0.1,
+    low: close - 0.1, close, volume: 100_000,
+  })));
+  await page.route('**/functions/v1/market-chart?**', route => route.fulfill({ status: 401 }));
+  await page.goto('./?page=chart&symbol=2851.TW');
+  const quote = page.getByTestId('header-quote').filter({ visible: true });
+  await expect(quote.locator('b')).toHaveText('42.45');
+  await expect(quote).toContainText(/0\.15.*0\.35%/);
+  const header = page.locator('.ws-header').filter({ visible: true });
+  await expect(header.getByTestId('live-time')).toHaveText('昨收 12/22');
+  await expect(header).not.toContainText(/延遲報價|即時報價|更新於 12:25/);
+  await openStockMenu(page);
+  await page.getByTestId('source-info-toggle').click();
+  const source = page.getByTestId('source-label');
+  await expect(source).toBeVisible();
+  await expect(source).toContainText('昨收 12/22');
+  await expect(source).toContainText('GitHub 永久封存');
+  await expect(source).toContainText('最後 K 棒 2026/12/22');
+  await expect(source).not.toContainText(/最新|更新於 12:25/);
+});
 
 test('ZTS daily reloads a stale annual CSV without switching away from the archive', async ({ page }) => {
   const requests = await archived(page, 'ZTS', 2026);
@@ -134,7 +162,7 @@ test('C8: the Taiwan index legend distinguishes source units from TPEx shares', 
   }));
   await page.route('**/functions/v1/market-chart?**', route => route.fulfill({ status: 503 }));
   for (const [symbol, label, text] of [
-    ['^TWII', '來源量（口徑待確認）', '4,723,000 單位'],
+    ['^TWII', '成交量（參考）', '4,723,000 單位'],
     ['^TWOII', '成交量', '991,841 張'],
   ] as const) {
     await page.goto('./?page=chart&symbol=' + encodeURIComponent(symbol) + '&tf=1D');
@@ -142,6 +170,7 @@ test('C8: the Taiwan index legend distinguishes source units from TPEx shares', 
     await expect(page.getByTestId('source-label')).toContainText('顯示至 2026-12-16 收盤');
     const legend = page.locator('[data-legacy-volume]');
     await expect(legend.locator('.indicator-name')).toHaveText(label);
+    if (symbol === '^TWII') await expect(legend.locator('.indicator-name')).toHaveAttribute('title', /未轉成股或張/);
     await expect(legend.locator('[data-volume-value]')).toHaveText(text);
     if (symbol === '^TWOII') {
       await expect(legend.locator('[data-volume-average]')).toHaveText('—');
@@ -187,3 +216,20 @@ test('a visitor\'s financials header shows the dated archived close, and says so
   await expect(quote).toHaveText('報價暫未取得');
   expect(market).toEqual([]);
 });
+
+for (const [symbol, day] of [['4304.TWO', '2026-12-04'], ['INTZ', '2026-11-04']] as const) {
+  test(`guest daily stock header distinguishes a long-held ${symbol} from a fresh close`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-23T10:00:00Z'));
+    await mockSite(page);
+    await page.route('**/report/market-calendar.json', route => route.fulfill({ json: marketCalendarFixture }));
+    await archives(page, [symbol], () => [2, 1, 0].map((prior, i) => ({
+      time: Date.parse(day + 'T01:00:00Z') / 1000 - prior * 86400,
+      open: 11 + i, high: 12 + i, low: 10 + i, close: 11 + i, volume: i === 2 ? 0 : 10000,
+    })));
+    await page.route('**/functions/v1/market-chart?**', route => route.fulfill({ status: 401 }));
+    await page.goto('./?page=chart&symbol=' + symbol + '&tf=1D');
+    const status = page.locator('.ws-header').filter({ visible: true }).getByTestId('live-time');
+    await expect(status).toContainText('資料停在 ' + day.slice(5).replace('-', '/'));
+    await expect(status).not.toContainText(/已收盤|已下市/);
+  });
+}

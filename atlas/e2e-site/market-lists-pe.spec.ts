@@ -255,18 +255,13 @@ test('permission display is immediately before data health only under 我的, an
   await settleLayout(page);
   const box = (await list.boundingBox())!;
   if (page.viewportSize()!.width < 1100) {
-    // Tablets keep the bounded list. Phones scroll the whole page, including the final card above the dock.
+    // The whole page scrolls, including the final card above the dock.
     const dock = (await page.locator('.screener-dock').boundingBox())!;
-    if (page.viewportSize()!.width > 600) {
-      expect(box.y + box.height).toBeLessThanOrEqual(dock.y + 1);
-      expect(box.y + box.height).toBeGreaterThan(dock.y - 32);
-    } else {
-      expect(await list.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
-      await page.locator('#main').evaluate(el => el.scrollTop = el.scrollHeight);
-      await settleLayout(page);
-      expect(await list.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(dock.y + 1);
-      await page.locator('#main').evaluate(el => el.scrollTop = 0);
-    }
+    expect(await list.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+    await page.locator('#main').evaluate(el => el.scrollTop = el.scrollHeight);
+    await settleLayout(page);
+    expect(await list.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(dock.y + 1);
+    await page.locator('#main').evaluate(el => el.scrollTop = 0);
     for (const width of [390, 500]) {
       await page.setViewportSize({ width, height: 844 });
       await settleLayout(page);
@@ -279,7 +274,11 @@ test('permission display is immediately before data health only under 我的, an
       expect(margin).toBeGreaterThanOrEqual(9);
       expect(await noOverflow(page)).toBeLessThanOrEqual(1);
     }
-  } else expect(box.height).toBeGreaterThan(page.viewportSize()!.height * .75);
+  } else {
+    // Scrolled to the results, the rows use the screen below the pinned search and filter bar.
+    expect(await list.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+    expect(box.height).toBeGreaterThan(page.viewportSize()!.height * .75);
+  }
 });
 
 test('Chinese heatmap preserves original identities and makes narrow cell names readable', async ({ page }) => {
@@ -393,6 +392,12 @@ test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E cha
   const fund = page.getByRole('region', { name: '0050.TW 本益比走勢' });
   await expect(fund).toHaveCount(0);
   await expect(fund.getByRole('button', { name: '重新載入本益比' })).toHaveCount(0);
+  // Only the help button follows the quote time, so no separator dot is drawn for it.
+  await expect(page.getByTestId('valuation-help-toggle')).toBeVisible();
+  // The ETF classification can arrive while the closing quote is still pending.
+  await expect(page.getByTestId('live-time')).toHaveText(/\S/);
+  expect(await page.locator('.ws-price-meta .ws-meta-item').evaluateAll(items => items.map(item => getComputedStyle(item, '::after').content)
+    .slice(-2).filter(content => content.includes('·')))).toEqual([]);
   await page.getByTestId('valuation-help-toggle').click();
   await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toContainText('ETF 持有一籃子資產');
@@ -541,15 +546,16 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await control.check();
   await closePanel(page);
   await expect(valuation).toContainText(/週收盤.*\d{4}\/\d{2}\/\d{2} 當週 · \d+\.\d+ 倍/);
-  await expect(panes).toHaveCount(2);
-  for (const timeframe of ['1M', '5m']) {
-    await page.getByRole('button', { name: `週期 ${timeframe}`, exact: true }).click();
-    await expect(valuation).toHaveCount(0);
-    await expect(panes).toHaveCount(1);
-    await openPanel(page, 'indicators');
-    await expect(control).toBeDisabled();
-    await closePanel(page);
-  }
+  await expect(panes).toHaveCount(3); // price with volume, foreign flow, P/E
+  await page.getByRole('button', { name: '週期 1M', exact: true }).click();
+  await expect(valuation).toContainText(/月收盤.*\d{4}\/\d{2} 當月 · \d+\.\d+ 倍/);
+  await expect(panes).toHaveCount(3);
+  await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+  await expect(valuation).toHaveCount(0);
+  await expect(panes).toHaveCount(1);
+  await openPanel(page, 'indicators');
+  await expect(control).toBeDisabled();
+  await closePanel(page);
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();
   await expect(valuation).toContainText(/日收盤.*倍/);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
@@ -728,6 +734,8 @@ test('combined pane height is stable in both orders at ' + width, async ({ page 
 test('temporary directory failure never classifies a fund as a company and retries on return', async ({ page }) => {
   await mockMarketLogin(page);
   await setup(page);
+  // Exercise an actual Taipei trading morning even when CI runs on a weekend.
+  await page.clock.setFixedTime(new Date('2026-12-24T01:20:00Z'));
   let offline = true;
   const attempts: boolean[] = [];
   await page.route('**/symbols/taiwan.json', route => {
@@ -741,12 +749,29 @@ test('temporary directory failure never classifies a fund as a company and retri
   await expect(fund).toHaveCount(0);
   await searchSymbol(page, 'AAPL');
   await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
+  let releaseQuote!: () => void;
+  const holdQuote = new Promise<void>(resolve => { releaseQuote = resolve; });
+  await page.route('**/functions/v1/market-chart?quotes=0050.TW', async route => {
+    await holdQuote;
+    await route.fallback();
+  });
   offline = false;
   await searchSymbol(page, '0050.TW');
   await expect(page.getByTestId('active-symbol')).toHaveText('0050.TW');
   await expect(fund).toHaveCount(0);
-  await page.getByTestId('valuation-help-toggle').click();
-  await expect(page.getByRole('region',{name:'本益比說明',exact:true})).toContainText('ETF 持有一籃子資產');
+  const help = page.getByTestId('valuation-help-toggle');
+  const panel = page.getByRole('region', { name: '本益比說明', exact: true });
+  // The ETF classification and the price load independently. A late price moves
+  // the phone trigger horizontally. Click before the update, then prove the open
+  // panel stays open after the actual price has replaced the loading label.
+  try {
+    await expect(page.getByText('報價載入中…', { exact: true })).toBeVisible();
+    await help.click();
+    await expect(panel).toContainText('ETF 持有一籃子資產');
+  } finally { releaseQuote(); }
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('613.61');
+  await expect(help).toHaveAttribute('aria-expanded', 'true');
+  await expect(panel).toContainText('ETF 持有一籃子資產');
   expect(attempts).toContain(false);
 });
 

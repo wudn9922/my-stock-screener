@@ -2,7 +2,7 @@ import type { Plugin } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { normalizeSymbol, timeframes, type Timeframe } from './MarketDataProvider';
 import { fetch as proxyFetch, EnvHttpProxyAgent } from 'undici';
-import { normalizeYahooCalendarResponse, normalizeYahooEvents, normalizeYahooResponse } from './YahooNormalizer';
+import { normalizeYahooCalendarResponse, normalizeYahooEvents, normalizeYahooHourlyResponse, normalizeYahooResponse } from './YahooNormalizer';
 import { isYahooTimeframe, yahooIntervals } from './YahooIntervals';
 /** Local Vite server only. Unofficial free endpoint; no production availability guarantee. */
 export function yahooProxy(): Plugin {
@@ -75,7 +75,10 @@ export function yahooProxy(): Plugin {
           }
         } else {
           const asOf = Date.now() / 1000;
-          data = normalizeYahooResponse(payload, asOf, timeframe, symbol);
+          data = timeframe === '1H'
+            ? await normalizeYahooHourlyResponse(payload, asOf, symbol, () =>
+              fetchPayload('interval=30m&range=1mo&includePrePost=false'))
+            : normalizeYahooResponse(payload, asOf, timeframe, symbol);
         }
         failureStatus = 502;
         cache.set(key, { at: Date.now(), data });

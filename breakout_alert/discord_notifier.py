@@ -8,6 +8,7 @@ from breakout_alert.breakout_engine import (
     BREAKOUT_DOWN_RATIO,
     BREAKOUT_UP_RATIO,
 )
+from breakout_alert.volume_forecast import alert_volume_text
 from breakout_alert.web_push import DiscordDeliveryUnknown
 from breakout_alert.config import (
     get_discord_webhook_url,
@@ -44,23 +45,6 @@ def format_number(value):
         return "--"
 
     return f"{number_value:,.2f}"
-
-
-def format_volume_ratio(volume_ratio):
-    volume_ratio = safe_float(
-        volume_ratio
-    )
-
-    if (
-        volume_ratio is None
-        or volume_ratio <= 0
-    ):
-        return "無資料"
-
-    return (
-        f"昨日同時段 "
-        f"{volume_ratio:.2f} 倍"
-    )
 
 
 def build_distance_text(
@@ -168,7 +152,8 @@ class DiscordNotifier:
         volume_ratio,
         direction,
         up_ratio=BREAKOUT_UP_RATIO,
-        down_ratio=BREAKOUT_DOWN_RATIO
+        down_ratio=BREAKOUT_DOWN_RATIO,
+        volume_forecast=None
     ):
         if not self.webhook_url:
             return False
@@ -209,6 +194,13 @@ class DiscordNotifier:
             ma_values
         )
 
+        volume_text = alert_volume_text(
+            ticker,
+            volume_ratio,
+            volume_forecast,
+            detailed=True
+        ) or "無資料"
+
         content = (
             f"{icon} {title}｜{group_name}\n"
             f"{direction_text}｜"
@@ -218,7 +210,7 @@ class DiscordNotifier:
             f"{distance_text}\n"
             f"其他均線｜{other_ma_text}\n"
             f"量能｜"
-            f"{format_volume_ratio(volume_ratio)}"
+            f"{volume_text}"
         )
 
         payload = {

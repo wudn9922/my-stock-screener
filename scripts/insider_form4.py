@@ -11,7 +11,10 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 import re
 from xml.etree import ElementTree as ET
 
-from sec_daily_index import index_lines
+if __package__:
+    from .sec_daily_index import index_lines
+else:
+    from sec_daily_index import index_lines
 
 
 class FormError(ValueError):
@@ -93,10 +96,14 @@ def parse_form_index(raw: bytes, index_day: date, *, audit=None) -> dict[str, di
         if filing_day > index_day:
             raise FormError("future EDGAR filing date")
         accession = path[2]
-        record = {"accession": accession, "form": form, "filed": filing_day.isoformat(), "path": f"edgar/data/{path[1]}/{accession}.txt"}
+        filer = _cik(path[1])
+        record = {"accession": accession, "form": form, "filed": filing_day.isoformat(),
+                  "path": f"edgar/data/{path[1]}/{accession}.txt", "filers": [filer]}
         if accession in activity:
             if any(activity[accession][k] != record[k] for k in ("form", "filed")):
                 raise FormError("conflicting EDGAR accession in index")
+            if filer not in activity[accession]["filers"]:
+                activity[accession]["filers"].append(filer)
             continue  # joint issuer/owner index rows can repeat the same accession
         activity[accession] = record
     if skipped and not activity:
@@ -145,6 +152,13 @@ def _ownership_document(raw: bytes, form: str) -> ET.Element:
     if _text(root, "documentType") != form:
         raise FormError("index/XML Form 4 type mismatch")
     return root
+
+
+def filing_issuer(raw: bytes, form: str) -> tuple[str, str]:
+    issuer = _ownership_document(raw, form).find("issuer")
+    if issuer is None:
+        raise FormError("missing EDGAR issuer")
+    return _cik(_text(issuer, "issuerCik")), normalize_symbol(_text(issuer, "issuerTradingSymbol"))
 
 
 def amendment_issuer(raw: bytes) -> str:

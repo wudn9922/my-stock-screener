@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import research_candles
+from research_freshness import cny_market_session
 from research_candles import ASSETS, parse_ohlc, save_csv, read_csv, build_world_candles
 from research_io import SourceError, read
 from research_publish import stage, overlay
@@ -75,7 +76,127 @@ def crypto_response(url):
     return None
 
 
+def holiday_replay(tmp, key):
+    """12/26 early fetch: valid Christmas Eve, only close missing on Christmas."""
+    from unittest.mock import Mock
+
+    _, ticker, identity, unit = ASSETS[key]
+    response = payload(ticker)
+    item = response["chart"]["result"][0]
+    item["meta"].update(currency=unit.split("/")[0],
+                        instrumentType="CURRENCY" if identity.startswith("FX-") else "FUTURE",
+                        regularMarketPrice=99)
+    item["timestamp"] = [
+        int(datetime(2026, 12, day, 12, tzinfo=timezone.utc).timestamp()) for day in (24, 25)
+    ]
+    for values in item["indicators"]["quote"][0].values():
+        del values[2:]
+    item["indicators"]["quote"][0]["close"][1] = None
+    http = Mock()
+    http.json.side_effect = lambda url: crypto_response(url) or response
+    return Path(tmp) / "world-assets.json", Path(tmp) / "records", item, http
+
+
 class CandleSources(unittest.TestCase):
+    def test_single_close_pending_then_arrives_for_fx_and_futures(self):
+        from build_data_status import SOURCES, evaluate
+
+        # Replay the same successful response through publication *and* the health monitor.
+        times = (("2026-12-26T05:30:00+00:00", 0, "ok"), ("2026-12-26T09:25:45+00:00", 1, "ok"),
+                 ("2026-12-27T09:25:45+00:00", 1, "ok"), ("2026-12-29T08:00:00+00:00", 2, "late"),
+                 ("2026-12-30T08:00:00+00:00", 3, "stale"), ("2026-12-31T08:00:00+00:00", 4, "stale"))
+        for key in ("usdtwd", "usdjpy", "eurusd", "usdcny", "usdkrw", "wti", "gold"):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
+                out, records, item, http = holiday_replay(tmp, key)
+                source = next(s for s in SOURCES if s.id == f"world-{key}")
+                with patch.dict(ASSETS, {key: ASSETS[key]}, clear=True):
+                    for at, lag, status in times:
+                        now = datetime.fromisoformat(at)
+                        with patch("builtins.print") as log:
+                            build_world_candles(out, records, http, now)
+                        doc = read(out)
+                        asset = doc["series"][key]
+                        self.assertEqual((asset["asOf"], asset["latest"], asset["status"]), ("2026-12-24", 11, "ok"))
+                        self.assertEqual(asset["pendingClose"], {
+                            "date": "2026-12-25", "dueAt": "2026-12-26T08:00:00+00:00", "lateAt": "2026-12-29T08:00:00+00:00",
+                        })
+                        self.assertNotIn("lastFailureDate", asset)
+                        self.assertEqual(asset["missingReason"], "來源尚未提供 2026-12-25 收盤價。")
+                        log.assert_not_called()
+                        result = evaluate(source, doc, now)
+                        self.assertEqual((result["status"], result["lagTradingDays"]), (status, lag), result["reason"])
+                        self.assertIn(asset["missingReason"], result["reason"])
+                        self.assertNotIn("失敗", result["reason"])
+                        if status != "ok":
+                            self.assertIn(f"落後 {lag} 個交易日", result["reason"])
+                        self.assertEqual(read_csv(records / (ASSETS[key][2] + ".csv")), [["2026-12-24", 10, 12, 9, 11, 100]])
+                        self.assertEqual(read(out.parent / asset["candlePath"])["bars"][-1][0:5], ["2026-12-24", 10, 12, 9, 11])
+                    # The published row, not O/H/L or the metadata quote, becomes the close.
+                    item["indicators"]["quote"][0]["close"][1] = 11.5
+                    build_world_candles(out, records, http, now + timedelta(days=1))
+                    repaired = read(out)["series"][key]
+                    self.assertEqual((repaired["asOf"], repaired["latest"], repaired["status"]), ("2026-12-25", 11.5, "ok"))
+                    self.assertNotIn("pendingClose", repaired)
+                    self.assertIsNone(repaired["missingReason"])
+                    self.assertEqual(read_csv(records / (ASSETS[key][2] + ".csv"))[-1][0:5], ["2026-12-25", 11, 13, 10, 11.5])
+
+    def test_intervening_gap_repeated_missing_close_and_bad_prices_remain_failures(self):
+        key = "usdjpy"
+        for case in ("missing-middle", "consecutive", "bad-bounds", "missing-open", "invalid-close", "bad-volume"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, patch.dict(ASSETS, {key: ASSETS[key]}, clear=True):
+                out, records, item, http = holiday_replay(tmp, key)
+                now = datetime(2026, 12, 26, 5, 30, tzinfo=timezone.utc)
+                quote = item["indicators"]["quote"][0]
+                if case == "missing-middle":
+                    # 12/24 is missing entirely between the last valid 12/23 and the null 12/25.
+                    item["timestamp"][0] -= 86_400
+                    now = now.replace(hour=9, minute=25)
+                elif case == "consecutive":
+                    # Friday is still the latest due weekday, but two
+                    # consecutive completed source dates are not one pending close.
+                    now += timedelta(days=2)
+                    item["timestamp"] = [
+                        int(datetime(2026, 12, day, 12, tzinfo=timezone.utc).timestamp())
+                        for day in (25, 26, 27)
+                    ]
+                    for values in quote.values():
+                        values.append(values[-1])
+                elif case == "bad-bounds":
+                    quote["high"][1] = 10
+                elif case == "missing-open":
+                    quote["open"][1] = None
+                elif case == "bad-volume":
+                    quote["volume"][1] = -1
+                else:
+                    quote["close"][1] = 100
+                build_world_candles(out, records, http, now)
+                asset = read(out)["series"][key]
+                self.assertEqual(asset["status"], "stale")
+                self.assertIn("未通過驗證", asset["missingReason"])
+                self.assertEqual(asset["lastFailureDate"], now.date().isoformat())
+                self.assertNotIn("pendingClose", asset)
+
+    def test_connection_failure_supersedes_pending_close(self):
+        key = "usdjpy"
+        now = datetime(2026, 12, 26, 5, 30, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(ASSETS, {key: ASSETS[key]}, clear=True):
+            out, records, _, http = holiday_replay(tmp, key)
+            build_world_candles(out, records, http, now)
+            csv = records / "FX-USDJPY.csv"
+            retained = csv.read_bytes(), (out.parent / "candles/usdjpy.json").read_bytes()
+            def offline(url):
+                reply = crypto_response(url)
+                if reply is not None:
+                    return reply
+                raise SourceError("offline")
+            http.json.side_effect = offline
+            build_world_candles(out, records, http, now.replace(hour=9, minute=25))
+            asset = read(out)["series"][key]
+            self.assertEqual((asset["asOf"], asset["status"], asset["missingReason"]), ("2026-12-24", "stale", "offline"))
+            self.assertEqual(asset["lastFailureDate"], "2026-12-26")
+            self.assertNotIn("pendingClose", asset)
+            self.assertEqual(retained, (csv.read_bytes(), (out.parent / "candles/usdjpy.json").read_bytes()))
+
     def test_real_yahoo_fx_aliases_and_audited_eurusd_bounds(self):
         # 2026-12-11 Yahoo chart (range=1mo, interval=1d), relevant meta + O/H/L/C.
         from unittest.mock import Mock
@@ -402,7 +523,10 @@ class CandleSources(unittest.TestCase):
                 record = read_csv(data / (asset[2] + ".csv"))
                 bars = json.loads((out.parent / f"candles/{key}.json").read_text())["bars"]
                 dates = [r[0] for r in record]
-                self.assertEqual(latest in dates, asset[2].startswith("FX-"), key)
+                is_fx_day = asset[2].startswith("FX-") and (
+                    key != "usdcny" or cny_market_session(date.fromisoformat(latest))
+                )
+                self.assertEqual(latest in dates, is_fx_day, key)
                 self.assertEqual(bars, record, key)
 
     def test_london_finished_session_invalid_latest_and_weekend_carry(self):
@@ -496,7 +620,13 @@ class CandleSources(unittest.TestCase):
             self.assertEqual(hashlib.sha256(body).hexdigest(), a["candleSha256"])
             rows = json.loads(body)["bars"]
             self.assertGreater(len(rows), 1000)
-            self.assertEqual(rows, read_csv(root / "data/world" / (symbol + ".csv")))
+            archived = read_csv(root / "data/world" / (symbol + ".csv"))
+            if key == "usdcny" and "stagnantDates" in a:
+                # Source marks alter only the derived view, never the recorded CSV.
+                self.assertEqual(rows, [r for r in archived if r[0] not in a["stagnantDates"]
+                                        and cny_market_session(date.fromisoformat(r[0]))])
+            else:
+                self.assertEqual(rows, archived)
             for _, o, h, l, c, _ in rows:
                 self.assertGreaterEqual(h, max(o, c, l))
                 self.assertLessEqual(l, min(o, c, h))

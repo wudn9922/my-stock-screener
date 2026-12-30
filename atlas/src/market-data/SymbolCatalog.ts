@@ -189,7 +189,8 @@ export type SymbolDirectoryExchange =
   | 'NYSE American'
   | 'NYSE Arca'
   | 'Cboe BZX'
-  | 'IEX';
+  | 'IEX'
+  | 'TXSE';
 
 export interface SymbolDirectoryEntry {
   /** Canonical Yahoo symbol: 2330.TW, 6488.TWO, NVDA, BRK-B. */
@@ -220,6 +221,7 @@ const DIRECTORY_EXCHANGES: readonly SymbolDirectoryExchange[] = [
   'NYSE Arca',
   'Cboe BZX',
   'IEX',
+  'TXSE',
 ];
 
 export const symbolDirectoryDocumentSchema = z.object({

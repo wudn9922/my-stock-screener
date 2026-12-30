@@ -1,4 +1,5 @@
-import { insiderBuysFor } from '../report/insiderBuys';
+import { insiderClusterStatus } from '../report/insiderBuys';
+import { matchingPatterns, patternDetail } from '../report/chartPatterns';
 import { monthlyYoYs } from '../report/monthlyRevenue';
 import type { GroupItem } from '../report/schema';
 import type { SavedWatchlist, WatchlistVisit } from './model';
@@ -44,9 +45,13 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
   if (chip.id === 'pe') {
     const figures = context.pe?.[item.symbol];
     return figures?.peTtmLoss ? '近四季虧損，本益比不適用'
-      : figures?.peTtmMissing ? '近四季 EPS 資料不足' : `本益比 ${number(screenerPeValue(figures), ' 倍')}`;
+      : figures?.peTtmMissing ? figures.reason ?? '近四季 EPS 資料不足' : `本益比 ${number(screenerPeValue(figures), ' 倍')}`;
   }
-  if (chip.id === 'insiderCluster') return insiderBuysFor(context.insiderBuys, item.symbol)?.clusterBuy ? '近 30 天達集體買進' : '近 30 天未達集體買進';
+  if (chip.id === 'insiderCluster') {
+    const status = insiderClusterStatus(context.insiderBuys, item.symbol);
+    return status === null ? 'SEC 內部人申報未確認' : status ? '近 30 天達集體買進' : '近 30 天未達集體買進';
+  }
+  if (chip.id === 'kp') return matchingPatterns(context.chartPatterns, context.market, item.symbol, { kinds: [], stage: null }).map(patternDetail).join('；') || '目前沒有型態';
   if (chip.id === 'mrev' && state.mrev) return monthlyYoYs(context.monthlyRevenue, item.symbol, state.mrev.months).map(value => number(value, '%')).join('／');
   if (chip.id === 'mrev3') return `近三月累計營收年增 ${number(context.monthlyRevenue?.items[item.symbol]?.yoy3, '%')}`;
   const record = growthRecordFor(item, context.growth);
@@ -93,8 +98,13 @@ export function explainWatchlistChanges(visit: WatchlistVisit, list: SavedWatchl
   const explain = (symbol: string, entered: boolean): ChangeReason => {
     if (list.kind === 'manual' && !list.symbols.includes(symbol)) return { title: '目前未列入手動清單', conditions: [] };
     const item = bySymbol.get(symbol);
+    if (!item && entered && list.kind === 'manual') return { title: '本次在手動清單內', conditions: [] };
     if (!item) return { title: '已不在目前來源名單，無法判定原始指標原因', conditions: [] };
-    const conditions = chips.map(chip => ({ label: chip.label, value: chip.unavailable ?? actualValue(chip, item, state, context), passed: passing.get(chip.id)?.has(symbol) ?? null }));
+    const conditions = chips.map(chip => ({
+      label: chip.label, value: chip.unavailable ?? actualValue(chip, item, state, context),
+      passed: (chip.id === 'insiderCluster' && insiderClusterStatus(context.insiderBuys, item.symbol) === null)
+        ? null : passing.get(chip.id)?.has(symbol) ?? null,
+    }));
     const failed = conditions.filter(condition => condition.passed === false);
     const unknown = conditions.some(condition => condition.passed === null);
     return {

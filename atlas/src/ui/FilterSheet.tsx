@@ -210,7 +210,7 @@ export function FilterSheet(props: FilterSheetProps) {
             <TechnicalSections
               {...section}
               marketName={marketName} setDraft={setDraft} invalidDraft={invalidDraft}
-              onPreset={props.onPreset} hasFixedMAs={props.hasFixedMAs} shortHighWindow={props.shortHighWindow}
+              onPreset={props.onPreset} hasFixedMAs={props.hasFixedMAs} shortHighWindow={props.shortHighWindow} patternsAsOf={props.patternsAsOf}
               volumeText={volumeText} setVolumeText={setVolumeText} volumeInvalid={volumeInvalid}
               amountText={amountText} setAmountText={setAmountText} amountInvalid={amountInvalid}
             />
@@ -220,7 +220,7 @@ export function FilterSheet(props: FilterSheetProps) {
               {...section}
               growthPending={growthPending} fundamentalsBlocked={fundamentalsBlocked}
               retryPe={props.retryPe} retryPeRiver={props.retryPeRiver}
-              insiderAsOf={props.insiderAsOf} monthlyRevenueNotice={props.monthlyRevenueNotice}
+              insiderNotice={props.insiderNotice} monthlyRevenueNotice={props.monthlyRevenueNotice}
               peLower={peLower} setPeLower={setPeLower} peUpper={peUpper} setPeUpper={setPeUpper} peInvalid={peInvalid}
               perLower={perLower} setPerLower={setPerLower} perUpper={perUpper} setPerUpper={setPerUpper} perInvalid={perInvalid}
               monthlyCount={monthlyCount} setMonthlyCount={setMonthlyCount}

@@ -207,7 +207,7 @@ test('reopening the chart by notification keeps the requested stock in the URL f
 });
 
 const inboxLabel = '使用 Atlas 時優先顯示站內通知';
-const unreadNotice = { title: '未讀測試提醒', body: 'NVDA', eventId: '00000000-0000-4000-8000-000000000041',
+const unreadNotice = { title: '未讀測試提醒', body: '現價 1,050.00（距 MA20 +5.00%）｜估量較昨 +35.2%', eventId: '00000000-0000-4000-8000-000000000041',
   url: 'https://example.test/my-stock-screener/atlas/?page=chart&symbol=NVDA' };
 
 async function mockInbox(page: Page, enabled: boolean) {
@@ -261,6 +261,7 @@ test('inbox unread failure leaves the saved preference usable and retries indepe
   state.failStatus = true;
   await unread.getByRole('button', { name: '重試載入未讀通知' }).click();
   await expect(unread).toContainText(unreadNotice.title);
+  await expect(unread.getByText(unreadNotice.body)).toBeVisible();
   await expect(panel.getByRole('alert')).toHaveCount(0);
   await expect(toggle).toBeEnabled();
 });

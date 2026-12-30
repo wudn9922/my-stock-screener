@@ -70,8 +70,9 @@ Extraction rules (see CONCEPTS for the us-gaap concepts per field):
 - Period ends within SAME_PERIOD_DAYS (5) of each other are one period. Quarter ends 6–79 days apart
   are two reporting calendars under one CIK (a merger's predecessor and the registrant): only the
   one filed later is kept (_drop_colliding_quarters). Annual periods are never dropped.
-- totalDebt / cash: see _total_debt / _cash (judgement calls documented there). A current portion
-  alone is never a total debt (null), nor is a partial balance next to full ones (_suspect_debt).
+- totalDebt / cash: see sec_total_debt / _cash. Debt is a complete balance of one filing, else that
+  filing's borrowing lines ("debt-approx") when it names no larger borrowing, else null. A current
+  portion alone is never a total debt, nor is a partial balance next to full ones (_suspect_debt).
 - Revenue scope: with a stored Yahoo revenue the SEC series must lie within a median 50% of it, else
   the file is not written at all (skip "revenue-scope-mismatch", _revenue_scope_error).
 
@@ -122,6 +123,8 @@ from sec_client import (
     parse_ticker_map, refusal_reason, resolve_user_agent,
 )
 from sec_merge import merge_into_document, read_index, reference_from_document, update_index, upgrade_document
+from sec_bank_revenue import with_bank_revenue
+from sec_parent_income import with_parent_income
 from sec_parse import (
     ANNUAL_FORMS, CONCEPTS, FIELD_UNITS, FLOW_FIELDS, INSTANT_FIELDS, QUARTERLY_FORMS,
     SEC_ISSUES, SecResult, eps_inconsistent, extract_periods,
@@ -235,7 +238,7 @@ def seed_ticker(key, cik_map, client, out_dir, force, now, splits=None, foreign=
     if cik is None:
         return _outcome("no-cik")
     try:
-        facts = client.company_facts(cik)
+        facts = with_bank_revenue(with_parent_income(client.company_facts(cik)))
     except FetchError as error:
         return _outcome("fetch-error", str(error))
     if facts is None:
@@ -253,7 +256,7 @@ def seed_ticker(key, cik_map, client, out_dir, force, now, splits=None, foreign=
         # Request failures are what they are for the mapped CIK: FetchError → fetch-error, and
         # TooManyFailures stops the run (it propagates)
         try:
-            older = client.company_facts(old_cik)
+            older = with_bank_revenue(with_parent_income(client.company_facts(old_cik)))
         except FetchError as error:
             return _outcome("fetch-error", str(error))
         if older is not None:

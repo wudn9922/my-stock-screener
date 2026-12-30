@@ -6,6 +6,7 @@ import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 import * as validation from '../../supabase/functions/market-chart/validate';
 import * as listed from '../../supabase/functions/market-chart/listed-flow';
+import * as analysts from '../../supabase/functions/market-chart/analyst-eps';
 import * as mexc from '../../supabase/functions/market-chart/mexc';
 import { EdgeYahooProvider } from '../src/market-data/EdgeYahooProvider';
 import { MarketCalendarStore, parseMarketCalendar } from '../src/market-data/MarketCalendar';
@@ -63,7 +64,7 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => Response; now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null; tpexResponse?: () => Response; secondary?: { key: string | null; missingTable?: boolean; lookup?: () => unknown } } = {}) {
+function harness(options: { analystResponse?: (url: URL, init?: RequestInit) => Response; listedResponse?: (url: URL, init?: RequestInit) => Response; now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null; tpexResponse?: () => Response; secondary?: { key: string | null; missingTable?: boolean; lookup?: () => unknown } } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
@@ -72,6 +73,7 @@ function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => R
   const mexcCalls: { url: URL; init?: RequestInit }[] = [];
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(String(input)); calls.push(url);
+    if (options.analystResponse) { if (url.hostname.endsWith('.yahoo.com')) return options.analystResponse(url, init); }
     if (options.listedResponse && ['openapi.twse.com.tw', 'api.finmindtrade.com'].includes(url.hostname))
       return options.listedResponse(url, init);
     if (url.href === lineIdToken.LINE_VERIFY_URL) {
@@ -121,7 +123,7 @@ function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => R
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   const warn = vi.fn();
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...validation, ...fugle, mayUseFugleAsSecondary, proveFugleSecondaryGrant, ...verifiedVolume, ...listed, ...mexc, ...mis,
+    ...validation, ...fugle, mayUseFugleAsSecondary, proveFugleSecondaryGrant, ...verifiedVolume, ...listed, ...analysts, ...mexc, ...mis,
     TwseMisClient: BoundMis, tpexIndexDaily: (at: number) => tpexIndexDaily(at, fetcher),
     ...accountIdentity, ...deviceSession, ...storageAccess,
     ...access, createMarketChartGate: (deps: access.GateDependencies) => access.createMarketChartGate({ ...deps, limits: options.limits ?? deps.limits }),
@@ -512,6 +514,24 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
     });
     expect(close.misCalls()[0]!.searchParams.get('ex_ch')).toBe('otc_o00.tw');
     expect(close.yahooSymbols()).toEqual(['2330.TW']);
+  });
+  it('requests only an opted-in stock after close, accepts a real auction and preserves its time and OHLC', async () => {
+    const now = Date.parse('2026-12-28T13:46:00+08:00');
+    const row = {c:'2382',ex:'tse',d:'20261228',t:'13:30:00',z:'-',trade:{t:'13:30:00',z:'295.5'},o:'290.5',h:'295.5',l:'284.5',v:'300',y:'296'};
+    const request = 'quotes=2382.TW,2330.TW&twClose=2382.TW,9999.TW';
+    const h = harness({now, warrants:[row]});
+    const result = (await (await h.request(request)).json()).results['2382.TW'].chart.result[0];
+    expect(h.misCalls()[0]!.searchParams.get('ex_ch')).toBe('tse_2382.tw');
+    expect(result.meta).toMatchObject({atlasLiveSource:'twse-mis',regularMarketPrice:295.5,regularMarketTime:Date.parse('2026-12-28T13:30:00+08:00')/1000});
+    expect(result.indicators.quote[0].close.at(-1)).toBe(295.5);
+    expect(result.indicators.quote[0].high.at(-1)).toBe(295.5);
+    await h.request(request);
+    expect(h.misCalls()).toHaveLength(1);
+    const carried = harness({now, warrants:[{...row,trade:{t:'13:12:00',z:'286'}}]});
+    expect((await (await carried.request(request)).json()).results['2382.TW'].chart.result[0].meta.atlasLiveSource).toBeUndefined();
+    const expired = harness({now:Date.parse('2026-12-28T14:30:00+08:00'),warrants:[row]});
+    await expired.request(request);
+    expect(expired.misCalls()).toHaveLength(0);
   });
   it.each([false, true])('does not classify OTC as Yahoo rate-limited in a mixed batch (MIS fails: %s)', async (misFails) => {
     // ^TWOII is beyond the initial six workers, where a prior Yahoo 429 otherwise
@@ -1027,5 +1047,89 @@ describe('personal listed-stock history on the actual market-chart handler', () 
     expect(await (await harness({ env, now, listedResponse }).request(query)).json())
       .toEqual({ symbol: '2330.TW', status: 'ok', flow: [{ date: day.date, net: -1499 }], holdings: 'quota' });
     expect(listedResponse.mock.calls[1]![0].searchParams.get('start_date')).toBe('2026-12-10');
+  });
+});
+
+describe('analyst EPS, for the owner only', () => {
+  const query = 'analystEps=CRM', admin = 'line-token-admin-001', secondaryToken = 'line-token-cloud-001';
+  const raw = (value: number) => ({ raw: value, fmt: String(value) });
+  const payload = { quoteSummary: { result: [{
+    earningsHistory: { history: [
+      { period: '-1q', quarter: { fmt: '2026-10-31' }, epsActual: raw(4.14), epsEstimate: raw(3.3), currency: 'USD', surprisePercent: raw(0.25) },
+      { period: '-2q', quarter: { fmt: '2026-07-31' }, epsActual: raw(3), epsEstimate: {}, currency: 'USD' },
+      { period: '-3q', quarter: { fmt: '2026-04-30' }, epsActual: raw(20), epsEstimate: raw(20), currency: 'TWD' },
+      { period: '-4q', quarter: {}, epsActual: raw(1), currency: 'USD' }] },
+    earningsTrend: { trend: [
+      { period: '0q', endDate: '2027-01-31', earningsEstimate: { avg: raw(3.43), numberOfAnalysts: raw(42), earningsCurrency: 'USD' }, revenueEstimate: { avg: raw(1) } },
+      { period: '+5y', endDate: '2031-01-31', earningsEstimate: { avg: raw(9), earningsCurrency: 'USD' } },
+      { period: '0y', endDate: '2027-01-31', earningsEstimate: { avg: {}, earningsCurrency: 'USD' } }] },
+  }] } };
+  function yahoo(answer: () => Response = () => Response.json(payload)) {
+    let crumbs = 0;
+    return vi.fn((url: URL, _init?: RequestInit) => {
+      if (url.hostname === 'fc.yahoo.com') return new Response('', { status: 404, headers: { 'Set-Cookie': 'A3=visitor; Path=/; Secure' } });
+      if (url.pathname.endsWith('/getcrumb')) return new Response('crumb-' + ++crumbs);
+      return answer();
+    });
+  }
+  const summaries = (mock: ReturnType<typeof yahoo>) => mock.mock.calls.filter(([url]) => url.pathname.includes('quoteSummary'));
+
+  it('answers the admin and the account the admin granted to themself, and nobody else', async () => {
+    const analystResponse = yahoo(), secondary = { key: CLOUD as string | null };
+    const h = harness({ analystResponse, secondary, env: { FUGLE_SELF_ACCOUNT_GRANTS: 'true' } });
+    for (const token of [null, 'line-token-invalid-001', 'line-token-user-0001', DEVICE_TOKEN]) {
+      const answer = await h.request(query, token, { headers: { 'X-Account-Key': ADMIN } });
+      expect(answer.status).toBe(token === null || token === 'line-token-invalid-001' ? 401 : 403);
+      expect(answer.headers.get('Cache-Control')).toContain('no-store');
+    }
+    expect(analystResponse).not.toHaveBeenCalled();
+    for (const token of [admin, secondaryToken]) {
+      const answer = await h.request(query, token);
+      expect(answer.status).toBe(200);
+      expect(answer.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(await answer.json()).toEqual({ symbol: 'CRM',
+        quarters: [{ end: '2026-10-31', actual: 4.14, estimate: 3.3 }, { end: '2026-07-31', actual: 3, estimate: null }],
+        next: [{ period: '0q', end: '2027-01-31', estimate: 3.43, analysts: 42 }] });
+    }
+    secondary.key = null;
+    expect((await h.request(query, secondaryToken)).status).toBe(403);
+    expect(summaries(analystResponse)).toHaveLength(2);
+    expect((await harness({ analystResponse, secondary: { key: CLOUD } }).request(query, secondaryToken)).status).toBe(403);
+  });
+
+  it('only accepts one US ticker and nothing next to it', async () => {
+    const analystResponse = yahoo(), h = harness({ analystResponse });
+    for (const bad of ['2330.TW', '%5EGSPC', 'crm', 'CRM/../X', '', 'CRM&symbol=AAPL', 'CRM&' + query, 'CRM&listedFlow=2330.TW'])
+      expect([400, 403]).toContain((await h.request('analystEps=' + bad, admin)).status);
+    expect(analystResponse).not.toHaveBeenCalled();
+    expect((await h.request('analystEps=BRK-B', admin)).status).toBe(200);
+  });
+
+  it('renews a refused crumb once, and pauses after a 429 without telling why', async () => {
+    let refuse = 1;
+    const renewed = yahoo(() => refuse-- > 0 ? new Response('private', { status: 401 }) : Response.json(payload));
+    const h = harness({ analystResponse: renewed });
+    expect((await h.request(query, admin)).status).toBe(200);
+    expect(summaries(renewed).map(([url]) => url.searchParams.get('crumb'))).toEqual(['crumb-1', 'crumb-2']);
+    expect(summaries(renewed)[0]![1]?.headers).toMatchObject({ Cookie: 'A3=visitor' });
+    const stubborn = yahoo(() => new Response('private', { status: 401 }));
+    expect((await harness({ analystResponse: stubborn }).request(query, admin)).status).toBe(503);
+    expect(summaries(stubborn)).toHaveLength(2);
+
+    const limited = yahoo(() => new Response('private', { status: 429 })), busy = harness({ analystResponse: limited });
+    for (let i = 0; i < 3; i++) {
+      const answer = await busy.request(query, admin);
+      expect([answer.status, await answer.json()]).toEqual([503, { status: 'unavailable' }]);
+    }
+    expect(summaries(limited)).toHaveLength(1);
+    busy.advance(16 * 60_000);
+    await busy.request(query, admin);
+    expect(summaries(limited)).toHaveLength(2);
+    expect(busy.warn).not.toHaveBeenCalled();
+  });
+
+  it('has nothing for a company nobody covers', async () => {
+    const h = harness({ analystResponse: yahoo(() => new Response('', { status: 404 })) });
+    expect(await (await h.request(query, admin)).json()).toEqual({ symbol: 'CRM', quarters: [], next: [] });
   });
 });

@@ -11,7 +11,7 @@ an earlier or official version of the same year recorded (quality.revisions).
   figure or the statement itself supports it (a whole-statement recast after a spin-off keeps its quarters as first
   reported), otherwise growth of the proven revenue, otherwise None. Nothing is estimated.
 - repair_document: writes only the two provable corrections (scale, proven revenue) into a stored US file, each with
-  its old value in quality.revisions.
+  its old value in quality.revisions, and gives a Yahoo period without revenue the total of its own two lines.
 """
 from copy import deepcopy
 from datetime import date, timedelta
@@ -52,6 +52,8 @@ def repair_scale(quarterly, annual):
     """Put quarters filed in another scale (and the Q4 derived from them) on the statement's scale, in place."""
     repaired = set()
     for period in quarterly:
+        if period.get("mixed"):
+            continue
         if (total := scaled_revenue(period)) is not None:
             period["rev"] = total
             repaired.add(period["fy"])
@@ -66,10 +68,12 @@ def repair_scale(quarterly, annual):
 
 def four_quarters(year, quarterly):
     """The year's Q1..Q4 when each occurs once and Q4 ends with the year, else None."""
+    if year.get("mixed"):
+        return None
     found = {}
     for period in quarterly:
         if period["fy"] == year["fy"]:
-            if period["fq"] in found:
+            if period.get("mixed") or period["fq"] in found:
                 return None
             found[period["fq"]] = period
     if set(found) != {1, 2, 3, 4} or abs((found[4]["day"] - year["day"]).days) > SAME_END_DAYS:
@@ -222,6 +226,7 @@ def _rows(section):
         return column[i] if isinstance(column, list) and i < len(column) else None
 
     return [{"i": i, "end": end, "day": date.fromisoformat(end), "fy": cell(section.get("fy"), i),
+             "mixed": bool((cell(section.get("yearBasis"), i) or {}).get("revenue")),
              "fq": cell(section.get("fq"), i), "rev": number(cell(values.get("revenue"), i)),
              "cost": number(cell(values.get("costOfRevenue"), i)), "gross": number(cell(values.get("grossProfit"), i))}
             for i, end in enumerate(ends) if type(cell(section.get("fy"), i)) is int]
@@ -247,6 +252,9 @@ def provable_years(document, annual, quarterly):
     newest year: when it is the official figure recorded next to the stored one)."""
     newer = None
     for year in sorted(annual, key=lambda row: row["day"], reverse=True):
+        if year.get("mixed"):
+            newer = None
+            continue
         versions = versions_of(document, year["day"])
         facts = assess(year, quarterly, versions)
         proven = facts["proven"] if suspect(facts) else None
@@ -260,12 +268,31 @@ def provable_years(document, annual, quarterly):
         newer = year["rev"] if year["rev"] is not None else newer
 
 
+def fill_yahoo_totals(document, sections):
+    """Give periods Yahoo published without its total revenue cost of revenue + gross profit, in place. Only Yahoo's: a
+    filing may tag a gross profit that leaves some revenue out."""
+    # A rejected quarterly amount is not a missing total to be recovered from two vendor lines.
+    # The actual 12/28 US rotation recreated the exact cross-vintage SDA amount this way.
+    from filed_review_arbitration import rejected_vendor_amounts
+    rejected = rejected_vendor_amounts(document)
+    only_yahoo = str(document.get("source") or "").startswith("Yahoo")
+    for kind, rows in sections:
+        sources = (document.get(kind) or {}).get("src")
+        for row in rows:
+            source = sources[row["i"]] if isinstance(sources, list) and row["i"] < len(sources) else None
+            if row["rev"] is None and (source == "yahoo" or source is None and only_yahoo):
+                candidate = statement_total(row)
+                if candidate != rejected.get((kind, row["end"], "revenue")):
+                    row["rev"] = candidate
+
+
 def repair_document(document, seen):
     """→ the stored US file with its provable revenue corrections, or None when there is nothing to correct."""
     if document.get("market") != "US":
         return None
     annual, quarterly = (_rows(document.get(kind) or {}) for kind in ("annual", "quarterly"))
     before = {(kind, row["i"]): row["rev"] for kind, rows in (("annual", annual), ("quarterly", quarterly)) for row in rows}
+    fill_yahoo_totals(document, (("annual", annual), ("quarterly", quarterly)))
     repair_scale(quarterly, annual)
     provable_years(document, annual, quarterly)
     changed = [(kind, row, before[kind, row["i"]]) for kind, rows in (("annual", annual), ("quarterly", quarterly))
@@ -273,10 +300,13 @@ def repair_document(document, seen):
     if not changed:
         return None
     result = deepcopy(document)
-    revisions = result.setdefault("quality", {}).setdefault("revisions", [])
+    if any(old is not None for _, _, old in changed):
+        revisions = result.setdefault("quality", {}).setdefault("revisions", [])
     for kind, row, old in changed:
         value = int(row["rev"]) if float(row["rev"]).is_integer() else row["rev"]
-        result[kind]["values"]["revenue"][row["i"]] = value
+        result[kind]["values"].setdefault("revenue", [None] * len(result[kind]["end"]))[row["i"]] = value
+        if old is None:
+            continue
         revisions.append({"kind": "scope-corrected", "period": kind, "end": row["end"], "field": "revenue",
                           "old": old, "new": value, "seen": seen})
     return result

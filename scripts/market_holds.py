@@ -82,7 +82,7 @@ US_REVISION_DETAILS = {
     "invalid-row": {"invalid-source-row", "invalid-archive-row", "malformed-source-row"},
     "history-gap": {"archive-session-gap", "tail-session-gap", "source-missing-retained-session",
                     "archive-session-mismatch", "session-coverage-incomplete", "no-completed-new-sessions"},
-    "split-evidence": {"split-in-range", "missing-split-evidence"},
+    "split-evidence": {"split-in-range", "missing-split-evidence", "unexplained-price-gap"},
     "source-evidence": {"missing-source-evidence", "source-identity-mismatch", "missing-session-evidence",
                         "malformed-source-packet", "accepted-frame-disagrees-with-yahoo-packet",
                         "source-outside-completed-sessions"},

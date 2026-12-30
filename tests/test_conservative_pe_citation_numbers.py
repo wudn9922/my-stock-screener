@@ -125,6 +125,15 @@ class CitationContractTests(unittest.TestCase):
         self.assertIn("34% [Q1]", report["evidence"].replace("34%[Q1]", "34% [Q1]"))
         self.assertIn("（Q9）", report["evidence"])
 
+    def test_bare_source_ids_after_a_semicolon_are_read_as_marks(self):
+        fraction = q.source_row("product", "official-issuer-release", "https://www.deltaww.com/zh-TW/press/41275",
+                                "2026-12-09", "34% 營收占比", "34%", .34, period="2026-11")
+        offered, none = self.bounded([fraction])
+        raw = receipt("34%", "標題稱 Q3；Q4 展望保守；N1。假設營收占比 34%；Q1。")
+        report = pe.validate_answer(raw, offered, none)
+        self.assertEqual(report["affectedEarningsRatio"], .06)
+        self.assertEqual(report["evidence"], "標題稱 Q3；Q4 展望保守。假設營收占比 34%[Q1]。")
+
     def test_annual_only_half_cap_unless_a_distinct_verified_downside_is_cited(self):
         filing = SEGMENTS | {"facts": {SEGMENT_EXCERPT: .08}}
         adverse = q.source_row("revenue-proxy", "article", "https://publisher.example.com/reporting/issuer",

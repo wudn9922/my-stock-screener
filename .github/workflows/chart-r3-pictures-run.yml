@@ -1,4 +1,4 @@
-# Temporary, on this branch only and never merged: phone pictures of the chart before and after the round 4 (resize) change.
+# Temporary, on this branch only and never merged: phone pictures of the chart before and after the foreign pane change.
 name: Chart pictures (temporary)
 on:
   push:
@@ -6,31 +6,6 @@ on:
 permissions:
   contents: read
 jobs:
-  checks:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        project: [mobile-chromium, desktop-chromium, iphone-webkit]
-        shard: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: atlas/package-lock.json
-      - working-directory: atlas
-        run: npm ci
-      - working-directory: atlas
-        env:
-          PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
-        run: bash ../.github/scripts/install-playwright.sh ${{ matrix.project == 'iphone-webkit' && 'webkit' || 'chromium' }}
-      - working-directory: atlas
-        run: npx playwright test --config=e2e-site/playwright.ci.config.ts chart-resize world-layout markets-layout market-coverage-charts index-and-small-charts approved index-volume breakouts breakout-warning breadth-signals rates pe-river batch17-warning-year archive-mini-charts monitor-signals layout-followups b13-a-data live-quotes chart-resume drawable-research market-bond-drawing batch16-index-close --project=${{ matrix.project }} --shard=${{ matrix.shard }}/3
   pictures:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -60,11 +35,7 @@ jobs:
           PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
         run: bash ../.github/scripts/install-playwright.sh chromium
       - working-directory: atlas
-        run: npx playwright test --config=e2e-site/playwright.config.ts chart-r4-pictures.spec.ts --project=desktop-chromium
-      - name: The resize test must fail on the live version
-        if: matrix.version == 'before'
-        working-directory: atlas
-        run: npx playwright test --config=e2e-site/playwright.config.ts chart-resize.spec.ts --project=desktop-chromium --output=/tmp/before-results || true
+        run: npx playwright test --config=e2e-site/playwright.config.ts foreign-pictures.spec.ts --project=desktop-chromium
       - name: Collect the pictures
         if: always()
         run: |
@@ -98,5 +69,5 @@ jobs:
           cp -r pictures/. branch/
           cd branch
           git add -A
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Temporary chart pictures for chart round 4 (test data)'
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Temporary chart pictures for foreign pane (test data)'
           git push origin HEAD:claude/chart-r3-pictures

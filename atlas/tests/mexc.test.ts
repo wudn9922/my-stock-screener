@@ -245,6 +245,36 @@ describe('actual user-settings handler with fake MEXC and relational storage', (
     expect(increase.body.data.document.accounts[0].holdings[0].quantity).toBe('0.05');
     expect(old.accounts[0]!.holdings).toHaveLength(3);
   });
+  it('confirms a balance that only grew in USDT at 1 USDT and keeps other coins and failures for the owner', async () => {
+    const f = await connected();
+    await f.request({ action: 'holdings.mexc.apply', accountId: MEXC_ACCOUNT.id, snapshotId: f.connection.snapshotId,
+      expectedRevision: f.connection.holdingRevision, costs: { ...costs, USDT: '0' } });
+    const sync = async (...rows: [string, string][]) => {
+      f.advance();
+      f.setBalances(rows.map(([asset, free]) => ({ asset, free, locked: '0' })));
+      const response = await f.request({ action: 'holdings.mexc.sync', accountId: MEXC_ACCOUNT.id });
+      expect(response.status).toBe(200);
+      const { connections: [connection], document } = response.body.data;
+      return { review: connection.needsReview, current: connection.holdingRevision === document.accounts[0].revision,
+        held: Object.fromEntries(document.accounts[0].holdings.map((h: { symbol: string; quantity: string; averageCost: string }) =>
+          [h.symbol, [h.quantity, h.averageCost]])) };
+    };
+    // USDT returns after being used up, then grows by dust while BTC shrinks.
+    expect(await sync(['BTC', '0.05'])).toMatchObject({ review: false, held: { 'BTC/USDT': ['0.05', '50000'] } });
+    expect(await sync(['BTC', '0.04'], ['USDT', '0.000000003'])).toEqual({ review: false, current: true,
+      held: { 'BTC/USDT': ['0.04', '50000'], 'USDT/USDT': ['0.000000003', '1'] } });
+    expect(await sync(['BTC', '0.04'], ['USDT', '0.005519843'])).toMatchObject({ review: false, held: { 'USDT/USDT': ['0.005519843', '1'] } });
+    // A coin that grew, or is new, still asks what it cost.
+    expect(await sync(['BTC', '0.05'], ['USDT', '1'])).toMatchObject({ review: true, held: { 'BTC/USDT': ['0.04', '50000'] } });
+    expect(await sync(['BTC', '0.04'], ['ETH', '1'], ['USDT', '1'])).toMatchObject({ review: true });
+    // A lost confirmation leaves the synced balance waiting, as before.
+    const rpc = f.db.rpc;
+    f.db.rpc = ((name: string, args: { operation?: string }) => args.operation === 'apply'
+      ? Promise.resolve({ data: null, error: { message: 'lost' } }) : rpc(name, args as never)) as typeof rpc;
+    expect(await sync(['BTC', '0.04'], ['USDT', '2'])).toMatchObject({ review: true, current: true, held: { 'USDT/USDT': ['0.005519843', '1'] } });
+    f.db.rpc = rpc;
+    expect(await sync(['BTC', '0.04'], ['USDT', '2'])).toMatchObject({ review: false, held: { 'USDT/USDT': ['2', '1'] } });
+  });
   it('clears a genuinely empty source snapshot after confirmed holdings and never treats malformed data as empty', async () => {
     const f = await connected();
     await f.request({

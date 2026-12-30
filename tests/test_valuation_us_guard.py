@@ -5,7 +5,6 @@ import tempfile
 import unittest
 from datetime import date
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_valuation_us as valuation
 
@@ -177,6 +176,77 @@ class NewerAnnualTests(unittest.TestCase):
             self.assertEqual(valuation.apply_newer_annuals({"AVGO": again}, quotes, folder), [])
             self.assertEqual(again["epsAnnual"], 9.3)
         self.assertNotIn("annualSource", valuation.build_record(9.31, (9.31, "2026-10-31"), again, "2026-12-24", True))
+
+
+class SameYearFilingTests(unittest.TestCase):
+    END = "2025-12-31"
+
+    def filing(self, stated, filed, income, shares, recent, current, quarters=()):
+        record = {"epsAnnual": stated, "annualPeriodEnd": self.END}
+        quote = {"marketCap": current * 10, "price": 10, "currency": "USD"}
+        document = annual_file(self.END, filed, income, "2024-12-31")
+        document["annual"]["values"]["dilutedShares"] = [None, shares]
+        document["quarterly"] = {
+            "end": ["2025-03-31", "2025-06-30", "2025-09-30", self.END, "2026-09-30"],
+            "values": {"epsDiluted": [*(quarters or [None] * 4), None], "dilutedShares": [None] * 4 + [recent]},
+        }
+        return record, quote, document
+
+    def test_reported_diluted_eps_despite_different_income_or_quarter_sum(self):
+        for symbol, stated, filed, income, shares, recent, current, quarters in (
+                ("RPRX", 1.367, 1.78, 770947000, 564455000, 557001000, 574989695, [.55, .07, .67, .49]),
+                ("BG", 4.219, 4.91, 816000000, 166466940, 194000000, 192142329, [1.48, 2.61, .84, .49]),
+                ("WSO", 11.44, 12.25, 496994000, 37899859, 38558158, 41350091, [1.93, 4.52, 3.98, 1.82]),
+                ("WSO-B", 11.44, 12.25, 496994000, 37899859, 38558158, 41350089, [1.93, 4.52, 3.98, 1.82]),
+                ("VMRK", 2.6495, 2.94, 1120089000, 390411000, 773779120, 774798514, [.67, .5, .76, 1.01]),
+                ("ATRO", .675, .81, 29359000, 36464000, 48531000, 43126707, [.26, .03, -.31, .78])):
+            with self.subTest(symbol):
+                args = self.filing(stated, filed, income, shares, recent, current, quarters)
+                self.assertEqual(valuation.newer_annual(*args), (filed, self.END, 2025))
+
+    def test_wrong_sign_even_if_shares_match(self):
+        for symbol, filed, income, shares in (("DMRA", 3.98, -209839000, 1363005),
+                                               ("DRIO", 10.12, -41714000, 3982956),
+                                               ("PRPL", 12., -51414000, 4329800)):
+            with self.subTest(symbol):
+                args = self.filing(-filed, filed, income, shares, shares, shares)
+                self.assertIsNone(valuation.newer_annual(*args))
+
+    def test_same_year_guards(self):
+        for field, value in (("epsClass", {"epsDiluted": {"proof": "cover"}}),  # PAGP
+                             ("epsClass", {"epsDiluted": {"proof": "other-class"}}),  # METCB
+                             ("shareBasisUnproven", 1), ("epsQuality", {"epsDiluted": "B"}),
+                             ("fieldSrc", {"epsDiluted": "yahoo"}), ("fieldSrc", {"dilutedShares": "yahoo"})):
+            with self.subTest(field=field, value=value):
+                record, quote, doc = self.filing(1.1, 1, 100, 100, 100, 100)
+                doc["annual"][field] = [None, value]
+                doc["annual"]["values"]["epsBasic"] = [None, 1.2]
+                self.assertIsNone(valuation.newer_annual(record, quote, doc))
+        record, quote, doc = self.filing(1.1, 1, 100, 100, 100, 100)
+        self.assertIsNotNone(valuation.newer_annual(record, quote, doc))
+        self.assertIsNone(valuation.newer_annual(dict(record, method="net income / ADR count"), quote, doc))
+        self.assertIsNone(valuation.newer_annual(record, dict(quote, currency="EUR"), doc))
+        self.assertIsNone(valuation.newer_annual(record, quote, dict(doc, foreignReporter=True)))
+        self.assertIsNone(valuation.newer_annual(dict(record, epsAnnual=1.05), quote, doc))
+        self.assertIsNone(valuation.newer_annual(record, quote, dict(doc, currency="CAD")))
+
+    def test_reverse_split_requires_direction_coverage_and_current_count(self):
+        # CALC: 1-for-5 followed by issuance. SKIN: 1-for-20. Both are losses.
+        for symbol, stated, filed, income, shares, recent, current, ratio in (
+                ("CALC", -1.97, -9.85, -29562000, 3002264, 6909889, 6895148, .2),
+                ("SKIN", -.16, -3.2, -9519000, 6789910, 6510178, 6542468, .05)):
+            with self.subTest(symbol):
+                record, quote, doc = self.filing(stated, filed, income, shares, recent, current)
+                split = {"events": [["2026-08-31", ratio]], "adjusted": True, "carried": "2026-11-10"}
+                self.assertIsNone(valuation.newer_annual(record, quote, doc))
+                doc["split"] = split
+                self.assertEqual(valuation.newer_annual(record, quote, doc), (filed, self.END, 2025))
+                for change in ({"adjusted": False}, {"carried": "2026-08-30"}, {"events": [["2026-08-31", 1 / ratio]]},
+                               {"events": [*split["events"], ["2026-12-01", .1]]}):
+                    self.assertIsNone(valuation.newer_annual(record, quote, dict(doc, split=split | change)))
+                self.assertIsNone(valuation.newer_annual(record, dict(quote, marketCap=10 * shares / ratio), doc))
+                doc["quarterly"]["values"]["dilutedShares"][-1] = None
+                self.assertIsNone(valuation.newer_annual(record, quote, doc))
 
 
 if __name__ == "__main__":

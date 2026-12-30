@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -291,6 +292,27 @@ class WorkflowCoverageTest(unittest.TestCase):
         self.assertIn("receipt.outputs.delivered != 'true'", sender['if'])
         self.assertEqual(sender['with']['discord-webhook'], '${{ secrets.DISCORD_WEBHOOK_URL1 }}')
         self.assertEqual(job['continue-on-error'], 'true')
+
+    def test_manual_pe_redo_only_suppresses_its_own_fallback(self):
+        workflows = ROOT / '.github/workflows'
+        producer = yaml.load((workflows / 'conservative-pe-ai.yml').read_text(), Loader=yaml.BaseLoader)
+        fallback = yaml.load((workflows / 'failure-notice-fallback.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(producer['name'], 'Conservative PE AI')
+        self.assertIn('!(inputs.symbols && !inputs.delivery)', producer['jobs']['notify-system-failure']['if'])
+        self.assertEqual(producer['run-name'],
+                         "${{ github.event_name == 'workflow_dispatch' && inputs.symbols && !inputs.delivery && "
+                         "'Conservative PE AI [manual-symbols]' || 'Conservative PE AI' }}")
+        marked, regular = producer['run-name'].split("'")[3:6:2]
+        guard = ' '.join(fallback['jobs']['fallback']['if'].split())
+        self.assertIn('"failure"', guard)
+        excluded = re.search(r"&& !\(github\.event\.workflow_run\.name == '([^']+)' && "
+                             r"github\.event\.workflow_run\.event == '([^']+)' && "
+                             r"github\.event\.workflow_run\.display_title == '([^']+)'\) &&", guard)
+        self.assertIsNotNone(excluded)
+        self.assertEqual(excluded.groups(), (producer['name'], 'workflow_dispatch', marked))
+        for run in ((producer['name'], 'schedule', regular), (producer['name'], 'schedule', marked),
+                    (producer['name'], 'workflow_dispatch', regular), ('Other', 'workflow_dispatch', marked)):
+            self.assertNotEqual(run, excluded.groups())
 
     def test_delivery_receipt_is_uploadable_and_contains_only_run_id(self):
         doc = yaml.load((ROOT / '.github/workflows/notify-failure.yml').read_text(), Loader=yaml.BaseLoader)

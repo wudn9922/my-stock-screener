@@ -8,7 +8,9 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-from breakout_alert.market_clock import TW_CALENDAR_NAME, get_exchange_session_times
+from breakout_alert.market_clock import (
+    NEW_YORK_TIMEZONE, TW_CALENDAR_NAME, US_CALENDAR_NAME, get_exchange_session_times,
+)
 from breakout_alert.tw_names import fill_missing_names
 
 
@@ -890,6 +892,10 @@ class PriceProvider:
                 regular_window = None
                 if market == "TW":
                     regular_window = get_exchange_session_times(TW_CALENDAR_NAME, decision_at.date(), TAIPEI)
+                elif market == "US" and decision.session_type == "regular":
+                    # A due request may finish after XNYS closes. An extended 1m
+                    # timestamp is not a regular trade, even if just received.
+                    regular_window = get_exchange_session_times(US_CALENDAR_NAME, decision_at.date(), NEW_YORK_TIMEZONE)
                 candidates = self.get_market_quotes(market_tickers, market, decision.session_type)
                 checked_at = self._clock()
                 market_quotes = {}

@@ -4,9 +4,12 @@ import gzip
 import http.client
 import importlib.util
 import json
+import os
+from pathlib import Path
 import time
 import urllib.error
 import urllib.request
+import zipfile
 import zlib
 
 from build_financials import CHART_URL, REQUEST_DELAY, connect_yahoo, financials_key, market_of
@@ -15,6 +18,9 @@ DEFAULT_USER_AGENT = "SecSeed w556087587@gmail.com"
 USER_AGENT_ENV = "SEC_USER_AGENT"
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
+# Every company's companyfacts in one file, rebuilt by SEC each night (download_sec_facts.py puts it on disk)
+BULK_FACTS_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
+FACTS_ARCHIVE_ENV = "SEC_FACTS_ARCHIVE"
 MIN_INTERVAL = 0.13                     # seconds slept after every request (SEC allows 10/s; this is ~7.5/s)
 BACKOFF_DELAYS = (2, 4, 8, 16, 32)      # seconds before retry 1..5 of one URL (6 attempts in all)
 MAX_CONSECUTIVE_FAILURES = 10           # failed attempts in a row (across URLs) → TooManyFailures
@@ -112,6 +118,42 @@ def sec_request(url, user_agent, accept="application/json"):
     return request
 
 
+class FactsArchive:
+    """SEC's nightly companyfacts.zip on disk: the same payload as FACTS_URL, without a request."""
+
+    def __init__(self, path):
+        self.members = zipfile.ZipFile(path)
+        self.names = set(self.members.namelist())
+
+    def checksum(self, cik):
+        """The archive's own checksum of one CIK's payload."""
+        name = f"CIK{cik10(cik)}.json"
+        return self.members.getinfo(name).CRC if name in self.names else None
+
+    def company_facts(self, cik):
+        """The payload of one CIK, or None when the archive has none or an unreadable one."""
+        name = f"CIK{cik10(cik)}.json"
+        if name not in self.names:
+            return None
+        try:
+            payload = json.loads(self.members.read(name))
+        except (OSError, ValueError, zipfile.BadZipFile, zlib.error):
+            return None
+        return payload if isinstance(payload, dict) else None
+
+
+def facts_archive(environ):
+    """The archive this run downloaded (env SEC_FACTS_ARCHIVE), or None: the client then asks company by company."""
+    path = environ.get(FACTS_ARCHIVE_ENV)
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        return FactsArchive(path)
+    except (OSError, zipfile.BadZipFile) as error:
+        print(f"::warning::SEC companyfacts archive unusable ({type(error).__name__}); asking company by company")
+        return None
+
+
 class SecClient:
     """
     Rate-limited, polite SEC client. opener(request) → (status, bytes) (raises OSError on network
@@ -123,10 +165,13 @@ class SecClient:
     - Every failed attempt counts towards consecutive_failures (across URLs); a good answer (and a
       404 where allowed) resets it. At max_failures → TooManyFailures.
     - stop_on_forbidden (--due runs): an HTTP 403 is not retried; it raises SecForbidden at once.
+    - archive (FactsArchive): company facts come from it; only a company it does not hold is requested.
     """
 
     def __init__(self, user_agent, opener=None, sleeper=None,
-                 backoff=BACKOFF_DELAYS, max_failures=MAX_CONSECUTIVE_FAILURES, stop_on_forbidden=False):
+                 backoff=BACKOFF_DELAYS, max_failures=MAX_CONSECUTIVE_FAILURES, stop_on_forbidden=False,
+                 archive=None):
+        self.archive = archive
         self.user_agent = user_agent
         self.opener = opener or urllib_opener
         self.sleeper = sleeper or time.sleep
@@ -138,8 +183,8 @@ class SecClient:
         self.failed_attempts = 0
         self.bytes_received = 0
 
-    def _request(self, url):
-        request = sec_request(url, self.user_agent)
+    def _request(self, url, accept="application/json"):
+        request = sec_request(url, self.user_agent, accept)
         self.requests += 1
         try:
             return self.opener(request)
@@ -151,6 +196,24 @@ class SecClient:
         self.consecutive_failures += 1
         if self.consecutive_failures >= self.max_failures:
             raise TooManyFailures(f"{self.consecutive_failures} consecutive failed requests (last: {problem} for {url})")
+
+    def get_html(self, url):
+        """One rate-limited SEC filing or filing index. No retries on a refusal."""
+        try:
+            status, body = self._request(url, "text/html")
+            self.bytes_received += len(body or b"")
+            if status == 403 and self.stop_on_forbidden:
+                raise SecForbidden(url)
+            if status != 200:
+                self._failed(url, f"HTTP {status}")
+                raise FetchError(f"HTTP {status} for {url}", status)
+            if body[:2] == b"\x1f\x8b":
+                body = gzip.decompress(body)
+            self.consecutive_failures = 0
+            return body.decode("utf-8", errors="replace")
+        except (OSError, EOFError, zlib.error, http.client.HTTPException) as error:
+            self._failed(url, str(error))
+            raise FetchError(f"unreadable SEC filing: {url}") from error
 
     def get_json(self, url, allow_404=False):
         """Decoded JSON of `url`; None for a 404 when allow_404. FetchError / TooManyFailures otherwise."""
@@ -186,11 +249,41 @@ class SecClient:
 
     def ticker_map(self):
         """{financials key: 10-digit CIK} from company_tickers.json."""
-        return parse_ticker_map(self.get_json(TICKERS_URL))
+        raw = self.get_json(TICKERS_URL)
+        mapping = parse_ticker_map(raw)
+        # The gross-profit audit reuses this run's published directory (no extra SEC request).
+        dest = os.environ.get("ATLAS_GROSS_TICKER_FILE")
+        if dest and mapping and not Path(dest).exists():
+            from build_valuation_us import write_atomic
+            try:
+                write_atomic(dest, raw)
+            except OSError:
+                # The normal SEC reads never depend on this optional local witness.
+                pass
+        if os.environ.get("ATLAS_BASIS_FACTS_DIR"):
+            # No inference for multiple classes sharing a CIK.
+            unique = {}
+            for key, value in mapping.items():
+                unique[value] = key if value not in unique else None
+            self.basis_symbols = unique
+        return mapping
 
     def company_facts(self, cik):
         """companyfacts payload of one CIK, or None when SEC has none (404)."""
-        return self.get_json(FACTS_URL.format(cik=cik10(cik)), allow_404=True)
+        value = self.archive.company_facts(cik) if self.archive else None
+        if value is None:
+            value = self.get_json(FACTS_URL.format(cik=cik10(cik)), allow_404=True)
+        directory = os.environ.get('ATLAS_BASIS_FACTS_DIR')
+        symbol = getattr(self, 'basis_symbols', {}).get(cik10(cik))
+        if directory and symbol and value:
+            from financial_basis_publication import capture
+            fin = os.environ.get('ATLAS_FINANCIALS_DIR') or Path(os.environ.get('ATLAS_REPORT_DIR') or '../docs/report')/'financials'
+            try:
+                capture(directory, symbol, cik10(cik), value, fin)
+            except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
+                # A failed optional witness cannot block the normal statement refresh.
+                print(f'::warning::Financial basis witness unavailable for {symbol}: {type(error).__name__}')
+        return value
 
 
 def parse_ticker_map(payload):

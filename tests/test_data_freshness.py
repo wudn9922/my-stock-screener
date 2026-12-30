@@ -407,7 +407,7 @@ class PublishedArtifactHealthTest(unittest.TestCase):
     def test_partial_coverage_and_stale_published_indices_are_distinct(self):
         samples = {
             'financials-index': {'version': 1, 'generatedAt': '2026-11-01T00:00:00Z', 'items': ['fixture']},
-            'ma-index': {'version': 3, 'generatedAt': '2026-10-01T00:00:00Z'},
+            'ma-index': {'version': 5, 'generatedAt': '2026-10-01T00:00:00Z'},
             'pe-stress': {'version': 1, 'generatedAt': '2026-11-04T00:00:00Z', 'rows': {}},
         }
         errors, checked, partial = health.artifact_age_issues(samples, clock())
@@ -653,6 +653,7 @@ class DedupeRecoveryTest(unittest.TestCase):
         data = sources('2026-11-02')
         by_path = {path: data[name] for name, (_, path, _) in health.DATASETS.items()}
         by_path['docs/report/market-calendar.json'] = calendar()
+        by_path['docs/report/data-status.json'] = None
         by_path['docs/report/breadth.json'] = None  # Older fixture does not expose typed coverage.
         by_path['docs/report/upcoming-events.json'] = {'version': 1, 'events': [], 'generatedAt': '2026-11-05T10:00:00Z'}
         by_path['docs/report/upcoming-events-status.json'] = {'version': 1, 'status': 'updated',

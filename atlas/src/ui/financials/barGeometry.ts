@@ -95,6 +95,16 @@ export function labelWidth(text: string, fontSize: number): number {
   return width * fontSize;
 }
 
+/** Which labels on one line can be drawn without touching: in the given order of importance, a later one gives way. */
+export function labelsThatFit(labels: readonly { x: number; width: number }[], order: readonly number[], gap = 4): Set<number> {
+  const kept = new Set<number>();
+  for (const index of order) {
+    const label = labels[index]!;
+    if ([...kept].every((other) => Math.abs(labels[other]!.x - label.x) >= (labels[other]!.width + label.width) / 2 + gap)) kept.add(index);
+  }
+  return kept;
+}
+
 /**
  * Right-hand % axis for the YoY line drawn over a bar chart. Its domain always contains zero, so the
  * ticks are the top, zero and bottom of the data. Null when no point can be drawn.

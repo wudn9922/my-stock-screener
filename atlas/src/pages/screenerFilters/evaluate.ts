@@ -1,4 +1,5 @@
-import { insiderBuysFor } from '../../report/insiderBuys';
+import { matchingPatterns } from '../../report/chartPatterns';
+import { insiderClusterStatus } from '../../report/insiderBuys';
 import { monthlyYoYs } from '../../report/monthlyRevenue';
 import type { GroupItem } from '../../report/schema';
 import { screenerPeValue } from '../../fundamentals/peFigures';
@@ -97,7 +98,11 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
     const quality = record(item)?.quality;
     return quality == null || (state.fq === 'good' ? quality === 'good' : quality !== 'limited');
   });
-  if (state.insiderCluster) tests.push(item => context.market === 'US' && !context.insiderBuys?.incomplete && item.status !== 'failed' && insiderBuysFor(context.insiderBuys, item.symbol)?.clusterBuy === true);
+  if (state.insiderCluster) tests.push(item => context.market === 'US' && item.status !== 'failed' && insiderClusterStatus(context.insiderBuys, item.symbol) === true);
+  if (state.kp) {
+    const kp = state.kp;
+    tests.push(item => item.status !== 'failed' && matchingPatterns(context.chartPatterns, context.market, item.symbol, kp).length > 0);
+  }
   if (state.fqeps) tests.push(item => recentExcludedEps(record(item)) === 0);
   if (eps && context.growth)
     tests.push((item) => {

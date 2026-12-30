@@ -79,6 +79,9 @@ it('chooses the latest trade and holds the previous close on a verified post-clo
   expect(newestStockQuote(proof(close - 86400), proof(close))?.asOf).toBe(close);
   expect(waitingForStockClose(proof(close - 86400), tw, close + 100)).toBe(true);
   expect(waitingForStockClose(proof(close), tw, close + 100)).toBe(false);
+  expect(waitingForStockClose({ ...proof(close), dailyBucketTime: true }, tw, close + 100)).toBe(true);
+  expect(waitingForStockClose(proof(close + 60), tw, close + 100)).toBe(true);
+  expect(newestStockQuote(proof(close + 60), proof(close), close)?.asOf).toBe(close);
   expect(waitingForStockClose(proof(close - 86400), tw, close + 100, null)).toBe(false);
 });
 

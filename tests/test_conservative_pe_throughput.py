@@ -13,10 +13,22 @@ from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, configu
 
 
 class ThroughputTests(unittest.TestCase):
+    def test_normal_skips_without_a_written_report_do_not_fail_the_sweep(self):
+        counts = dict(attempted=1, skipped=1, written=0, failed=0)
+        self.assertEqual(m.analysis_outcome(counts), "ok")
+        self.assertEqual(m.analysis_outcome(dict(counts, attempted=3, skipped=3)), "ok")
+        self.assertEqual(m.analysis_outcome(dict(counts, validation_skips={"A": "invalid"})), "failed")
+        self.assertEqual(m.analysis_outcome(dict(counts, skipped=0, failed=1, bounded_followup={"A": "cut"})), "failed")
+        self.assertEqual(m.analysis_outcome(dict(counts, skipped=0, failed=1)), "failed")
+
+    def test_zero_free_quota_is_a_normal_stop(self):
+        self.assertEqual(m.analysis_outcome(dict(attempted=0, written=0, failed=0, quota_exhausted=True)),
+                         "quota-exhausted")
+
     def test_second_sweep_uses_reloaded_budget_then_stops(self):
         selected = {s: PUBLIC | {"symbol": s} for s in ("AAA", "BBB", "CCC")}
-        self.assertEqual(m.DAILY_LIMIT, 45)
-        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "46"}), 45)
+        self.assertEqual(m.DAILY_LIMIT, 300)
+        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "301"}), 300)
         env = {"CONSERVATIVE_PE_AI_LIMIT": "2"}
         with TemporaryDirectory() as directory:
             out = Path(directory)
@@ -41,8 +53,15 @@ class ThroughputTests(unittest.TestCase):
             self.assertEqual(m.analysis_outcome(dict(attempted=0, failed=0)), "ok")
             state["used"] = 0
             state["providers"] = {row["id"]: row["daily_limit"] for row in m.load_providers()}
+            state["windows"] = {m.quota_key(row): dict(day=m.quota_day(row, NOW), used=row["daily_limit"], tokens=1)
+                                for row in m.load_providers()}
             m.write_json(path, state)
             self.assertFalse(m.followup_has_budget(path, NOW, env))
+            providers = m.Providers(session, {"GROQ_API_KEY": "fake"}, state=state, current=lambda: NOW)
+            counts = m.refresh_reports([selected["CCC"]], out, state, Mock(), Mock(), providers, publish, current=lambda: NOW)
+            self.assertEqual(m.analysis_outcome(counts), "quota-exhausted")
+            self.assertEqual(counts["attempted"], 0)
+            self.assertEqual(session.post.call_count, 1)
 
     def test_named_stock_reads_half_a_year_again_and_others_keep_thirty_days(self):
         selected = [PUBLIC | {"symbol": s} for s in ("AAA", "BBB")]

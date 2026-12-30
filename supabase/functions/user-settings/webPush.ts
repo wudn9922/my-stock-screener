@@ -8,7 +8,9 @@
  *   push.test        send a test notification to the caller's own devices
  * Server action (breakout_alert on Cloud Run, Authorization: Bearer <service-role key>):
  *   push.notify       { line_user_id, title, body, url, tag }
- *   push.notifyStable { line_user_id, title, body, url, tag, eventId, sessionStartAt }
+ *   push.notifyStable { line_user_id, title, body, url, tag, eventId, sessionStartAt, volume? }
+ *     volume: { symbol, text } marks the volume part of a Taiwan alert's body, which may be replaced for the owner
+ *     (see ownerVolume.ts) in web push and the inbox only.
  *
  * Subscriptions live in atlas_private.web_push_subscriptions behind public.atlas_web_push
  * (service_role only). The VAPID private key exists only as a Supabase secret.
@@ -494,12 +496,31 @@ async function releaseStableClaim(deps: PushDeps, parameters: Record<string, unk
   return ['yes', 'no'].includes(await stableClaim(deps, parameters, 'release'));
 }
 
+/**
+ * The better volume text may only use time that a slow claim could have used anyway: at most 2.5 seconds, all within
+ * the first five of the request. The longest total that breakout_alert/web_push.py allows for is therefore unchanged.
+ */
+const VOLUME_LIMIT_MS = 2500;
+const VOLUME_WINDOW_MS = 5000;
+export type OwnerVolume = (accountKey: string, symbol: string, limitMs: number) => Promise<string | null>;
+
+async function withOwnerVolume(message: PushMessage, accountKey: string, volume: unknown, limitMs: number, read: OwnerVolume) {
+  const { symbol, text } = (volume && typeof volume === 'object' ? volume : {}) as { symbol?: unknown; text?: unknown };
+  if (typeof symbol !== 'string' || typeof text !== 'string' || !message.body.endsWith(text)) return message;
+  const better = await read(accountKey, symbol, limitMs).catch(() => null);
+  if (!better) return message;
+  const rest = message.body.slice(0, message.body.length - text.length).replace(/｜$/, '');
+  return { ...message, body: clip(rest ? `${rest}｜${better}` : better, 400) };
+}
+
 /** Cloud Run alert sender. Authorization is a Supabase server key: constant-time match, else verified by PostgREST. */
 export async function handlePushNotify(
   request: Request, body: Record<string, unknown>, deps: PushDeps,
   requireCloud: (accountKey: string) => Promise<unknown>,
   sendLine?: (accountKey: string, message: PushMessage, stableEventId?: string, sessionStartAt?: string) => Promise<LineOutcome | void>,
+  ownerVolume?: OwnerVolume,
 ) {
+  const received = Date.now();
   await requirePushServerKey(request, deps);
   const lineUserId = String(body.line_user_id ?? '');
   if (!ACCOUNT_KEY_PATTERN.test(lineUserId)) throw new WebPushError(400, 'Invalid line_user_id');
@@ -526,8 +547,11 @@ export async function handlePushNotify(
   if (held === 'unknown') return { devices: 0, sent: 0, removed: 0, failed: 0, line: 'retryable', deliveryUnknown: false };
   // A concurrent attempt is not a proven provider delivery.
   if (held !== 'yes') return { devices: 0, sent: 0, removed: 0, failed: 0, line: 'ambiguous', deliveryUnknown: true };
+  const limit = Math.min(VOLUME_LIMIT_MS, received + VOLUME_WINDOW_MS - Date.now());
   const [web, line] = await Promise.allSettled([
-    sendToUser(deps, lineUserId, message, stable),
+    // LINE below keeps the monitor's own text and does not wait.
+    (stable && ownerVolume ? withOwnerVolume(message, lineUserId, body.volume, limit, ownerVolume) : Promise.resolve(message))
+      .then(ready => sendToUser(deps, lineUserId, ready, stable)),
     sendLine ? sendLine(lineUserId, message, stableEventId, stable ? start : undefined) : Promise.resolve('not-configured' as const),
   ]);
   if (!stable) {

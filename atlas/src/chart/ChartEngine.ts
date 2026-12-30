@@ -1,4 +1,4 @@
-import { INTRADAY_VOLUME_NOTE, isReconstructedIntradayIndexVolume, TWII_SOURCE_VOLUME_NOTE } from '../market-data/IntradayVolume';
+import { INTRADAY_VOLUME_NOTE, isReconstructedIntradayIndexVolume, TWII_SOURCE_VOLUME_NOTE, TWII_VOLUME_LABEL } from '../market-data/IntradayVolume';
 import { chartVolumeScope } from '../market-data/chartVolumeScope';
 import { palette } from '../app/palette';
 import { usGridMinutes, usGridStart } from '../market-data/usIntradayGrid';
@@ -33,6 +33,7 @@ import {
 import { bindInspectionDetails, fitInspectionChips } from './InspectionDetails';
 import { indexVolumeShort, inspectionCorner, inspectionDate, inspectionVolume, renderInspectionHeader, setPhoneText } from './InspectionReadout';
 import { CompactMaAxis, type MaBadge } from './CompactMaAxis';
+import { restoreDividends } from './dividendView';
 import { CorporateEventRail, locateCorporateEvents, type ChartAction } from './CorporateEventRail';
 import { captureViewRange, DEFAULT_RIGHT_BARS, latestViewRange, listedTailRange, restoreViewRange, type ViewRange } from './ChartPreferences';
 import { applyChartDateRange, resolveChartDate, type DateJumpResult } from './ChartDateJump';
@@ -66,6 +67,7 @@ import { calendarDate, getMarketProfile, isPublishedIndex, TAIWAN_INDEX_EXCHANGE
 import { chartReadoutSession } from '../ui/foreignSessionSelection';
 import { PressInspectionGate } from './PressInspection';
 import { PinnedCrosshairTouch, type PinSpot } from './PinnedCrosshair';
+import { RightEdgeTicks } from './RightEdgeTicks';
 import { chartTimeZone, marketTimeOptions, taipeiChartLabel } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice, CrosshairTickMask } from './AxisAppearance';
 import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, formatVolumeAxis, marketVolumeUnit } from '../ui/format';
@@ -85,6 +87,7 @@ interface PinnedCursor { time: number; pane: number; price: number | null }
 interface LogicalSpan { from: number; to: number }
 const TOUCH_EVENTS = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
 const HOVER_EVENTS = ['pointerdown', 'pointermove', 'mousemove'] as const;
+const MOUSE_CURSOR_EVENTS = ['mouseenter', 'mousemove'] as const;
 /** v5 forgets to release the finger of a cancelled touch (system gesture, alert)
  * and then ignores the next one. Finish that touch for it. */
 function resetNativeTouch(event: TouchEvent) {
@@ -99,6 +102,17 @@ export class ChartEngine {
   private latestCandleLine: IPriceLine | null = null;
   private latestPrice: number | null = null;
   private crosshairAxisY: number | null = null;
+  private tickFrame = 0;
+  private tickMeter?: CanvasRenderingContext2D | null;
+  private readonly edgeTicks = new RightEdgeTicks<Time>(
+    time => this.chart.timeScale().timeToCoordinate(time), () => this.chart.timeScale().width(), label => {
+      this.tickMeter ??= this.host.ownerDocument.createElement('canvas').getContext('2d');
+      if (!this.tickMeter) return label.length * axisFontSize();
+      // LWC draws the highest-weight marks bold (e.g. a year). Measure in CSS px, not physical px.
+      this.tickMeter.font = `bold ${this.chart.options().layout.fontSize}px ${AXIS_FONT_FAMILY}`;
+      return this.tickMeter.measureText(label).width;
+    },
+  );
   private readonly crosshairTicks = new CrosshairTickMask(price => this.candles.priceToCoordinate(price), axisFontSize);
   private readonly latestAxisView: ISeriesPrimitiveAxisView = {
     coordinate: () => -10_000,
@@ -129,6 +143,10 @@ export class ChartEngine {
   private eventMarkers: SeriesMarker<Time>[] = [];
   private corporateActions: readonly ChartAction[] = [];
   private corporateRail?: CorporateEventRail;
+  /** Total-return candles for viewing only. The app, alerts and saved drawings keep the traded prices in `tradedResult`. */
+  private dividendView = false;
+  private dividendDaily: readonly Bar[] = [];
+  private tradedResult: BarResult | null = null;
   private maReturnMarks = new MaReturnMarks();
   private maReturnMin = DEFAULT_MA_RETURN_MIN_PERCENT;
   private maReturnTotal = 0;
@@ -271,6 +289,7 @@ export class ChartEngine {
     this.indicators = new IndicatorEngine(this.chart);
     this.chart.subscribeCrosshairMove(this.crosshair);
     for (const type of TOUCH_EVENTS) host.addEventListener(type, this.touchInput, { capture: true, passive: false });
+    for (const type of MOUSE_CURSOR_EVENTS) host.addEventListener(type, this.strayMouse, true);
     for (const type of HOVER_EVENTS) host.addEventListener(type, this.hoverInput, { capture: true, passive: true });
     host.addEventListener('mouseleave', this.hoverLeave);
     window.addEventListener('blur', this.blurInspection);
@@ -421,6 +440,8 @@ export class ChartEngine {
     this.suppressCrosshairReadout = false;
     this.researchMarkers = [];
     this.eventMarkers = [];
+    this.tradedResult = null;
+    this.dividendDaily = [];
     this.corporateActions = [];
     this.corporateRail?.set([]);
     this.clearMaReturnData();
@@ -435,10 +456,42 @@ export class ChartEngine {
     this.sourceLabel.textContent = '';
     this.sourceLabel.removeAttribute('title');
   }
+  /** What the candles show: the traded prices, or the same bars with later cash dividends taken out. */
+  private displayed(result: BarResult): BarResult {
+    if (!this.dividendView) return result;
+    const market = result.market ?? getMarketProfile(this.symbol);
+    const bars = restoreDividends(result.bars, this.corporateActions, this.timeframe, market, this.dividendDaily);
+    return bars === result.bars ? result : { ...result, bars };
+  }
+  private shownDrawings(drawings: readonly Drawing[]) {
+    // Saved anchors are traded prices; they would sit on the wrong candles here.
+    return this.dividendView ? [] : drawings.filter(d => drawingVisible(d, this.symbol, this.timeframe));
+  }
+  /** Switch the candles and their averages in place; the viewport and all saved data stay as they are. */
+  setDividendView(on: boolean, daily: readonly Bar[] = []) {
+    if (this.dividendView === on && this.dividendDaily === daily) return;
+    this.dividendView = on;
+    this.dividendDaily = daily;
+    if (this.controller) {
+      this.controller.cancel();
+      this.controller.machine.select(null);
+      this.controller.machine.drawings = this.shownDrawings(this.allDrawings);
+    }
+    this.redrawTraded();
+    if (this.bars.length) this.candles.priceScale().applyOptions({ autoScale: true });
+  }
+  private redrawTraded() {
+    if (!this.tradedResult) return;
+    const read = this.ohlcBar?.time;
+    if (!this.patchBars(this.tradedResult) || read === undefined) return;
+    // A held or pinned candle must not keep its previous price basis.
+    this.ohlcBar = this.bars[this.barIndices.get(read) ?? -1] ?? this.ohlcBar;
+    this.renderHeader();
+  }
   load(
     symbol: string,
     timeframe: Timeframe,
-    result: BarResult,
+    traded: BarResult,
     drawings: Drawing[],
     indicators: IndicatorInstance[],
     range?: ViewRange,
@@ -466,7 +519,11 @@ export class ChartEngine {
     this.indicators.clear();
     this.researchMarkers = [];
     this.eventMarkers = [];
-    this.corporateActions = [];
+    // The same chart keeps its known dividends, so a refresh in the dividend view does not flash traded prices.
+    if (contextChanged) {
+      this.corporateActions = [];
+      this.dividendDaily = [];
+    }
     this.corporateRail?.set([]);
     this.clearMaReturnData();
     this.markers.setMarkers([]);
@@ -482,6 +539,8 @@ export class ChartEngine {
     this.volume.applyOptions({ priceFormat: volumeFormat });
     this.volumeAverage.applyOptions({ priceFormat: volumeFormat });
     this.timeframe = timeframe;
+    this.tradedResult = traded;
+    const result = this.displayed(traded);
     this.bars = result.bars;
     this.atr = averageTrueRange(result.bars);
     this.barIndices = new Map(result.bars.map((b, i) => [b.time, i]));
@@ -497,16 +556,17 @@ export class ChartEngine {
     ]);
     this.setLatestCandleLine(result.bars.at(-1));
     this.syncVolumeData(result.bars);
-    this.chart.applyOptions({
-      ...marketTimeOptions(market, timeframe),
-    });
-    const visible = drawings.filter((d) => drawingVisible(d, symbol, timeframe));
+    this.edgeTicks.clear();
+    this.chart.applyOptions(marketTimeOptions(market, timeframe, calendar === 'regular'
+      ? (time, label) => this.edgeTicks.format(time, label) : undefined));
+    const visible = this.shownDrawings(drawings);
     const machine = new DrawingStateMachine(
       symbol,
       this.mapper,
       transform,
       visible,
       (next, label) => {
+        if (this.dividendView) return;
         // Preserve any future timeframe-scoped objects not visible in this view.
         const hidden = this.allDrawings.filter((d) => !drawingVisible(d, symbol, timeframe));
         this.callbacks.commit(symbol, [...hidden, ...next], label, timeframe);
@@ -552,11 +612,13 @@ export class ChartEngine {
    * place and keeps drawings, tool, selection and the visible range. Returns false when a full
    * `load` is needed (a new bar appeared or history changed).
    */
-  patchBars(result: BarResult): boolean {
+  patchBars(traded: BarResult): boolean {
+    const result = this.displayed(traded);
     const bars = result.bars;
     if (!this.mapper || !this.controller || bars.length !== this.bars.length || bars.some((bar, i) => bar.time !== this.bars[i]!.time)) return false;
     const following = this.ohlcBar !== null && this.ohlcBar.time === this.bars.at(-1)?.time;
     const view = this.visibleRange();
+    this.tradedResult = traded;
     this.bars = bars;
     this.atr = averageTrueRange(bars);
     this.revision++;
@@ -612,7 +674,9 @@ export class ChartEngine {
     });
   }
   /** Refresh metadata even when the latest delayed OHLCV has not changed. */
-  refreshSource(result: BarResult) {
+  refreshSource(traded: BarResult) {
+    this.tradedResult = traded;
+    const result = this.displayed(traded);
     this.loadedResult = result;
     this.refreshMaReturns();
     this.renderSource(result, result.market ?? getMarketProfile(this.symbol));
@@ -637,7 +701,8 @@ export class ChartEngine {
     const uncertainUsTail = !asset && state !== 'simulated' && market.market === 'US'
       && minutes !== undefined && usGridStart(lastTime, this.timeframe) !== lastTime;
     const lastLabel = uncertainUsTail ? `最後一筆（非 ${minutes} 分鐘格點，未確認為 K 棒）` : '最後 K 棒';
-    this.sourceLabel.textContent = `${asset || (twInterval && !result.quote) ? '' : `${status} · `}${provenance} · ${asset?.unit ?? unit ?? market.currency} · ${sessionText}${intraday && !twInterval ? '（台北時間）' : ''} · ${status.startsWith('已收盤') ? (status.includes('尚待收盤價') ? '最近報價' : '收盤價') : stateText} · ${cacheText} · ${basisText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · ${lastLabel} ${lastCandle}`;
+    const dividendText = this.dividendView ? ' · 股利已還原（僅供檢視）' : '';
+    this.sourceLabel.textContent = `${asset || (twInterval && !result.quote) ? '' : `${status} · `}${provenance} · ${asset?.unit ?? unit ?? market.currency} · ${sessionText}${intraday && !twInterval ? '（台北時間）' : ''} · ${status.startsWith('已收盤') ? (status.includes('尚待收盤價') ? '最近報價' : '收盤價') : stateText} · ${cacheText} · ${basisText}${dividendText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · ${lastLabel} ${lastCandle}`;
     const observation = result.intradayQuoteObservation;
     if (observation && usGridStart(observation.time, this.timeframe) === lastTime) {
       const price = this.priceFormatter ?? ((value: number) => value.toFixed(this.pricePrecision));
@@ -659,7 +724,7 @@ export class ChartEngine {
     this.allDrawings = drawings;
     this.indicatorInstances = indicators;
     const m = this.controller.machine;
-    m.drawings = drawings.filter((d) => drawingVisible(d, this.symbol, this.timeframe));
+    m.drawings = this.shownDrawings(drawings);
     m.magnetOn = magnet;
     if (m.tool !== tool) this.controller.setTool(tool);
     // A drawing tool needs the plot's touches, so it puts the cursor away.
@@ -852,7 +917,9 @@ export class ChartEngine {
     this.refreshMarkers();
   }
   setCorporateEvents(events: readonly ChartAction[]) {
+    const changed = this.corporateActions !== events;
     this.corporateActions = events;
+    if (changed && this.dividendView) this.redrawTraded();
     if (!events.length && !this.corporateRail) return;
     this.corporateRail ??= new CorporateEventRail(this.chart, this.host, () => this.compactScale());
     this.corporateRail.set(locateCorporateEvents(events, this.bars, this.timeframe, getMarketProfile(this.symbol)));
@@ -1127,6 +1194,11 @@ export class ChartEngine {
       this.applyPin();
     });
   }
+  /** WebKit replays a mouse move at the last tap when the page redraws. The library ignores it only
+   * for half a second after a touch, so a finger holding still would lose the crosshair to that spot. */
+  private strayMouse = (event: Event) => {
+    if (this.gate.pressed) event.stopImmediatePropagation();
+  };
   private hoverInput = (event: Event) => this.gate.pointer(event as PointerEvent);
   private hoverLeave = () => this.gate.leave();
   private applyInspection(bar: Bar | null, visible: boolean) {
@@ -1227,7 +1299,17 @@ export class ChartEngine {
       else delete this.host.dataset.awayFromLatest;
     }
   }
+  private refreshEdgeTicks() {
+    if (this.tickFrame || !this.edgeTicks.needsRefresh()) return;
+    this.tickFrame = requestAnimationFrame(() => {
+      this.tickFrame = 0;
+      if (!this.edgeTicks.needsRefresh()) return;
+      this.edgeTicks.clear();
+      this.chart.timeScale().applyOptions({}); // invalidate only the cached formatted marks
+    });
+  }
   private logicalRangeChanged = (range: { from: number; to: number } | null) => {
+    this.refreshEdgeTicks();
     this.updateLatestVisibility(range);
     // The idle legend is fixed and still describes the latest candle, so a plain
     // pan or pinch needs no text or layout work. Only a cursor's candle moves.
@@ -1275,6 +1357,7 @@ export class ChartEngine {
     }
   }
   private scaleSizeChanged = () => {
+    this.refreshEdgeTicks();
     this.syncInspectionBounds();
     this.scheduleVisualFrame();
   };
@@ -1361,7 +1444,7 @@ export class ChartEngine {
       const taiwanLots = format === 'volume' && marketVolumeUnit(volumeSymbol) === '張';
       const name = target.parentElement?.querySelector('[data-indicator-volume-label]');
       if (format === 'volume' && !average && name) {
-        const label = taiwanWeighted ? '來源量（口徑待確認）' : '成交量';
+        const label = taiwanWeighted ? TWII_VOLUME_LABEL : '成交量';
         if (name.textContent !== label) name.textContent = label;
       }
       target.textContent = hidden
@@ -1518,12 +1601,15 @@ export class ChartEngine {
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.logicalRangeChanged);
     this.chart.timeScale().unsubscribeSizeChange(this.scaleSizeChanged);
     for (const type of TOUCH_EVENTS) this.host.removeEventListener(type, this.touchInput, true);
+    for (const type of MOUSE_CURSOR_EVENTS) this.host.removeEventListener(type, this.strayMouse, true);
     for (const type of HOVER_EVENTS) this.host.removeEventListener(type, this.hoverInput, true);
     this.host.removeEventListener('mouseleave', this.hoverLeave);
     this.chart.unsubscribeCrosshairMove(this.crosshair);
     this.candles.detachPrimitive(this.maReturnMarks);
     this.candles.detachPrimitive(this.compactMaAxis);
     this.candles.detachPrimitive(this.latestAxisBadge);
+    if (this.tickFrame) cancelAnimationFrame(this.tickFrame);
+    this.edgeTicks.clear();
     this.chart.remove();
   }
 }

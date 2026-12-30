@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "note": "Reviewed SEC exhibit facts missing from the standardized companyfacts feeds. Durations, share units and displayed GAAP fields were read together. Never apply to another ticker, period or changed raw triple.",
+  "receipts": [
+    ["AJG", "quarterly", "2026-09-30", [1.55,403000000,259400], [
+      {
+        "cik": "0000354190", "start": "2026-07-01", "end": "2026-09-30", "filed": "2026-10-29",
+        "accession": "0001628280-26-068263", "form": "8-K", "currency": "USD",
+        "sourceKind": "issuer-exhibit", "document": "EX-99.1",
+        "sourceUrl": "https://www.sec.gov/Archives/edgar/data/354190/000162828026068263/a3rdquarter2026earningsrel.htm",
+        "table": "Third-quarter consolidated GAAP results and Other Information (3rd Q Ended Sep 30, 2026)",
+        "shareLabel": "Diluted weighted average shares outstanding (000s)", "displayedShares": 259369, "shareScale": 1000,
+        "incomeLabel": "Net earnings attributable to controlling interests (USD millions)",
+        "epsLabel": "Diluted net earnings per share",
+        "values": {"EarningsPerShareDiluted":1.55,"NetIncomeLoss":403000000,"WeightedAverageNumberOfDilutedSharesOutstanding":259369000}
+      }
+    ]]
+  ]
+}

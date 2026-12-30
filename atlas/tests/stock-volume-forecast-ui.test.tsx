@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect } from 'vitest';
 import type { VolumeForecast } from '../src/market-data/VolumeEstimator';
+import { chartClosingVolume } from '../src/market-data/stockClosingQuote';
+import type { BarResult } from '../src/market-data/MarketDataProvider';
 import { StockVolumeForecastPanel } from '../src/ui/StockVolumeForecast';
 import { SameTimeVolumeChip } from '../src/ui/SameTimeVolumeChip';
 
@@ -24,8 +26,14 @@ describe('native stock volume readouts', () => {
     const text = panel({ vsRefSameTimeRatio: 1.25 });
     for (const s of ['486 張（486,000 股）','1,313.442 張（1,313,442 股）','2026/10/07','33.3%','1.35×（有效 19 日）','1.25×','19 日（最多 20 日）','99.9%（20 日）','缺漏不補零','累計至 10:30（台北）','落後 2 分鐘','富果']) expect(text).toContain(s);
   });
+  it('labels an actual decline as volume on the chip and in the reference-day detail', () => {
+    const closed = { status: 'post_close' as const, vsRefChangePct: -26.3, vsRefRatio: 0.737 };
+    expect(chip(closed)).toContain('收盤量較昨 -26.3%');
+    expect(panel(closed)).toContain('<dt>收盤量較基準日</dt><dd>-26.3%（0.74×）</dd>');
+    expect(panel()).toContain('<dt>估量較基準日</dt><dd>+21.6%（1.22×）</dd>');
+  });
   it('distinguishes an actual close, rolled comparison, early noise, and optional information', () => {
-    expect(chip({ status:'post_close', refDate:'2026-09-17', isRefDateRolledBack:true })).toContain('收盤較 09/17 +21.6%');
+    expect(chip({ status:'post_close', refDate:'2026-09-17', isRefDateRolledBack:true })).toContain('收盤量較 09/17 +21.6%');
     expect(panel({status:'post_close', refDate:'2026-09-17', isRefDateRolledBack:true,
       refRollbackReason:'TW_FTSE_REBALANCE'})).toContain('基準日已回溯');
     expect(panel({ status:'post_close' })).not.toContain('預估全日量');
@@ -54,5 +62,36 @@ describe('native stock volume readouts', () => {
       previousDate:'2026-10-07', cutoff:'', source:'daily', stale:false, comparison:'full-session' } as const;
     expect(renderToStaticMarkup(<SameTimeVolumeChip symbol="2330.TW" forecast={null} ratio={legacy} indexVolume={null} indexVolumeMissing={false} />)).toBe('');
     expect(chip({status:'unavailable', rvol20SameTime:null, currentCumVolume:null})).toContain('收盤量暫不估算');
+  });
+});
+
+describe('daily volume as a separate post-close readout', () => {
+  const date = '2026-12-29', close = Date.parse(date + 'T05:30:00Z') / 1000;
+  const bar = { time: Date.parse(date + 'T01:00:00Z') / 1000, open: 100, high: 101, low: 99, close: 100, volume: 16_697_000 };
+  const daily: BarResult = { bars: [bar], archive: { status: 'archive', lastDate: date }, asOf: close,
+    source: 'fixture archived daily', session: 'regular', delayed: true, adjusted: false };
+  const fallback = { ...sample, status: 'unavailable' as const, date, currentCumVolume: null, rvol20SameTime: null };
+  const view = (result: BarResult | null, now: number, f: VolumeForecast = fallback, provisional = false) =>
+    renderToStaticMarkup(<SameTimeVolumeChip symbol="2330.TW" forecast={f} ratio={null} indexVolume={null}
+      indexVolumeMissing={false} dailyClose={chartClosingVolume('2330.TW', result, now, provisional)} />);
+  it('accepts a published single daily bar without requiring a previous bar; never converts it into a ratio', () => {
+    expect(view(daily, close + 60)).toContain('收盤量 16,697 張');
+    expect(view(daily, close + 60)).not.toContain('較昨');
+    expect(view(daily, close - 1)).toContain('收盤量暫不估算');
+    expect(view(daily, close + 60, { ...sample, status: 'post_close' })).toContain('收盤量較昨 +21.6%');
+    expect(view(daily, close + 60, { ...sample, status: 'special_day_skipped' })).toContain('特殊日略過估量');
+    expect(view({ ...daily, bars:[{ ...bar, volume: 0 }] }, close + 60)).toContain('收盤量 0 股');
+  });
+  it('does not call yesterday’s, unknown, provisional or pre-close snapshot volume today’s closing volume', () => {
+    const yesterday = { ...bar, time: bar.time - 86400 };
+    for (const input of [null, { ...daily, bars:[yesterday] }, { ...daily, missingVolumeAt:[bar.time] },
+      { ...daily, archive:undefined, quote:{ symbol:'2330.TW', price:100, asOf:close-60, change:0, changePercent:0 } }]) {
+      expect(view(input, close + 60)).toContain('今日量尚未取得');
+    }
+    expect(view(daily, close + 60, fallback, true)).toContain('今日量尚未取得');
+  });
+  it('uses compact shares instead of Taiwan lots for a US close', () => {
+    expect(renderToStaticMarkup(<SameTimeVolumeChip symbol="NVDA" forecast={fallback} ratio={null} indexVolume={null}
+      indexVolumeMissing={false} dailyClose={{ date, shares:285_019_409 }} />)).toContain('收盤量 2.85億 股');
   });
 });

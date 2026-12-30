@@ -7,6 +7,7 @@ import { tpexIndexDaily } from "./tpex-index-daily.ts";
 // with the last month of daily rows per symbol (the site's once-a-minute live refresh).
 // GET ?warrantQuotes=066186.TW,714060.TWO → Taiwan MIS best bids and asks.
 // GET ?mexcMarket=spot&mexcPair=BTC%2FUSDT → public MEXC daily candles (also supports futures).
+// GET ?analystEps=CRM → analysts' EPS and estimates of a US company, for the owner of the site only.
 // Every request needs a signed-in Atlas user (X-Atlas-Token: LINE ID token or atlasdev. device token)
 // and passes the per-user / site-wide usage quota in access.ts. Atlas normalizes and validates the
 // payload client-side.
@@ -51,6 +52,7 @@ import {
 import { createFugleIntraday, REALTIME_REQUEST_BUDGET_MS } from "./fugle.ts";
 import { reconcileTwFiveMinuteVolume } from "./tw-five-minute-volume.ts";
 import { listedFlowGrant, listedFlowResponse } from "./listed-flow.ts";
+import { createAnalystEps } from "./analyst-eps.ts";
 import { fetchMexcCandles, validateMexcCandleRequest } from "./mexc.ts";
 
 const allowedOrigins = parseAllowedOrigins(Deno.env.get("ALLOWED_ORIGINS"));
@@ -132,6 +134,7 @@ const gate = createGate();
 async function mayReadListedFlow(accounts: string[], account: string): Promise<boolean> {
   return accounts.includes(account) || (await gate?.listedOwner(account)) === true;
 }
+const analystEps = createAnalystEps({ fetcher: (url, init) => fetch(url, init), now: () => Date.now(), userAgent: USER_AGENT });
 const GATE_UNAVAILABLE: GateFailure = {
   ok: false,
   status: 503,
@@ -259,6 +262,7 @@ async function quoteBatch(
   origin: string | null,
   value: string,
   listedFlow: boolean,
+  requestedCloses: string | null,
 ): Promise<Response> {
   const validation = validateQuotesRequest(value);
   if (!validation.ok) {
@@ -273,7 +277,9 @@ async function quoteBatch(
   const errors: Record<string, string> = {};
   const now = Date.now();
   // One MIS batch for the Taiwan members; Yahoo history and #224 fills run unchanged in parallel.
-  const taiwan = mis.get(validation.symbols);
+  // Intersect with the validated batch; the option cannot add another ticker/upstream.
+  const closeSymbols = new Set((requestedCloses ?? "").split(",").filter(symbol => validation.symbols.includes(symbol)));
+  const taiwan = mis.get(validation.symbols, closeSymbols);
   const otcClose = validation.symbols.includes(MIS_ONLY_QUOTE_SYMBOL) ? tpexIndexDaily(now) : null;
   const pending = validation.symbols.filter((symbol) => {
     // Filter before reading the Yahoo cache or assigning Yahoo rate-limit errors.
@@ -363,8 +369,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const personal = params.has("listedFlow") && !volumeProfile;
   const grant = personal ? listedFlowGrant((name) => Deno.env.get(name)) : null;
   if (personal && !grant) return errorResponse(origin, 403, "denied", "此資料未開放");
+  const analysts = params.has("analystEps") && !personal && !volumeProfile;
   const access = gate
-    ? await (personal || volumeProfile ? gate.freshGate() : gate).check(credential.token, credential.bearer)
+    ? await (personal || volumeProfile || analysts ? gate.freshGate() : gate).check(credential.token, credential.bearer)
     : GATE_UNAVAILABLE;
   if (!access.ok) return gateResponse(origin, access);
 
@@ -380,6 +387,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (grant) {
     const allowed = await mayReadListedFlow(grant.accounts, access.userId);
     return listedFlowResponse(params, allowed, grant, fetch, Date.now(), corsHeaders(origin, allowedOrigins));
+  }
+  if (analysts) {
+    // The same owner as Fugle: the admin and the one account the admin granted to themself.
+    const allowed = (await gate?.listedOwner(access.userId)) === true;
+    return analystEps(params, allowed, corsHeaders(origin, allowedOrigins));
   }
   if (params.has("mexcMarket") || params.has("mexcPair")) {
     const request = validateMexcCandleRequest(params);
@@ -430,7 +442,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       ? listedFlowGrant((name) => Deno.env.get(name))
       : null;
     const offered = !!listedGrant && await mayReadListedFlow(listedGrant.accounts, access.userId);
-    return quoteBatch(origin, quotes, offered);
+    return quoteBatch(origin, quotes, offered, params.get("twClose"));
   }
 
   const validation = validateChartRequest(params);

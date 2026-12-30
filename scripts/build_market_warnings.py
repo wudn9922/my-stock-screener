@@ -597,13 +597,15 @@ def fetch_indices(*, now=None, archive_dir=DEFAULT_ARCHIVE):
     # Same Yahoo daily OHLC source as main.download_index_history / IndexStatus;
     # never import main's account/report side effects or adjust by dividends.
     symbols = [s for cfg in PARAMS["markets"].values() for s in cfg["indices"]] + list(PARAMS["indexVolumeProxies"].values())
-    return read_index_daily(symbols, period="7y", min_bars=60, now=now, archive_dir=archive_dir)
+    return read_index_daily(symbols, period="7y", min_bars=60, now=now, archive_dir=archive_dir,
+                            archive_tail=True)
 
 
 def main(argv=None, inputs_loader=full.load_inputs, indices_loader=fetch_indices, now=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache-dir", default=full.DEFAULT_CACHE)
     parser.add_argument("--archive-dir", default=str(DEFAULT_ARCHIVE))
+    parser.add_argument("--staged-payload", help="Same-run archive payload; supplies index sessions Yahoo returns empty")
     parser.add_argument("--out", default=str(ROOT / "docs/report/market-warnings.json"))
     parser.add_argument("--log", default=str(ROOT / "docs/report/market-warnings-log.csv"))
     args = parser.parse_args(argv)
@@ -617,7 +619,16 @@ def main(argv=None, inputs_loader=full.load_inputs, indices_loader=fetch_indices
             previous = json.loads(Path(args.out).read_text())
         except (OSError, ValueError):
             previous = {}
-        indices = fetch_indices(now=now, archive_dir=args.archive_dir) if indices_loader is fetch_indices else indices_loader()
+        if indices_loader is fetch_indices:
+            from build_breakout_warning import warning_input
+            try:
+                with warning_input(args.archive_dir, args.staged_payload) as archive_root:
+                    indices = fetch_indices(now=now, archive_dir=archive_root)
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                print(f"Market warnings: 本次封存檔無法使用（{exc}），改用已發布封存", flush=True)
+                indices = fetch_indices(now=now, archive_dir=args.archive_dir)
+        else:
+            indices = indices_loader()
         payload = build_payload(inputs, indices, now, previous, archive_dir=args.archive_dir)
         # Validate the entire payload before appending any forward observations.
         json.dumps(payload, allow_nan=False)

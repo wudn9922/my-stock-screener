@@ -26,6 +26,13 @@ async function expectNoSideScroll(page: Page) {
   expect(await page.locator('#main').evaluate(main => main.scrollWidth - main.clientWidth)).toBeLessThanOrEqual(0);
 }
 
+/** Desktop: the data health card at the bottom has the same edges as the content above it. */
+async function expectHealthAligned(page: Page, content: Locator) {
+  const [health, body] = [await box(page.locator('.data-health')), await box(content)];
+  expect(Math.abs(health.left - body.left)).toBeLessThanOrEqual(1);
+  expect(Math.abs(health.right - body.right)).toBeLessThanOrEqual(1);
+}
+
 for (const [device, width, height] of sizes) test(`volume tab on ${device}`, async ({ page }, info) => {
   const now = new Date('2026-10-08T02:32:00Z');
   await page.setViewportSize({ width, height });
@@ -59,6 +66,7 @@ for (const [device, width, height] of sizes) test(`volume tab on ${device}`, asy
     expect(picker.left).toBeGreaterThanOrEqual(heading.right);
     expect(picker.top).toBeLessThan(heading.bottom);
   } else expect(right.top).toBeGreaterThanOrEqual(left.bottom);
+  if (width >= 1100) await expectHealthAligned(page, panel.locator('.stock-view-card').first());
   await picture(page, info.outputPath(`stock-volume-layout-${device}.png`));
 });
 
@@ -91,6 +99,7 @@ for (const [device, width, height] of sizes) test(`financials tab on ${device}`,
     const row = await box(cards);
     const edges = await cards.locator(':scope > *').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().right));
     expect(Math.abs(Math.max(...edges) - row.right)).toBeLessThanOrEqual(1);
+    await expectHealthAligned(page, cards);
   } else expect(digest.top).toBeGreaterThanOrEqual(profile.bottom);
   await picture(page, info.outputPath(`stock-financials-layout-${device}.png`));
 });

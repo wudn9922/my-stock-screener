@@ -3,7 +3,7 @@ import { test, expect } from '../e2e-support/test';
 import { palette } from '../src/app/palette';
 import { searchSymbol } from '../e2e/site-helpers';
 import { accountDatabase, mockDeviceAccount } from './account-fixture';
-import { mockSite, yahooChart } from './mocks';
+import { dailyBars, mockSite, yahooChart } from './mocks';
 import { expectForeignChartAboveDock, settleLayout } from './layout';
 
 test('2308: an outlying SMA, a late foreign report and a large restored forecast gap keep candles readable', async ({ page }, info) => {
@@ -122,4 +122,49 @@ test('2308: an outlying SMA, a late foreign report and a large restored forecast
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   await expect(region).toHaveCount(0);
   await expect(panes).toHaveCount(1);
+});
+
+test('a stock that foreign investors kept buying shows its holding line apart from readable net bars', async ({ page }, info) => {
+  const symbol = '2308.TW', width = page.viewportSize()!.width;
+  if (width === 390) await page.setViewportSize({ width, height: 844 });
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  // Invented figures: ordinary days of a few hundred lots, then a handful of block trades ten times as large.
+  let held = 72_000;
+  const days = dailyBars(symbol).slice(-240).map((bar, i) => {
+    const block = i > 188 && i % 9 === 0 ? 9_000 + (i % 5) * 3_500 : 0;
+    const net = block || Math.round(Math.sin(i * 1.7) * 900 + Math.cos(i * 0.31) * 500 + 420);
+    held += net;
+    return { date: new Date(bar.time * 1000).toISOString().slice(0, 10), net: net * 1000, count: held * 1000 };
+  });
+  await page.route('**/market-chart?listedFlow=' + symbol, route => route.fulfill({ json: { symbol, status: 'ok',
+    flow: days.map(({ date, net }) => ({ date, net })), holdings: days.map(({ date, count }) => ({ date, count, pct: 38.5 })) } }));
+  await page.goto('./?page=chart&symbol=' + symbol + '&tf=1D');
+  await expect(page.getByRole('region', { name: '外資買賣超' }).locator('.foreign-pane-readout')).toContainText('持股');
+  await page.mouse.move(0, 0);
+  await settleLayout(page);
+  const picture = await page.screenshot({ scale: 'css', path: info.outputPath('foreign-pane-' + width + '.png') });
+  await info.attach('外資副圖 ' + width + 'px', { body: picture, contentType: 'image/png' });
+  const plot = await page.locator('[data-atlas-pane="foreign"]').evaluate((row, { line, bars, legend }) => {
+    const layers = [...row.querySelectorAll<HTMLCanvasElement>('td:nth-child(2) canvas')], base = layers[0]!;
+    const all = Object.assign(document.createElement('canvas'), { width: base.width, height: base.height });
+    const ctx = all.getContext('2d')!, ratio = base.height / base.getBoundingClientRect().height;
+    for (const layer of layers) ctx.drawImage(layer, 0, 0);
+    const { data } = ctx.getImageData(0, 0, all.width, all.height), lengths: number[] = [];
+    let lineBottom = 0, barTop = Infinity;
+    for (let x = 0; x < all.width; x++) {
+      let length = 0;
+      for (let y = Math.ceil(legend * ratio); y < all.height; y++) {
+        const at = (y * all.width + x) * 4, color = '#' + [data[at]!, data[at + 1]!, data[at + 2]!].map(v => v.toString(16).padStart(2, '0')).join('');
+        if (color === line) lineBottom = Math.max(lineBottom, y / ratio);
+        if (bars.includes(color)) { length++; barTop = Math.min(barTop, y / ratio); }
+      }
+      if (length) lengths.push(length / ratio);
+    }
+    return { lineBottom, barTop, usualBar: lengths.sort((a, b) => a - b)[Math.floor(lengths.length / 2)] ?? 0 };
+  }, { line: palette.accent.toLowerCase(), bars: [palette.red, palette.green].map(color => color.toLowerCase()), legend: width <= 480 ? 41 : 0 });
+  expect(plot.lineBottom).toBeGreaterThan(0);
+  expect(plot.barTop).toBeGreaterThan(plot.lineBottom);
+  // On one scale with the block trades, half of the days were less than two pixels tall.
+  expect(plot.usualBar).toBeGreaterThan(3.5);
 });

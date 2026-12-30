@@ -29,6 +29,14 @@ test('147 US results: sticky headings, viewport-only archive cards and device di
   await expect(first).toContainText('QAA');
   await settleLayout(page);
   const phone = page.viewportSize()!.width <= 600;
+  // The page is the list's only scroll owner, at every width.
+  expect(await first.evaluate(el => {
+    const owners: string[] = [];
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (/^(auto|scroll)$/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) owners.push(node.id);
+    }
+    return owners;
+  })).toEqual(['main']);
   if (phone) {
     await expect(first.locator('.screener-sparkline svg')).toHaveAccessibleName('封存近 60 個交易日收盤走勢');
     await expect(first.locator('.card-rs')).toHaveText('RS 百分位 99');
@@ -42,13 +50,6 @@ test('147 US results: sticky headings, viewport-only archive cards and device di
     const tree = await first.ariaSnapshot();
     expect(tree.match(/MA20/g)).toHaveLength(1);
     expect(tree.split(pe)).toHaveLength(2);
-    expect(await first.evaluate(el => {
-      const owners: string[] = [];
-      for (let node = el.parentElement; node; node = node.parentElement) {
-        if (/^(auto|scroll)$/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight) owners.push(node.id);
-      }
-      return owners;
-    })).toEqual(['main']);
     expect(indices().length).toBeGreaterThan(0);
     expect(indices().length).toBeLessThan(15);
     expect(indices().join(',')).not.toContain('QCU');
@@ -60,7 +61,6 @@ test('147 US results: sticky headings, viewport-only archive cards and device di
   console.info('147 symbols, initial index/CSV:', before, requests.length - before);
   const main = page.locator('#main');
   const owner = resultScroller(page);
-  if (!phone) await main.evaluate(el => el.scrollTop = el.scrollHeight);
   await owner.evaluate(el => el.scrollTop = el.scrollHeight / 2);
   await expect(page.locator('.screener-row', { hasText: 'QCU' })).toBeVisible();
   if (phone) {
@@ -76,7 +76,6 @@ test('147 US results: sticky headings, viewport-only archive cards and device di
   expect(Math.abs(tools.y + tools.height - head.y)).toBeLessThanOrEqual(1);
   expect(proxy).toBe(0);
   await owner.evaluate(el => el.scrollTop = 0);
-  await main.evaluate(el => el.scrollTop = 0);
   await simple.click();
   await expect(first.locator('.row-quote b, .row-pe, .screener-card-data')).toHaveCount(0);
   await expect(first.locator('.change-pill')).toBeVisible();
