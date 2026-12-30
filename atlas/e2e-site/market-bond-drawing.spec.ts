@@ -51,7 +51,7 @@ test('Japan bonds distinguish the trading date, Atlas snapshot time and official
   await expect(page.getByText(/日本 10 年期殖利率觀測日 2026\/12\/03/)).toContainText('日銀政策目標生效日 2026/09/24');
   await expect(page.locator('.japan-rates-view time')).toHaveText('2026/12/06 23:06');
   await expect(page.locator('.japan-rates-view time')).toHaveAttribute('datetime', '2026-12-06T15:06:17Z');
-  await expect(page.getByRole('link', { name: /下一營業日台灣 08:30/ })).toHaveAttribute('href', 'https://www.mof.go.jp/faq/jgbs/04hf.htm');
+  await expect(page.getByRole('link', { name: /下一營業日台北時間 08:30/ })).toHaveAttribute('href', 'https://www.mof.go.jp/faq/jgbs/04hf.htm');
   await expect(page.getByText('Atlas 按資料排程更新，不是即時報價。', { exact: false })).toBeVisible();
 });
 

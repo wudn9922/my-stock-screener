@@ -475,6 +475,9 @@ for (const scenario of ['daily', 'wrong-currency', '5m'] as const) {
       await expect(row.locator('td').nth(0)).toHaveText(/8,800\.00\s*日報 2026\/12\/18$/);
       await expect(row.locator('td').nth(2)).toHaveText(/-1\.69%\s*至 12\/17$/);
     }
+    const toggle = page.getByRole('button', { name: '澳洲ASX 200', exact: true });
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await toggle.click(); // Sydney is available for comparison but not one of the default six.
     await expect(page.locator('.world-legend-range')).toHaveAttribute('data-through', verified ? date : previous);
   });
 }

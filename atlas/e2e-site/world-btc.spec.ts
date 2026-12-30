@@ -1,6 +1,5 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page, type TestInfo } from '@playwright/test';
-import { createHash } from 'node:crypto';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { researchFixtureBody } from './research-fixtures';
 import { buildReport, mockSite } from './mocks';
@@ -207,17 +206,12 @@ test('shows the Binance rolling 24-hour snapshot only while valid and keeps the 
   }
 });
 
-const phase = 'after';
 async function capture(page: Page, info: TestInfo, screen: string) {
   if (info.project.name !== 'mobile-chromium') return;
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  const name = `g5-${screen}-${phase}-390.png`;
+  const name = `g5-${screen}-after-390.png`;
   const png = await page.screenshot({ path: info.outputPath(name), scale: 'css', animations: 'disabled' });
   await info.attach(name, { body: png, contentType: 'image/png' });
-  const encoded = png.toString('base64');
-  const chunks = encoded.match(/.{1,2400}/g)!;
-  console.log(`B45G5-META ${name} ${chunks.length} ${createHash('sha256').update(png).digest('hex')}`);
-  chunks.forEach((part, i) => console.log(`B45G5-PNG ${name} ${i} ${part}`));
 }
 
 async function fixture(page: Page) {
