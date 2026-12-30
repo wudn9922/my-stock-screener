@@ -45,6 +45,8 @@ test('the near-breakout list opens from 選股, sorts, switches market and steps
     await expect(us.getByRole('link')).toContainText('已到價');
   }
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  // A long US company name must be cut, never push the prices out of the panel.
+  expect(await page.locator('.near-markets').evaluate(list => list.scrollWidth - list.clientWidth)).toBeLessThanOrEqual(0);
 
   await taiwan.getByRole('link').first().click();
   await expect(page).toHaveURL(/symbol=1301\.TW/);

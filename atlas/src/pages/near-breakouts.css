@@ -34,7 +34,7 @@
 }
 .near-switch > button.active { background: var(--surface-3); color: var(--text); font-weight: 700; }
 .near-head .near-sort { margin-left: auto; }
-.near-markets { display: grid; gap: 16px; align-items: start; }
+.near-markets { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .near-markets section {
   min-width: 0;
   overflow: hidden;
