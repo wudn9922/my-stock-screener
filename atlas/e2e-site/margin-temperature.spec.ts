@@ -1,4 +1,3 @@
-import { captureBatch45, fixedBatch45Phone } from './batch45-market-card-fixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
@@ -156,7 +155,8 @@ test('margin temperature retains a selected date across ranges and resets exclud
 });
 
 test('the margin temperature card distinguishes a cold balance from the heat percentile', async ({ page }, info) => {
-  await fixedBatch45Phone(page, info);
+  await page.clock.setFixedTime(new Date('2026-12-30T12:31:00Z'));
+  if (info.project.name === 'mobile-chromium') await page.setViewportSize({ width: 390, height: 844 });
   await mockSite(page);
   const latest = { date: '2026-12-29', close: 39_075.91, pct: 76.1, mdd: -32.5, hot: false, cold: true };
   await page.route('**/report/margin-temperature.json', route => route.fulfill({
@@ -169,5 +169,4 @@ test('the margin temperature card distinguishes a cold balance from the heat per
   await expect(card.locator('time')).toHaveAttribute('datetime', '2026-12-29');
   expect(await card.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   await expect(card.locator('.mt-gauge-head b')).toHaveText(['76.1%', '-32.5%']);
-  await captureBatch45(card, page, info, 'margin-cold');
 });

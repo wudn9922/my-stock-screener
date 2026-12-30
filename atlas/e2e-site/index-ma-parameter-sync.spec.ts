@@ -1,4 +1,3 @@
-import { captureBatch45, fixedBatch45Phone } from './batch45-market-card-fixture';
 import { misOnlyChart, parseMisRow } from '../../supabase/functions/market-chart/twse-mis';
 import { inspectCandle } from '../e2e-support/inspect-candle';
 import { test } from '../e2e-support/test';
@@ -227,7 +226,8 @@ test('the administrator console index editor uses the same index_configs set and
 });
 
 test('a single-MA market card shows the reported position', async ({ page }, info) => {
-  await fixedBatch45Phone(page, info);
+  await page.clock.setFixedTime(new Date('2026-12-30T12:31:00Z'));
+  if (info.project.name === 'mobile-chromium') await page.setViewportSize({ width: 390, height: 844 });
   const report = buildReport(1);
   const market = (report.markets as { key: string; indices: { name: string }[] }[]).find(item => item.key === 'jp')!;
   const index = market.indices[0]!;
@@ -236,7 +236,6 @@ test('a single-MA market card shows the reported position', async ({ page }, inf
   await page.goto('./?page=markets&market=jp');
   const card = page.getByRole('article', { name: index.name, exact: true });
   await expect(card.locator('.index-score')).toHaveText('均線 MA24：在上方（12/30 收盤）');
-  await captureBatch45(card, page, info, 'single-ma');
 });
 
 

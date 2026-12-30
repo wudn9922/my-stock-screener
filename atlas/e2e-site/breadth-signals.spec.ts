@@ -1,4 +1,3 @@
-import { captureBatch45, fixedBatch45Phone } from './batch45-market-card-fixture';
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
@@ -194,7 +193,8 @@ test('historical breadth date selection exposes each moving average sample size'
 });
 
 test('a finished breadth signal and a still-held signal show their plan on market overview', async ({ page }, info) => {
-  await fixedBatch45Phone(page, info);
+  await page.clock.setFixedTime(new Date('2026-12-30T12:31:00Z'));
+  if (info.project.name === 'mobile-chromium') await page.setViewportSize({ width: 390, height: 844 });
   const signal = breadthSignalsFixture('target');
   const exit = signal.markets.us.lowSignal.indices[0]!;
   signal.markets.us.lowSignal.indices[0] = { ...exit, trade: { ...exit.trade!, daysHeld: 24, expires: null } };
@@ -212,5 +212,4 @@ test('a finished breadth signal and a still-held signal show their plan on marke
   await expect(finished).not.toContainText('預估到期');
   await expect(finished).not.toContainText('24／60');
   await expect(active).toContainText('訊號 2026/10/27 · 持有 3／60 個交易日 · 預估到期 2027/01/21');
-  await captureBatch45(finished, page, info, 'breadth-exit');
 });
