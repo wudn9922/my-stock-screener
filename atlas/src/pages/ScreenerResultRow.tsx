@@ -61,6 +61,7 @@ export function Row({
   displayMode,
   hot,
   patterns = [],
+  foreign = null,
 }: {
   item: GroupItem;
   pe: PeFigures | undefined;
@@ -83,13 +84,14 @@ export function Row({
   hot?: HotNote;
   /** The row's chart patterns that satisfy the applied pattern condition. */
   patterns?: readonly PatternRow[];
+  foreign?: PillContent | null;
 }) {
   const [growthDetail, setGrowthDetail] = useState<PillContent['growth']>();
   const tone = toneClass(item.changePct);
   const status = itemStatusOf(item);
   const ticker = <b>{displayTicker(item.symbol)}</b>;
-  const metricPills = (displayMode === 'default' ? pills : pills.filter((key) => key === 'ema20' || key === 'kp')).flatMap((key) => {
-    const pill = key === 'kp' ? patternPill(patterns) : metricPill(item, key, growth, filters.turn, gateForPill(filters, key), key === 'ema20' && !filters.ema20 ? undefined : fixedMAs);
+  const metricPills = (displayMode === 'default' ? pills : pills.filter((key) => key === 'ema20' || key === 'kp' || key === 'fbuy')).flatMap((key) => {
+    const pill = key === 'kp' ? patternPill(patterns) : key === 'fbuy' ? foreign : metricPill(item, key, growth, filters.turn, gateForPill(filters, key), key === 'ema20' && !filters.ema20 ? undefined : fixedMAs);
     return pill ? [{ key, pill }] : [];
   });
   // A failed row has no close, so its MA distances would only read "—".
