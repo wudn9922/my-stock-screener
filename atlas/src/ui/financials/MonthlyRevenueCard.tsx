@@ -37,6 +37,6 @@ export function MonthlyRevenueCard({ symbol }: { symbol: string }) {
       ariaLabels={months.map((month, i) => `${month} 營收 ${format(values[i])} 億元，年增 ${percent(yoy[i])}`)}
       labelMode="extremes" selected={active} onSelect={setSelected} overlay={{ values: yoy, label: '年增率' }}
       initialVisibleCount={12} periodLabels={months} periodUnit="月" />
-    <p>來源：TWSE／TPEx、公開資訊觀測站官方月營收。未取得月份留空。</p>
+    <p className="fin-monthly-source">來源：TWSE／TPEx、公開資訊觀測站官方月營收。未取得月份留空。</p>
   </section>;
 }

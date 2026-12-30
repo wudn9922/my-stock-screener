@@ -246,9 +246,9 @@ export function Site() {
     [openChart],
   );
   // 「K線｜財務」 round trips keep the financials display choices without adding them to the chart URL.
-  const financialsMemory = useRef<Pick<Extract<Route, { page: 'financials' }>, 'p' | 'view' | 'statement'>>({});
+  const financialsMemory = useRef<Pick<Extract<Route, { page: 'financials' }>, 'p' | 'view' | 'statement' | 'part'>>({});
   useEffect(() => {
-    if (route.page === 'financials') financialsMemory.current = { p: route.p, view: route.view, statement: route.statement };
+    if (route.page === 'financials') financialsMemory.current = { p: route.p, view: route.view, statement: route.statement, part: route.part };
   }, [route]);
   const onChartState = useCallback(
     (symbol: string, tf: Timeframe) => {
@@ -274,7 +274,7 @@ export function Site() {
     if (route.page === 'chart' && route.view === 'research')
       syncRoute({ ...route, benchmark: undefined, sessions: undefined, ...researchComparison(route.symbol, options.benchmark, options.sessions) }, navId);
   };
-  // Previous/next in the list: same timeframe, same K線／價量／研究 view (or the financials page); the entry is
+  // Previous/next in the list: same timeframe, same K線／籌碼／分析 view (or the financials page); the entry is
   // replaced so Back still returns to the list.
   const stepList = useCallback((item: ChartListItem) => {
     const state = listState(window.history.state);
@@ -454,7 +454,7 @@ export function Site() {
           <RouteBoundary key={route.page}>
             {listNav}
             <Suspense fallback={pageFallback}>
-              <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view} statement={route.statement}
+              <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view} statement={route.statement} part={route.part}
                 onExit={chartBack}
                 onManageLists={manageLists}
                 onStockView={changeStockView} />

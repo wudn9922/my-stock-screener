@@ -85,19 +85,24 @@ test('Taiwan stock shows foreign ownership and shareholder count cards', async (
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await mockChips(page);
-  await page.goto('./?page=financials&symbol=2330.TW');
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=chips');
   const section = page.locator('.fin-chips-section');
   await expect(section).toBeVisible();
-  await expect(section.getByRole('heading', { name: '籌碼' })).toBeVisible();
+  await expect(page.getByTestId('chips-part-institutions')).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByTestId('chips-part-institutions')).toContainText('外資 73.2%');
   const foreign = section.locator('[data-chip="foreign"]');
   await expect(foreign).toContainText('外資持股比例');
   await expect(foreign).toContainText('證交所');
   await expect(foreign.locator('.fin-big')).toHaveText(/^\d+\.\d{2}$/);
+  // Opened directly, without the 財務 page's styles having loaded first.
+  expect(await foreign.locator('.fin-big').evaluate((node) => parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(24);
   await expect(foreign.locator('[data-chip-change="d1"]')).toContainText('較前一交易日');
   await expect(foreign.locator('[data-chip-change="d1"]')).toContainText('+0.05 個百分點');
   await expect(foreign.locator('[data-chip-change="m1"]')).toContainText('近 1 月');
   await expect(foreign.locator('.chip-spark svg path')).toHaveCount(1);
   await expect(foreign.locator('.chip-def')).toContainText('持有股數 ÷ 發行股數');
+  await page.getByTestId('chips-part-holders').click();
+  await expect(foreign).toHaveCount(0);
   const holders = section.locator('[data-chip="holders"]');
   await expect(holders).toContainText('總股東人數');
   await expect(holders).toContainText('集保結算所');
@@ -107,8 +112,6 @@ test('Taiwan stock shows foreign ownership and shareholder count cards', async (
   await expect(holders.locator('.chip-spark svg path')).toHaveCount(1);
   await expect(holders.locator('.chip-def')).toContainText('第 17 級');
   await expect(section.locator('.fin-chip.warn')).toHaveCount(0);
-  // The financial cards are still there and the page does not scroll sideways.
-  await expect(page.locator('.fin-card').first()).toBeVisible();
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   await section.scrollIntoViewIfNeeded();
   expect(errors).toEqual([]);
@@ -116,25 +119,30 @@ test('Taiwan stock shows foreign ownership and shareholder count cards', async (
 
 test('old data gets a 資料較舊 hint', async ({ page }) => {
   await mockChips(page, chipsFile({ stale: true }));
-  await page.goto('./?page=financials&symbol=2330.TW');
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=chips');
   await expect(page.locator('[data-chip="foreign"] .fin-chip.warn')).toContainText('資料較舊');
+  await page.getByTestId('chips-part-holders').click();
   await expect(page.locator('[data-chip="holders"] .fin-chip.warn')).toContainText('資料較舊');
 });
 
 test('OTC stock with unavailable TPEx source: friendly empty foreign card, holders still shown', async ({ page }) => {
   await mockChips(page, chipsFile({ tpexUnavailable: true }));
-  await page.goto('./?page=financials&symbol=6488.TWO');
+  await page.goto('./?page=chart&symbol=6488.TWO&tf=1D&view=chips');
   const foreign = page.locator('[data-chip="foreign"]');
   await expect(foreign).toContainText('櫃買中心');
   await expect(foreign.locator('.chip-empty')).toContainText('暫時無法取得');
+  await expect(page.getByTestId('chips-part-holders')).toContainText('21,000 人');
+  await page.getByTestId('chips-part-holders').click();
   await expect(page.locator('[data-chip="holders"] .fin-big')).toHaveText('21,000');
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 });
 
 test('Taiwan stock missing from the file shows an empty state', async ({ page }) => {
   await mockChips(page);
-  await page.goto('./?page=financials&symbol=2317.TW');
-  await expect(page.locator('.fin-chips-section .chip-empty')).toContainText('沒有籌碼資料');
+  await page.goto('./?page=chart&symbol=2317.TW&tf=1D&view=chips');
+  await expect(page.locator('.fin-chips-section .chip-empty')).toContainText('目前沒有外資持股資料');
+  await page.getByTestId('chips-part-holders').click();
+  await expect(page.locator('.fin-chips-section .chip-empty')).toContainText('目前沒有股東人數資料');
 });
 
 test('each stock page reads only its own slice of the full-market files', async ({ page }) => {
@@ -154,18 +162,28 @@ test('each stock page reads only its own slice of the full-market files', async 
         { month, revenue: symbol === '2330.TW' ? 200_000_000 : 300_000_000, reported: true, priorMonthRevenue: null, priorYearRevenue: null, mom: null, yoy: null }] } },
     } });
   });
-  await page.goto('./?page=financials&symbol=2330.TW');
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=chips');
   const monthly = page.getByRole('region', { name: '台股月營收' });
   const chips = page.locator('.fin-chips-section');
-  await expect(monthly).toContainText(`${month}：2 億元`);
   await expect(chips.locator('[data-chip="foreign"] .fin-big')).toHaveText('73.20');
   // Switching stocks in the page must not describe the next stock with the previous slice.
-  await page.evaluate(() => { history.pushState(null, '', '?page=financials&symbol=6488.TWO'); dispatchEvent(new PopStateEvent('popstate')); });
-  await expect.poll(() => Object.keys(release).length).toBe(2);
+  await page.evaluate(() => { history.pushState(null, '', '?page=chart&symbol=6488.TWO&tf=1D&view=chips'); dispatchEvent(new PopStateEvent('popstate')); });
+  await expect.poll(() => Object.keys(release)).toContain('tw-chips/88.json');
   await expect(chips).toHaveAttribute('aria-busy', 'true');
-  await expect(chips).not.toContainText('沒有籌碼資料');
-  for (const done of Object.values(release)) done();
+  await expect(chips).not.toContainText('73.20');
+  await expect(chips).not.toContainText('目前沒有');
+  release['tw-chips/88.json']!();
+  await page.getByTestId('chips-part-holders').click();
   await expect(chips.locator('[data-chip="holders"] .fin-big')).toHaveText('21,000');
+  const go = (symbol: string) => page.evaluate(next => {
+    history.pushState(null, '', `?page=financials&symbol=${next}`); dispatchEvent(new PopStateEvent('popstate'));
+  }, symbol);
+  await go('2330.TW');
+  await expect(monthly).toContainText(`${month}：2 億元`);
+  await go('6488.TWO');
+  await expect.poll(() => Object.keys(release)).toContain('tw-monthly-revenue/88.json');
+  await expect(monthly).not.toContainText('2 億元');
+  release['tw-monthly-revenue/88.json']!();
   await expect(monthly).toContainText(`${month}：3 億元`);
   expect(slices.sort()).toEqual(['tw-chips/30.json', 'tw-chips/88.json', 'tw-monthly-revenue/30.json', 'tw-monthly-revenue/88.json']);
   expect(full).toEqual([]);
@@ -173,8 +191,8 @@ test('each stock page reads only its own slice of the full-market files', async 
 
 test('US stock never shows chips and never requests the file', async ({ page }) => {
   const requests = await mockChips(page);
-  await page.goto('./?page=financials&symbol=AAPL');
-  await expect(page.locator('.fin-card').first()).toBeVisible();
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D&view=chips');
+  await expect(page.getByRole('article', { name: '美股內部人買進' })).toBeVisible();
   await expect(page.locator('.fin-chips-section')).toHaveCount(0);
   expect(requests).toEqual([]);
 });
@@ -182,9 +200,9 @@ test('US stock never shows chips and never requests the file', async ({ page }) 
 // These are independent file failures, not a navigation scenario. A second
 // document load can cancel the first page's unrelated K-line provider reads
 // while WebKit is still intercepting them.
-for (const { mode, period, message } of [
-  { mode: 'missing', period: '', message: '尚未產生' },
-  { mode: 'garbled', period: '&p=q', message: '無法辨識' },
+for (const { mode, message } of [
+  { mode: 'missing', message: '尚未產生' },
+  { mode: 'garbled', message: '無法辨識' },
 ] as const) {
   test(`${mode} tw-chips.json does not break the page`, async ({ page }) => {
     const errors: string[] = [];
@@ -192,9 +210,9 @@ for (const { mode, period, message } of [
     const requests = await mockChips(page, mode);
     // Keep the unrelated K-line fallback on a local 404 even if WebKit closes the page mid-read.
     await mockMissingTaiwanArchiveIndex(page);
-    await page.goto(`./?page=financials&symbol=2330.TW${period}`);
+    await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=chips');
     await expect(page.locator('.fin-chips-section .chip-empty')).toContainText(message);
-    await expect(page.locator('.fin-card').first()).toBeVisible();
+    await expect(page.getByRole('region', { name: '法人買賣超', exact: true })).toBeVisible();
     expect(requests).toHaveLength(1);
     expect(errors).toEqual([]);
   });

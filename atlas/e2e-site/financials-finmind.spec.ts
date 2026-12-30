@@ -14,7 +14,7 @@ async function openFinmindPage(page: Page, file = finmindFile) {
     if (key !== '9999.TW') return route.fulfill({ status: 404, body: 'not found' });
     return route.fulfill({ status: 200, contentType: 'application/json', body: file });
   });
-  await page.goto('./?page=financials&symbol=9999.TW');
+  await page.goto('./?page=financials&symbol=9999.TW&part=reports');
 }
 
 const noHorizontalScroll = (page: Page) =>

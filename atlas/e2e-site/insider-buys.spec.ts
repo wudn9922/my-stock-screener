@@ -9,16 +9,18 @@ const report = { version: 1, source: 'SEC Form 4', asOf: seen, stocks: {
   NVDA: { insiderCount: 1, totalAmount: 400.69, lastDate: seen, clusterBuy: false, insiders: buyers.slice(0, 1) },
 } };
 
-test('renders SEC insider buys with role, amount and cluster status only on US financials', async ({ page }) => {
+test('renders SEC insider buys with role, amount and cluster status only on US stocks', async ({ page }) => {
   await mockSite(page);
   await page.route('**/report/insider-buys-us.json', route => route.fulfill({ json: report }));
-  await page.goto('./?page=financials&symbol=AAPL');
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D&view=chips');
   const card = page.getByRole('article', { name: '美股內部人買進' });
   await expect(card).toContainText('SEC Form 4 · 2026-11-27');
-  await expect(card).toContainText('3 組申報內部人，合計 US$1,202');
-  await expect(card).toContainText('Alex Example（Director）：US$401');
+  await expect(card.locator('.fin-big')).toHaveText('US$1,202');
+  await expect(card).toContainText('3 人買進');
+  const first = card.locator('.insider-list li').first();
+  for (const text of ['Alex Example', 'Director', 'US$401']) await expect(first).toContainText(text);
   await expect(card).toContainText('近 30 天內部人集體買進');
-  await page.goto('./?page=financials&symbol=2330.TW');
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=chips');
   await expect(page.getByRole('region', { name: '籌碼', exact: true })).toBeVisible();
   await expect(card).toHaveCount(0);
 });
@@ -58,7 +60,7 @@ test('filters US rows by current cluster status and does not show unfiltered row
   await expect(page.locator('.screener-row')).toContainText('AAPL');
 });
 
-test('failed insider report is hidden on stock financials, diagnosed in data status, and recovers', async ({ page }) => {
+test('failed insider report says so on the stock, is diagnosed in data status, and recovers', async ({ page }) => {
   await mockSite(page);
   let ready = false;
   await page.route('**/report/insider-buys-us.json', route => ready
@@ -72,18 +74,22 @@ test('failed insider report is hidden on stock financials, diagnosed in data sta
     workflows: [], sources: [source],
   } }));
   const failure = page.waitForResponse(response => response.url().endsWith('/insider-buys-us.json'));
-  await page.goto('./?page=financials&symbol=AAPL');
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D&view=chips');
   expect((await failure).status()).toBe(503);
   const card = page.getByRole('article', { name: '美股內部人買進' });
-  await expect(card).toHaveCount(0);
-  await expect(page.getByText(/美股內部人買進資料暫時無法取得|未查到內部人買進/)).toHaveCount(0);
+  await expect(card).toContainText('美股內部人買進資料暫時無法取得。');
+  await expect(card).not.toContainText('沒有查到');
+  ready = true;
+  await card.getByRole('button', { name: '重試' }).click();
+  await expect(card.locator('.fin-big')).toHaveText('US$1,202');
+  ready = false;
   await page.goto('./?page=console&view=status');
   const diagnostic = page.locator('.data-status-source').filter({ hasText: source.name });
   await diagnostic.locator('summary').click();
   await expect(diagnostic).toContainText(source.reason);
   ready = true;
-  await page.goto('./?page=financials&symbol=AAPL');
-  await expect(card).toContainText('合計 US$1,202');
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D&view=chips');
+  await expect(card.locator('.fin-big')).toHaveText('US$1,202');
 });
 
 test('partial first SEC report shows coverage warning instead of a negative finding', async ({ page }) => {
@@ -95,14 +101,14 @@ test('partial first SEC report shows coverage warning instead of a negative find
     }, stocks: { AAPL: report.stocks.AAPL } },
   }));
   const card = page.getByRole('article', { name: '美股內部人買進' });
-  await page.goto('./?page=financials&symbol=AAPL');
-  await expect(card).toContainText('資料涵蓋至 11/27');
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D&view=chips');
+  await expect(card.locator('.fin-period')).toHaveText('10/30–11/27');
   await expect(card).toContainText('20/21 個交易日');
-  await expect(card).toContainText('部分申報尚未取得');
-  await expect(card).toContainText('合計 US$1,202');
-  await page.goto('./?page=financials&symbol=NVDA');
-  await expect(card).toContainText('未列出不代表沒有買進');
-  await expect(card.getByText('近 90 天未查到符合條件的買進。')).toHaveCount(0);
+  await expect(card).toContainText('部分申報還沒讀到，可能有漏。');
+  await expect(card.locator('.fin-big')).toHaveText('US$1,202');
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D&view=chips');
+  await expect(card.locator('.insider-none')).toHaveText('10/30–11/27沒有查到內部人用自己的錢買進。');
+  await expect(card.locator('.chip-warn')).toContainText('可能有漏');
 });
 
 
@@ -140,11 +146,10 @@ test('limited SEC coverage filters verified peers, not an issuer with its own un
   await expect(page.locator('.screener-row')).toContainText('AAPL');
   await expect(page.locator('.screener-row').filter({ hasText: 'META' })).toHaveCount(0);
 
-  await page.goto('./?page=financials&symbol=META');
+  await page.goto('./?page=chart&symbol=META&tf=1D&view=chips');
   const card = page.getByRole('article', { name: '美股內部人買進' });
-  await expect(card).toContainText('此公司部分申報未確認，暫不判定集體買進');
+  await expect(card).toContainText('這家公司有申報還沒確認，可能有漏。');
   await expect(card.getByText('近 30 天內部人集體買進', { exact: true })).toHaveCount(0);
-  await expect(card.getByText('近 90 天未查到符合條件的買進。')).toHaveCount(0);
 });
 
 for (const [description, coverage, reason] of [

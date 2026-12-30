@@ -24,6 +24,11 @@ const CONSOLE_VIEW_ALIASES: Record<string, ConsoleView> = { groups: 'lists' };
 export type ConsoleView = (typeof CONSOLE_VIEWS)[number];
 export type FinancialsDisplayMode = 'chart' | 'table';
 export type FinancialStatement = 'income' | 'balance' | 'cashflow';
+/** 財務 sub-pages: 總覽, 財報, 估值. */
+export type FinancialsPart = 'overview' | 'reports' | 'valuation';
+/** Links without `part` open 總覽, except older links that already picked a period, table or statement. */
+export const financialsPart = (route: { part?: FinancialsPart; p?: unknown; view?: unknown; statement?: unknown }): FinancialsPart =>
+  route.part ?? (route.p || route.view || route.statement ? 'reports' : 'overview');
 
 export type Route =
   | { page: 'markets'; market: MarketKey }
@@ -39,9 +44,9 @@ export type Route =
   | { page: 'watchlist'; list?: string }
   | { page: 'mexc'; market?: MexcMarket; pair?: string }
   | { page: 'warrants'; symbol?: string }
-  | ({ page: 'chart'; symbol?: string; tf?: Timeframe; view?: 'volume' | 'research' } & ResearchComparison)
+  | ({ page: 'chart'; symbol?: string; tf?: Timeframe; view?: 'chips' | 'volume' | 'research' | 'notices' } & ResearchComparison)
   /** q/a stores the period choice; US defaults to quarters, Taiwan to annual. tf returns to the chart. */
-  | { page: 'financials'; symbol?: string; p?: 'q' | 'a'; tf?: Timeframe; view?: FinancialsDisplayMode; statement?: FinancialStatement };
+  | { page: 'financials'; symbol?: string; p?: 'q' | 'a'; tf?: Timeframe; view?: FinancialsDisplayMode; statement?: FinancialStatement; part?: FinancialsPart };
 
 export const DEFAULT_MARKET: MarketKey = 'tw';
 const GROUP_KEY = /^[A-Za-z0-9_.:-]{1,80}$/;
@@ -211,7 +216,7 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
     const tf = parseLaunchTimeframe(params.get('tf') ?? params.get('timeframe'));
     const rawView = params.get('view')?.trim().toLowerCase();
     const rawSessions = params.get('sessions') ?? '';
-    const view = symbol && !isIndexSymbol(symbol) && (rawView === 'volume' || rawView === 'research') ? rawView : undefined;
+    const view = symbol && !isIndexSymbol(symbol) && (rawView === 'chips' || rawView === 'volume' || rawView === 'research' || rawView === 'notices') ? rawView : undefined;
     route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(view ? { view } : {}),
       ...(view === 'research' ? researchComparison(symbol, params.get('benchmark'), /^\d+$/.test(rawSessions) ? Number(rawSessions) : undefined) : {}) };
   } else if (page === 'world') {
@@ -227,7 +232,8 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
     const tf = parseLaunchTimeframe(params.get('tf') ?? params.get('timeframe'));
     const view = params.get('view')?.trim().toLowerCase();
     const statement = params.get('statement')?.trim().toLowerCase();
-    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(p === 'q' || p === 'a' ? { p } : {}), ...(view === 'chart' || view === 'table' ? { view } : {}), ...(statement === 'balance' || statement === 'cashflow' ? { statement } : {}) };
+    const part = params.get('part')?.trim().toLowerCase();
+    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(part === 'overview' || part === 'reports' || part === 'valuation' ? { part } : {}), ...(p === 'q' || p === 'a' ? { p } : {}), ...(view === 'chart' || view === 'table' ? { view } : {}), ...(statement === 'balance' || statement === 'cashflow' ? { statement } : {}) };
   } else route = { page };
   const canonical = serializeRoute(route);
   const current = normalizeSearch(search);
@@ -273,6 +279,7 @@ export function serializeRoute(route: Route): string {
   if (route.page === 'financials') {
     if (route.symbol) params.set('symbol', route.symbol);
     if (route.tf) params.set('tf', route.tf);
+    if (route.part) params.set('part', route.part);
     if (route.p) params.set('p', route.p);
     if (route.view) params.set('view', route.view);
     if (route.statement) params.set('statement', route.statement);

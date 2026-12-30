@@ -1,4 +1,4 @@
-import { defaultRoute, sameRoute, type Page, type Route } from './routes';
+import { defaultRoute, financialsPart, sameRoute, type Page, type Route } from './routes';
 import { INITIAL_MARKET_SECTIONS, marketSectionOf, rememberMarketSection, type MarketSectionRoutes } from './marketSections';
 
 /** Main pages that stay mounted (hidden) after their first visit, like the chart page. */
@@ -76,7 +76,7 @@ export function forgetDestination(memory: RouteMemory, nav: Exclude<NavPage, 'ch
 
 /**
  * The part of a route that changes what a page shows; a change of it inside the same page starts at the top
- * (another market, group, world view, themes market or chart symbol), as before.
+ * (another market, group, world view, themes market, chart symbol, stock view or 財務 sub-page).
  */
 export function scrollSection(route: Route): string {
   switch (route.page) {
@@ -87,7 +87,8 @@ export function scrollSection(route: Route): string {
     case 'themes': return route.market ?? '';
     case 'console': return route.view ?? '';
     case 'mexc': return `${route.market ?? ''}:${route.pair ?? ''}`;
-    case 'chart':
+    case 'chart': return `${route.symbol ?? ''}${route.view ? `:${route.view}` : ''}`;
+    case 'financials': return financialsPart(route);
     case 'warrants': return route.symbol ?? '';
     default: return '';
   }
