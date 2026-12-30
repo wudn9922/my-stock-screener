@@ -41,32 +41,63 @@ class Gap(NamedTuple):
     values: tuple
 
 
-def gaps(doc):
+def comparisons(doc, *, screen=False, raw=False):
+    """Legacy comparative tests use the original materiality guard. The USD
+    screen also reports duplicate labels, but never uses them as write proof.
+    """
+    if screen and (doc.get("market") != "US" or doc.get("currency") != "USD"):
+        return
     a, q = doc.get("annual") or {}, doc.get("quarterly") or {}
     groups = defaultdict(list)
     for j, fy in enumerate(q.get("fy") or []):
         groups[fy].append(j)
     for i, fy in enumerate(a.get("fy") or []):
         js = tuple(groups[fy])
+        if screen:
+            if type(fy) is not int or fy < 2012:
+                continue
+            # Reproduce the label-based comparison, including the last printed
+            # Q4 when the company has two fiscal ends in one calendar year.
+            owners = [j for j in js if at(q, "fiscalYearEnd", j) == end(a, i)]
+            if not raw:
+                js = owners or [j for j in js if not at(q, "fiscalYearEnd", j)]
+            by_number = {at(q, "fq", j): j for j in js}
+            js = tuple(by_number[n] for n in range(1, 5) if n in by_number)
+        elif any(at(q, "fiscalYearEnd", j) not in (None, end(a, i)) for j in js):
+            continue
         if not fy or [at(q, "fq", j) for j in js] != [1, 2, 3, 4]:
             continue
         for field in TAGS:
             values = (at(a["values"], field, i), *(at(q["values"], field, j) for j in js))
             if not all(map(finite, values)):
                 continue
-            denominator = max(map(abs, values))
-            if denominator > 1_000_000 and abs(values[0] - sum(values[1:])) > .03 * denominator:
-                yield Gap(fy, field, i, js, (end(a, i), *(end(q, j) for j in js)), values)
+            yield Gap(fy, field, i, js, (end(a, i), *(end(q, j) for j in js)), values)
 
 
-def index_facts(payload, currency, today):
+def material(values, screen):
+    diff = abs(values[0] - sum(values[1:]))
+    if screen:
+        return diff > max(100_000, .02 * abs(values[0]))
+    denominator = max(map(abs, values))
+    return denominator > 1_000_000 and diff > .03 * denominator
+
+
+def gaps(doc, *, screen=False, raw=False):
+    for gap in comparisons(doc, screen=screen, raw=raw):
+        if material(gap.values, screen):
+            yield gap
+
+
+def index_facts(payload, currency, today, *, editions=False):
     """Keep the period, unit and whole filing identity, including competing definitions."""
     index = defaultdict(list)
     for ns, fields in (payload.get("facts") or {}).items():
         if ns not in ("us-gaap", "ifrs-full"):
             continue
         names = (*SALES, *NET, *CONTEXT["revenue"], *CONTEXT["netIncome"], "Revenue", "ProfitLossAttributableToOwnersOfParent")
-        for tag in names:
+        if editions:
+            names += ("RevenueFromContractsWithCustomers",)
+        for tag in dict.fromkeys(names):
             unit = {EPS: f"{currency}/shares", SH: "shares"}.get(tag, currency)
             item = fields.get(tag)
             units = item.get("units") if isinstance(item, dict) else None
@@ -81,9 +112,13 @@ def index_facts(payload, currency, today):
                     continue
                 length = (day(p["end"]) - day(p["start"])).days
                 kind = "FY" if 350 <= length <= 380 else "Q" if 75 <= length <= 105 else "9M" if 255 <= length <= 285 else None
+                if editions and 165 <= length <= 200:
+                    kind = "H1"
                 if not kind or kind == "FY" and p["form"].startswith("10-Q"):
                     continue
                 row = {k: p[k] for k in ("accn", "form", "filed", "start", "end", "val")}
+                if editions:
+                    row.update(fy=p.get("fy"), fp=p.get("fp"))
                 index[kind, p["end"]].append(dict(row, tag=tag, unit=unit, ns=ns))
     for rows in index.values():
         rows.sort(key=lambda p: (p["filed"], p["accn"], p["tag"], p["start"]))
@@ -349,6 +384,11 @@ def reconcile(document, payload, today):
         if not index or reason in ("outside-US", "foreign-or-currency", "duplicate-period-review",
                                     "adjacent-year-review", "non-SEC-source", "fiscal-calendar"):
             continue
+        # Preserve the more specific reason from the edition review. An
+        # incomplete comparison is not grounds to reassess reported EPS.
+        prior = (at(doc["annual"], "fiscalEdition", i) or {}).get(name) or {}
+        if not proposal and prior.get("edition") == "held":
+            continue
         for pos, j in enumerate((i, *js)):
             kind = "quarterly" if pos else "annual"
             b = doc[kind]
@@ -382,15 +422,26 @@ def reconcile(document, payload, today):
 def protect(doc, previous):
     """Reject a replay of the exact old amount only, preserving unrelated subsequent filings."""
     for source in (previous or {}, doc):
+        if source.get("symbol") != doc.get("symbol") or source.get("currency") != doc.get("currency"):
+            continue
         for r in (source.get("quality") or {}).get("revisions") or ():
             if r.get("kind") != KIND or not r.get("evidence") or doc.get("currency") != "USD":
                 continue
             block = doc.get(r["period"]) or {}
             for j in range(len(block.get("end") or [])):
-                if end(block, j) != r["secEnd"] or at(block.get("values", {}), r["field"], j) != r["old"]:
+                labels = r["field"] in ("fy", "fq") and r.get("reason") == "fiscal-calendar"
+                target = block if labels else block.get("values", {})
+                if end(block, j) != r["secEnd"] or at(target, r["field"], j) != r["old"]:
                     continue
-                block["values"][r["field"]][j] = r["new"]
-                kept = doc["quality"].setdefault("revisions", [])
+                if labels and r.get("owner"):
+                    if r["owner"] not in [end(doc["annual"], i) for i in range(len(doc["annual"]["end"]))]:
+                        continue
+                    block.setdefault("fiscalYearEnd", [None] * len(block["end"]))[j] = r["owner"]
+                target[r["field"]][j] = r["new"]
+                if r.get("edition"):
+                    versions = block.setdefault("fiscalEdition", [None] * len(block["end"]))
+                    versions[j] = {**(versions[j] or {}), r["field"]: r["edition"]}
+                kept = doc.setdefault("quality", {}).setdefault("revisions", [])
                 if r not in kept:
                     kept.append(r)
 
