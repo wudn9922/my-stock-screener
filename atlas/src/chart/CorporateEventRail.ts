@@ -227,7 +227,12 @@ export class CorporateEventRail {
             this.tip.hidden = true;
         };
         b.onfocus = () => { if (!this.compactRail()) this.describe(b); };
-        b.onblur = this.close;
+        b.onblur = (e) => {
+          // Pressing the pinned note itself moves focus to no control: that must not close it.
+          const next = e.relatedTarget;
+          if (this.pinned && (!(next instanceof Node) || next.contains(this.rail))) return;
+          this.close();
+        };
         b.onclick = () => {
           if (this.pinned === b) this.close();
           else this.pin(b);
