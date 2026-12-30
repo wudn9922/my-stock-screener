@@ -39,6 +39,36 @@ def _read(path, limit=16 * 1024 * 1024):
 class Ledger:
     def __init__(self):
         self.rows = defaultdict(lambda: defaultdict(list))
+        self.history = defaultdict(dict)
+
+    def historical(self, key, row):
+        """11633 imports never impersonate the live two-source collection."""
+        from scripts.tw_cash_decision import session_date, tpex_row
+
+        session = date.fromisoformat(key)
+        received = datetime.fromisoformat(row["knownAt"])
+        if (row.get("version") != 1 or row["session"] != key or row["venue"] != "TPEX"
+                or row["source"] != "data.gov.tw:11633" or received.utcoffset() is None
+                or received < close_time(session)):
+            raise ValueError("invalid 11633 history")
+        for e in row["events"]:
+            symbol, raw = e["symbol"], e["result"]
+            published = datetime.fromisoformat(e["publishedAt"]) if e.get("publishedAt") else None
+            if (not STOCK.fullmatch(symbol) or symbol != raw["代號"] + ".TWO"
+                    or session_date(raw["除權息日期"]) != session or e["source"] != row["source"]
+                    or session in self.history[symbol]
+                    or published and (published.utcoffset() is None or published > received)):
+                raise ValueError("invalid 11633 issuer, date or source")
+            act = parse_action(e)
+            factor = act.verified_factor("TPEX", act.before_session)
+            if factor not in (None, ONE):
+                if (not act.before_session or act.before_session >= session
+                        or published and published < close_time(act.before_session)
+                        or tpex_row(raw, act.before_session, origin=row["source"]) != act
+                        or str(factor) != e.get("decisionFactor")):
+                    factor = None
+            if factor != ONE:
+                self.history[symbol][session] = (received, published, factor)
 
     def add(self, symbol, day, at, factor):
         if not STOCK.fullmatch(symbol) or at.utcoffset() is None:
@@ -110,6 +140,15 @@ class Ledger:
                     pending.append(ex)
                 elif known and factor != ONE:
                     confirmed[ex] = factor
+        # Only a subsequently observed close may use an imported result.
+        # A live observation for that issuer/day always has priority.
+        for ex, (received, _, factor) in self.history.get(symbol, {}).items():
+            live = self.rows.get(symbol, {}).get(ex, ())
+            if first < ex <= last and received <= close_time(last) and not self.latest(live, close_time(last))[0]:
+                if factor is None:
+                    pending.append(ex)
+                else:
+                    confirmed[ex] = factor
         return confirmed, sorted(pending)
 
     def as_traded(self, symbol, first, last):
@@ -120,7 +159,14 @@ class Ledger:
         across it. Re-warm on the corrected scale for subsequent signals.
         """
         confirmed, boundaries = {}, set()
-        for ex, rows in self.rows.get(symbol, {}).items():
+        observations = dict(self.rows.get(symbol, {}))
+        # Historical signals can use demonstrably public results, never a
+        # guessed timestamp. Later live revisions remain separate boundaries.
+        for ex, (_, published, factor) in self.history.get(symbol, {}).items():
+            live = observations.get(ex, ())
+            if published and published <= close_time(ex) and not self.latest(live, close_time(ex))[0]:
+                observations[ex] = [(published, factor), *live]
+        for ex, rows in observations.items():
             # Every supplied bar is already post-event when ex <= first. A
             # late correction to that earlier event cannot invalidate or
             # rescale this price window.
@@ -166,6 +212,8 @@ def local_ledger(directory=DIR):
             if day not in seen:
                 for row in rows:
                     out.receipt(day, row)
+    for path in sorted((directory / "tw").glob("tpex-????-??-??.json")):
+        out.historical(path.stem[5:], _read(path))
     return out
 
 

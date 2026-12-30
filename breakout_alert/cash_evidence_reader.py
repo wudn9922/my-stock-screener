@@ -79,7 +79,7 @@ def parse_action(item):
                       date.fromisoformat(prev) if prev else None, item["source"], item["currency"],
                       kind=item["kind"], free_shares=dec("free_shares"), rights_shares=dec("rights_shares"),
                       subscription=dec("subscription"), reference_kind=item.get("reference_kind","ex_reference"),
-                      tick=dec("tick"))
+                      tick=dec("tick"), opening=dec("opening"), total_value=dec("total_value"))
 
 
 def evidence(doc, ticker, now, first, previous):
