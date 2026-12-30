@@ -2,12 +2,18 @@
 
 tw-chips.json keeps 120 sessions of every chip figure (8 MB). Pages assembly derives this small file from it, so the
 ranking page (atlas/src/report/foreignRanking.ts) needs no new source and is never older than the ownership file.
+The ratio also jumps when shares are issued, swapped or reclassified; on such a day the exchanges' own record of what
+foreign investors bought and sold (research/institutions) is ranked instead.
 """
 import json
 import re
+from itertools import pairwise
+
+from research_store import decode
 
 HORIZONS = (5, 21, 63)  # sessions; the same windows as r5 / r21 / r63 in universe.json
 TREND_STEP = 3
+JUMP = 1.0  # percentage points a day may differ from the trades before it is not trading; ordinary days differ by under 0.5
 SYMBOL = re.compile(r"[0-9]{4,6}[A-Z]?\.(TW|TWO)")
 
 
@@ -15,17 +21,55 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _field(record, shapes, name):
+    return decode(record[1 + shapes[record[0]].index(name)], shapes)
+
+
+def foreign_trades(report):
+    """{symbol: {day: net shares foreign investors bought}}, reading only that column of the 80 MB store."""
+    storage = json.loads((report / "research/institutions.json").read_text(encoding="utf-8"))["storage"]["markets"]
+    trades = {}
+    for market in ("TW", "TWO"):
+        shapes = storage[market]["shapes"]
+        records = json.loads((report / "research" / storage[market]["path"]).read_text(encoding="utf-8"))
+        for symbol, record in zip(sorted(storage[market]["records"]), records, strict=True):
+            rows = record[1 + shapes[record[0]].index("rows")][1:]
+            trades[symbol] = {_field(row, shapes, "date"): _field(row, shapes, "foreignExDealer")["net"] for row in rows}
+    return trades
+
+
+def _traded(series, axis, holders, trades):
+    """The series with every jump that trading does not explain replaced by the trades of those days."""
+    totals = [(week["date"], week["totalShares"]) for week in holders or () if week.get("totalShares")]
+    if not totals or not trades:
+        return series
+    result, last, shift = list(series), None, 0.0
+    for at in range(len(series) - 1, -1, -1):  # Backwards, so today's holding stays as published.
+        if series[at] is None:
+            continue
+        if last is not None:
+            net = [trades.get(day) for day in axis[at + 1:last + 1]]
+            if all(map(_number, net)):
+                issued = next((shares for day, shares in reversed(totals) if day <= axis[last]), totals[0][1])
+                excess = series[last] - series[at] - 100 * sum(net) / issued
+                if abs(excess) >= JUMP:
+                    shift += excess
+        result[at] = series[at] + shift
+        last = at
+    return result
+
+
 def _change(series, sessions):
     """[percentage points, sessions that rose, sessions that fell] over the last `sessions`; None without a figure at the start."""
     window = series[-sessions - 1:]
     if len(window) <= sessions or window[0] is None:
         return None
-    known = [value for value in window if value is not None]
-    steps = list(zip(known, known[1:]))
+    known = [round(value, 4) for value in window if value is not None]
+    steps = list(pairwise(known))
     return [round(window[-1] - window[0], 2), sum(b > a for a, b in steps), sum(b < a for a, b in steps)]
 
 
-def foreign_ranking(chips):
+def foreign_ranking(chips, trades):
     axes = chips["axes"]["foreign"]
     stocks = {}
     for symbol, stock in chips["stocks"].items():
@@ -39,9 +83,10 @@ def foreign_ranking(chips):
         if not isinstance(series, list) or len(series) != len(axis) or not _number(series[-1]):
             continue
         series = [value if _number(value) else None for value in series]
+        traded = _traded(series, axis, stock.get("largeHolders"), trades.get(symbol))
         stocks[symbol] = {
             "pct": series[-1],
-            "changes": [_change(series, sessions) for sessions in HORIZONS],
+            "changes": [_change(traded, sessions) for sessions in HORIZONS],
             "trend": series[-HORIZONS[-1] - 1:][::-TREND_STEP][::-1],
         }
     if not stocks:
@@ -55,13 +100,14 @@ def foreign_ranking(chips):
 
 def write_rankings(report):
     """Like the per-stock slices: an unreadable source loses the ranking, never the deployment."""
-    try:
-        chips = json.loads((report / "tw-chips.json").read_text(encoding="utf-8"))
-        body = json.dumps(foreign_ranking(chips), allow_nan=False, separators=(",", ":"))
-    except FileNotFoundError:
+    source = report / "tw-chips.json"
+    if not source.exists():
         return 0
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
-        print(f"::warning::No foreign ranking from tw-chips.json: {type(error).__name__}")
+    try:
+        chips = json.loads(source.read_text(encoding="utf-8"))
+        body = json.dumps(foreign_ranking(chips, foreign_trades(report)), allow_nan=False, separators=(",", ":"))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+        print(f"::warning::No foreign ranking: {type(error).__name__}")
         return 0
     (report / "tw-foreign-ranking.json").write_text(body, encoding="utf-8")
     return 1

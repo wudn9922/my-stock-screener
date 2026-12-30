@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -24,6 +24,11 @@ function written(stocks: Record<string, (number | null)[]>) {
       axes: { foreign: { twse: axis, tpex: axis.slice(-30) } },
       stocks: Object.fromEntries(Object.entries(stocks).map(([symbol, series]) => [symbol, { foreign: { series } }])),
     }));
+    // No trades on record: every change is ranked as published (tests/test_generated_branch.py covers the days that are not trading).
+    mkdirSync(join(folder, 'research'));
+    writeFileSync(join(folder, 'research/none.json'), '[]');
+    writeFileSync(join(folder, 'research/institutions.json'), JSON.stringify({ storage: { markets: Object.fromEntries(
+      ['TW', 'TWO'].map(market => [market, { path: 'none.json', shapes: {}, records: {} }])) } }));
     execFileSync('python3', ['-c', 'import pathlib, sys; from rankings import write_rankings; write_rankings(pathlib.Path(sys.argv[1]))', folder],
       { env: { ...process.env, PYTHONPATH: resolve(import.meta.dirname, '../../scripts'), PYTHONDONTWRITEBYTECODE: '1' } });
     return parseForeignRanking(JSON.parse(readFileSync(join(folder, 'tw-foreign-ranking.json'), 'utf8')));
