@@ -2355,3 +2355,6 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 美股重編 Q4 請複核跨申報日整組更新、受保護舊值與多次重編的保留條件。尚未獨立審查。
 
 美台利息費用請複核原始列名、同一份申報的扣減或沖回方向、同年度差額留空和重匯保護。尚未獨立審查。
+
+進場計算器改為小視窗，個股、持股詳細與 MEXC 現貨／合約共用一份；MEXC 簡略列顯示進場金額與保證金。
+請核對 entrySizing 的做空、槓桿與加碼均價算式。獨立審查待完成。

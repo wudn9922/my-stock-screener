@@ -1,7 +1,7 @@
 import { expect, type Locator } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { mockMarketLogin } from './account-fixture';
-import { expectNoSideScroll, picturePage } from './layout';
+import { expectNoSideScroll, settleLayout } from './layout';
 import { mockSite } from './mocks';
 
 const sizes = [['desktop', 1440, 900], ['ipad-landscape', 1194, 834], ['ipad-portrait', 834, 1194], ['phone', 390, 844]] as const;
@@ -32,18 +32,34 @@ for (const [device, width, height] of sizes) test(`research tab on ${device}`, a
     expect(chart.y).toBeGreaterThanOrEqual(picker.y + picker.height);
   } else expect(picker.y).toBeGreaterThanOrEqual(rank.y + rank.height);
 
-  await view.getByText('進場模擬計算器', { exact: true }).click();
-  const adjust = view.getByText('調整條件', { exact: true });
+  await view.getByRole('button', { name: '進場模擬計算器', exact: true }).click();
+  const tool = page.getByRole('dialog', { name: /進場模擬計算器/ });
+  const adjust = tool.getByText('調整條件', { exact: true });
   await adjust.click();
-  const [plan, entry, heading] = [await box(view.getByRole('region', { name: '進場計畫' })), await box(view.getByLabel('進場價')), await box(adjust)];
+  await settleLayout(page);
+  const [panelBox, plan, entry, heading] = [await box(tool.locator('.entry-panel')), await box(tool.getByRole('region', { name: '進場計畫' })), await box(tool.getByLabel('進場價')), await box(adjust)];
+  // The whole window stays on the screen; only its content scrolls.
+  expect(panelBox.y).toBeGreaterThanOrEqual(0);
+  expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(height + 1);
   if (width >= 768) {
     expect(entry.x).toBeGreaterThanOrEqual(plan.x + plan.width);
     // The inputs start beside the plan, however short it is.
     expect(heading.y).toBeLessThan(plan.y + plan.height);
-    await picturePage(page, info.outputPath(`research-layout-${device}.png`));
   } else {
     expect(entry.y).toBeGreaterThanOrEqual(plan.y + plan.height);
-    await page.screenshot({ path: info.outputPath(`research-layout-${device}.png`), scale: 'css' });
+    // A sheet from the bottom that leaves part of the page behind it in view.
+    expect(Math.round(panelBox.y + panelBox.height)).toBe(height);
+    expect(panelBox.y).toBeGreaterThan(20);
+  }
+  await page.screenshot({ path: info.outputPath(`research-layout-${device}.png`), scale: 'css' });
+  if (width < 768) {
+    // What is left above a phone keyboard: the window shrinks into it and the input in use stays in view.
+    await page.setViewportSize({ width, height: 420 });
+    const field = tool.getByLabel('單筆風險（%）');
+    await field.focus();
+    await expect.poll(async () => { const b = await box(tool.locator('.entry-panel')); return b.y >= 0 && b.y + b.height <= 421; }).toBe(true);
+    await expect(field).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width, height });
   }
   await expectNoSideScroll(page);
 });

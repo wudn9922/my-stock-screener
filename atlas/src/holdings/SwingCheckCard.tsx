@@ -71,7 +71,7 @@ export function SwingCheckCard({ rows }: { rows: readonly SwingRow[] }) {
   })) : [];
   return <details className="console-card swing-check" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>波段持股檢查</summary>
-    <p className="holdings-muted">依固定規則回看 20 個交易日的收盤，同一股利基準下參考停損只上移不下移；跌破可能早於你買進。不是投資建議，損益未扣費稅。</p>
+    <p className="holdings-muted">依近 20 個交易日收盤算參考停損，只上移不下移；跌破可能早於你買進。不是投資建議，損益未扣費稅。</p>
     <ul aria-label="波段持股檢查結果">{checked.map(({ holding, name, account, check }) => {
       const warn = check?.ok && (check.state === 'broken' || check.state === 'near') ? ' swing-warn' : '';
       return <li key={holding.id}>

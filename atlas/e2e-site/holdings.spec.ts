@@ -303,6 +303,29 @@ test('six compact stock rows precede totals and operations, with full details on
   await layout(page);
 });
 
+test('the entry calculator opens over a holding, works out adding to it and leaves the holding open', async ({ page }) => {
+  await mockMarketLogin(page); // Prices need a login; the holding itself stays in memory.
+  await open(page); await create(page, 'kgi');
+  await paste(page, '代號,股數,平均成本\n2330,1000,100');
+  await save(page);
+  const holding = panel(page).locator('.holdings-position').first();
+  await holding.locator('summary.holding-compact-row').click();
+  await expect(holding.locator('dl > div').filter({ hasText: '進場金額' })).toContainText('100,000.00');
+  await holding.getByRole('button', { name: '進場模擬計算器', exact: true }).click();
+  const tool = page.getByRole('dialog', { name: /進場模擬計算器.*2330/ });
+  const row = (label: string) => tool.locator('.risk-plan dl > div').filter({ has: page.getByText(label, { exact: true }) });
+  await expect(row('停損價')).toContainText(/−\d+\.\d+%/);
+  // Before any money is entered it already says what the shares held would do at that stop.
+  await expect(row('整筆打到停損')).toContainText('只算原有持股');
+  await tool.getByLabel('總資金（TWD）').fill('100000000');
+  await expect(row('可再買')).toContainText('張');
+  await expect(row('加碼後均價')).toContainText(/共 [\d,]+ 股/);
+  await tool.getByRole('button', { name: '關閉計算器' }).click();
+  await expect(tool).toBeHidden();
+  await expect(holding.getByText('平均成本／股', { exact: true })).toBeVisible();
+  await layout(page);
+});
+
 test('compact holding rows contain long symbols and extreme average costs at 390px', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page);

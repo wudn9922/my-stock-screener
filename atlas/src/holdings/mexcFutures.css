@@ -92,3 +92,6 @@
 .mexc-position-grid { line-height: 1.15; }
 /* Keep five normal positions above the navigation even at a 664px viewport. */
 .mexc-futures article { padding: 4px 8px; }
+.mexc-futures .mexc-position-entry { margin: 3px 0 0; font-size: 11px; line-height: 1.2; color: var(--text-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.mexc-position-entry b { color: var(--text); font-weight: 650; }
+.mexc-position-entry small { font-size: 9px; }
