@@ -1333,8 +1333,31 @@ test('manual import saves sale proceeds and realized gain atomically', async ({ 
   await expect(settings).toBeFocused();
   await settings.getByRole('textbox', {name:'台股總資金（TWD）'}).fill('3000000');
   await settings.getByRole('button', {name:'儲存總資金'}).click();
-  await expect(panel(page).getByRole('region', {name:'帳戶本金摘要'})).toContainText('680,000.00');
+  const initialSummary=panel(page).getByRole('region', {name:'帳戶本金摘要'});
+  await expect(initialSummary).toContainText('680,000.00');
+  await expect(initialSummary).toContainText('3,278,000.00');
+  await expect(initialSummary).toContainText('9.27%');
   await expect(panel(page).getByRole('region', {name:'持股總計'})).not.toContainText('匯率日期');
+  const snapshotFromTop = async (name: string, height = 844) => {
+    if (info.project.name !== 'mobile-chromium') return;
+    await panel(page).evaluate(el => {
+      for (let parent: HTMLElement | null = el as HTMLElement; parent; parent = parent.parentElement) parent.scrollTop = 0;
+      window.scrollTo(0,0);
+    });
+    await settleLayout(page);
+    await page.screenshot({ path: info.outputPath(name), scale:'css', clip:{x:0,y:0,width:390,height} });
+  };
+  const accountSelect = panel(page).getByRole('combobox',{name:'持股帳戶'});
+  const sortSelect = panel(page).getByRole('combobox',{name:'持股排序'});
+  const shortcut = panel(page).getByRole('link',{name:'匯入與設定'});
+  await expect(shortcut).toBeVisible();
+  const accountBox=(await accountSelect.boundingBox())!, sortBox=(await sortSelect.boundingBox())!, shortcutBox=(await shortcut.boundingBox())!;
+  expect(shortcutBox.y).toBeGreaterThanOrEqual(Math.max(accountBox.y+accountBox.height, sortBox.y+sortBox.height)+4);
+  expect(accountBox.width).toBeGreaterThan(sortBox.width);
+  expect(shortcutBox.x+shortcutBox.width).toBeLessThanOrEqual(390);
+  await snapshotFromTop('watchlist-layout-pr1215-top-actions-after.png',500);
+  await shortcut.click();
+  await expect(panel(page).locator('#holdings-account-actions')).toBeFocused();
   await panel(page).getByRole('button', {name:'匯入持股',exact:true}).click();
   await expect(importer(page).getByRole('heading', {name:/匯入持股/})).toBeInViewport();
   await paste(page,'代號,股數,平均成本\n2330,1000,1900');
@@ -1359,6 +1382,7 @@ test('manual import saves sale proceeds and realized gain atomically', async ({ 
   await expect(summary).toContainText('9.27%');
   await expect(summary).toContainText('已實現損益（手動記錄）+38,000.00');
   await expect(panel(page)).toContainText('賣款與持股已同時儲存。');
+  await snapshotFromTop('watchlist-layout-pr1215-after-save-after.png');
   const stored = await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null') as {
     accounts: Array<{account:{cashAdjustments: Array<{amount:string}>};holdings:Array<{symbol:string}>}>
   } | null, accountPreference('holdings:v1'));

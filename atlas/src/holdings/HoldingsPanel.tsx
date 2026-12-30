@@ -409,9 +409,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         <>
           <div className="holdings-fields holdings-selectors">
             <label>
-              <span className="holdings-account-caption">持股帳戶 {selected && <a href="#holdings-account-actions" onClick={event => {
-                event.preventDefault(); globalThis.document.getElementById('holdings-account-actions')?.focus();
-              }}>匯入與設定</a>}</span>
+              持股帳戶
               <select
                 aria-label="持股帳戶"
                 value={view}
@@ -441,6 +439,11 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                 <option value="percent">損益 %</option>
               </select>
             </label>
+            {selected && <div className="holdings-selector-shortcut">
+              <a className="holdings-account-shortcut" href="#holdings-account-actions" onClick={event => {
+                event.preventDefault(); globalThis.document.getElementById('holdings-account-actions')?.focus();
+              }}>匯入與設定</a>
+            </div>}
           </div>
         </>
       )}
