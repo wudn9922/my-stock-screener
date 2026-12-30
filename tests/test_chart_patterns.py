@@ -1,9 +1,7 @@
-"""K 線型態清單與快突破通知；只用合成資料。"""
+"""K 線型態清單；只用合成資料。"""
 from contextlib import redirect_stdout
-from datetime import date, datetime, timezone
 import io
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,10 +11,8 @@ import numpy as np
 import pandas as pd
 
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
-from breakout_alert.web_push import Delivery
 from scripts import build_chart_patterns as build
 from scripts import chart_patterns as cp
-from scripts import notify_chart_patterns as notify
 
 
 def frame(closes, spread=0.5, volume=1_000_000, start="2025-01-01"):
@@ -157,55 +153,6 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result["markets"]["TW"], old)
         row = result["markets"]["US"]["rows"][0]
         self.assertEqual((row["symbol"], row["pattern"], row["status"], row["level"]), ("AAA", "box", "forming", 110.5))
-
-
-def near(symbol, dist=1.0, pattern="w", level=50.0, **extra):
-    return {"symbol": symbol, "pattern": pattern, "status": "forming", "level": level, "distPct": dist, "near": True, **extra}
-
-
-class NotifyTests(unittest.TestCase):
-    NOW = datetime(2026, 12, 24, 10, 30, tzinfo=timezone.utc)  # 台北週四 18:30
-
-    def report(self, tw="2026-12-24", us="2026-12-23", rows=None):
-        return {"markets": {"TW": {"asOf": tw, "rows": rows if rows is not None else [near("2317.TW")]},
-                            "US": {"asOf": us, "rows": [near("MSFT", pattern="vbox")]}}}
-
-    def test_only_markets_that_just_closed(self):
-        day = notify.session_day(self.NOW)
-        self.assertEqual(day, date(2026, 12, 24))
-        self.assertEqual(notify.session_day(datetime(2026, 12, 24, 20, tzinfo=timezone.utc)), day)  # 延遲到半夜
-        self.assertEqual(notify.fresh_markets(self.report(), day, True), ["TW", "US"])
-        self.assertEqual(notify.fresh_markets(self.report(tw="2026-12-23"), day, True), [])
-        self.assertEqual(notify.fresh_markets(self.report(tw="2026-12-23"), day, False), ["US"])
-        self.assertEqual(notify.fresh_markets(self.report(us="2026-12-18"), day, True), ["TW"])
-
-    def test_body_fits_the_push_limit(self):
-        rows = [near(f"{1000 + i}.TWO", i / 10, "vbox", 1234.56) for i in range(30)]
-        report = self.report(rows=[*rows, {**near("9999.TW"), "near": False}])
-        report["markets"]["US"]["rows"] = [near(f"ABCD{i}", 1, "vbox", 1234.56) for i in range(30)]
-        message = notify.compose(report, ["TW", "US"], {row["symbol"]: "測試股份名稱很長" for row in rows})
-        self.assertEqual(message["title"], "收盤後快突破 60 檔")
-        self.assertLessEqual(len(message["body"]), 400)
-        self.assertIn("1000 測試股份名稱 V轉小箱 1234.56", message["body"])
-        self.assertIn("另有 23 檔", message["body"])
-        self.assertNotIn("9999", message["body"])
-
-    def test_sends_one_stable_event_and_stays_quiet_without_candidates(self):
-        client = mock.Mock()
-        client.notify.return_value = Delivery.ACCEPTED
-        with mock.patch.dict(os.environ, {"SUPABASE_USER_ID": "owner"}), redirect_stdout(io.StringIO()):
-            with mock.patch.object(notify, "read_json", side_effect=[self.report(), None, self.report(), None]):
-                self.assertEqual(notify.main(self.NOW, client, True), 0)
-                self.assertEqual(notify.main(self.NOW.replace(hour=14), client, True), 0)
-            first, second = (call.args[1] for call in client.notify.call_args_list)
-            self.assertEqual(first["eventId"], second["eventId"])
-            self.assertEqual(first["sessionStartAt"], "2026-12-23T16:00:00.000Z")
-            self.assertTrue(first["stableDelivery"])
-            client.reset_mock()
-            empty = self.report(us="2026-12-18", rows=[])
-            with mock.patch.object(notify, "read_json", side_effect=[empty, None]):
-                self.assertEqual(notify.main(self.NOW, client, True), 0)
-            client.notify.assert_not_called()
 
 
 if __name__ == "__main__":
