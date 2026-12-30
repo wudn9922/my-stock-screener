@@ -67,8 +67,7 @@ describe('atomic manual import sale receipts', () => {
   before.accounts[0]!.account.principalSetAt=funded.principalSetAt;
   const at='2026-12-29T00:00:00.000Z';
   const sale = {symbol:'2317.TW',price:'229',id:'66666666-6666-4666-8666-666666666666',basisId:'77777777-7777-4777-8777-777777777777'};
-  it.each([['229','1138000','3278000','38000','9.266666666666666667'],['200','1080000','3220000','-20000','7.333333333333333333']])
-    ('balances sale at %s without releasing the same cost twice',(price,cash,total,realized,percent)=>{
+  it.each([['229','1138000','3278000','38000','9.266666666666666667'],['200','1080000','3220000','-20000','7.333333333333333333']])('balances sale at %s without releasing the same cost twice',(price,cash,total,realized,percent)=>{
       const after=replaceWithSales(before,funded,[tsm],[{...sale,price}],1,at);
       const entry=after.accounts[0]!;
       expect(entry.account.cashAdjustments?.map(a=>a.amount)).toEqual([price==='229'?'458000':'400000','-420000']);

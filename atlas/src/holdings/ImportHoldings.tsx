@@ -439,10 +439,10 @@ export function ImportHoldings({ account, directory, initial, previous = [], clo
             type="button"
             className="primary-button"
             disabled={busy || invalid || !!needsSettlement || (preview.warnings.length > 0 && !ack) || (!included.length && !emptyAck)}
-            onClick={() =>
+            onClick={() => {
+              if (saving.current) return;
+              saving.current = true;
               void run(async () => {
-                if (saving.current) return;
-                saving.current = true;
                 try {
                 const validMapping =
                   mapping && (mapping.average !== undefined || mapping.total !== undefined) ? mapping : account.mapping;
@@ -453,7 +453,7 @@ export function ImportHoldings({ account, directory, initial, previous = [], clo
                 }));
                 await onSave(nextAccount, previewHoldings(preview.rows, nextAccount, source), sales);
                 } finally { saving.current=false; }
-              })
+              });
             }
           >
             {busy ? '儲存中…' : '用這份資料取代此帳戶持股'}

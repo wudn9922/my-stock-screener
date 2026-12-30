@@ -1340,7 +1340,11 @@ test('manual import saves sale proceeds and realized gain atomically', async ({ 
   await paste(page,'代號,股數,平均成本\n2330,1000,1900');
   const changes = importer(page).getByRole('region', { name:'這次持股變化' });
   await expect(changes).toContainText(/2317\s+.*?移除 2 張/);
-  await changes.getByRole('textbox', {name:'2317.TW 賣出價'}).fill('229');
+  const salePrice=changes.getByRole('textbox', {name:'2317.TW 賣出價'});
+  await expect(salePrice).toHaveValue('229');
+  await salePrice.fill('200');
+  await expect(changes).toContainText('已實現損益 -20,000.00');
+  await salePrice.fill('229');
   await expect(changes).toContainText('賣出收入 458,000.00');
   await expect(changes).toContainText('已實現損益 38,000.00');
   await expect(importer(page).getByRole('button', {name:'用這份資料取代此帳戶持股'})).toBeEnabled();
