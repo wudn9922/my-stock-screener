@@ -1552,17 +1552,29 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     online = write and getattr(args, "mops_statements", False)
     read = reconciliation.reports((mops_http or tw.Http()) if online else None,
                                   getattr(args, "comparative_dir", None) if not write else None, deadline, sleep, clock)
-    # Share the existing four-request MOPS budget and allow a fully offline replay of reviewed receipts.
+    # Reserve at most one of the existing four original-report reads for an
+    # insurer, rather than starving all insurers behind open reconciliations.
+    insurance_budget = 1
+
+    def read_insurance(*values, **kwargs):
+        nonlocal insurance_budget
+        if online:
+            if not insurance_budget:
+                raise ValueError("insurance source budget exhausted")
+            insurance_budget -= 1
+        return read(*values, **kwargs)
+
+    insurance_changed, insurance_held = insurance.fill(
+        documents, read_insurance if online or getattr(args, "comparative_dir", None) else None, today,
+        insurance.load_receipts()["taiwan"])
+    changed |= insurance_changed
+    # Share the remaining MOPS budget and allow fully offline reconciliation.
     changed |= reconciliation.reconcile(documents, evidence, financial, read, now, log)
     revenue_changed, revenue_counts, _ = revenue_review.review(
         documents, monthly, revenue_review.load_receipts(), today.isoformat(),
         read=read if online or getattr(args, "comparative_dir", None) else None)
     changed |= revenue_changed
     log(f"Taiwan monthly-vs-quarterly revenue: {dict(revenue_counts)}")
-    insurance_changed, insurance_held = insurance.fill(
-        documents, read if online or getattr(args, "comparative_dir", None) else None, today,
-        insurance.load_receipts()["taiwan"])
-    changed |= insurance_changed
     scan = gaps.Scan(documents, evidence, state["mopsPages"])
     if write and getattr(args, "mops_statements", False) and scan():
         try:

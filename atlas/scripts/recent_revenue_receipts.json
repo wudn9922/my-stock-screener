@@ -221,6 +221,32 @@
         "currency": "USD",
         "url": "https://www.sec.gov/Archives/edgar/data/1281895/000119312526458320/rckt-20260930.htm"
       }
+    ],
+    "SANA": [
+      {
+        "cik": 1770121,
+        "accn": "0001193125-26-449836",
+        "end": "2026-09-30",
+        "method": "explicit-no-revenue",
+        "tag": "No revenue from any source since inception",
+        "value": null,
+        "netIncome": 20401000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/1770121/000119312526449836/sana-20260930.htm"
+      }
+    ],
+    "ORKA": [
+      {
+        "cik": 907654,
+        "accn": "0001213900-26-117518",
+        "end": "2026-09-30",
+        "method": "explicit-no-revenue",
+        "tag": "No revenue from any source since inception",
+        "value": null,
+        "netIncome": -49965000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/907654/000121390026117518/ea0304345-10q_oruka.htm"
+      }
     ]
   },
   "taiwan": {

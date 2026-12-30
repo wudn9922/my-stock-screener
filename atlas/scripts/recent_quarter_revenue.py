@@ -75,6 +75,7 @@ def index(payload, lower, upper):
                 if unit == "USD":
                     rows[key][tag].add(p["val"])
                     rows[key]["form"].add(p["form"])
+                    rows[key]["filed"].add(p["filed"])
                 elif len(unit) == 3 and unit.isalpha() and unit.isupper():
                     currency_conflicts.add(key)
     for key in currency_conflicts:
@@ -107,6 +108,13 @@ def whole(row):
     if explicit is not None:
         if contract is not None and contract != explicit:
             return None
+        # A recognised label can itself be a mis-tagged component. If the
+        # same statement supplies a complete cost bridge, it must not disagree.
+        comparisons = [(one(row, COST), one(row, [GROSS])), (one(row, [EXPENSE]), one(row, [OPERATING]))]
+        if any(explicit != a+b for a, b in comparisons if None not in (a, b)):
+            return None
+        if explicit < 0 and not any(None not in pair for pair in comparisons):
+            return None
         return explicit, next(t for t in TOTAL if explicit in row.get(t, ())), "filed-total"
     if contract is None:
         return None
@@ -136,16 +144,24 @@ def get_proof(q, i, rows, cik, receipts):
         if close != end or not 80 <= (date_value(end)-date_value(start)).days + 1 <= 100:
             continue
         result = whole(row)
-        if not result or (result[0] == 0 and result[2] == "bank-statement"):
+        if not result:
+            # Do not select another accession/curated value around an explicit
+            # contradiction among consolidated totals or a complete cost bridge.
+            if any(row.get(t) for t in TOTAL) and anchored(row, income):
+                totals = {v for t in TOTAL for v in row.get(t, ())}
+                conflict |= (len(totals) != 1 or (NET_INTEREST not in row and NONINTEREST not in row))
+            continue
+        if result[0] == 0 and result[2] == "bank-statement":
             continue
         seen = True
         value, tag, method = result
-        if row.get("currencyConflict") or len(row["form"]) != 1:
+        if row.get("currencyConflict") or len(row["form"]) != 1 or len(row["filed"]) != 1:
             conflict = True
             continue
         # An amendment is not silently preferred over an original, nor vice versa.
         options.append((value, {"value": value, "method": method, "tag": tag, "start": start, "end": end,
-                               "accn": accn, "cik": str(cik), "currency": "USD"},
+                               "accn": accn, "filed": next(iter(row["filed"])),
+                               "cik": str(cik), "currency": "USD"},
                         anchored(row, income) and not next(iter(row["form"])).endswith("/A")))
     pre_revenue = False
     for receipt in receipts:
@@ -158,7 +174,8 @@ def get_proof(q, i, rows, cik, receipts):
         options.append((receipt["value"], receipt, number(income) and receipt["netIncome"] == income))
     if pre_revenue and not options and not conflict:
         return None, NO_REVENUE
-    if conflict or pre_revenue or len({v for v, _, _ in options}) > 1:
+    if (conflict or pre_revenue or len({v for v, _, _ in options}) > 1
+            or len({p["start"] for _, p, _ in options if "start" in p}) > 1):
         return None, CURRENT
     valid = [p for _, p, anchor in options if anchor and (not basis or basis.get("accn") == p["accn"])]
     if valid:
@@ -186,6 +203,10 @@ def get_proof(q, i, rows, cik, receipts):
             continue
         if row.get("currencyConflict") or prior.get("currencyConflict") or row["form"] != prior["form"]:
             continue
+        if any(other_end in (prev, end) and other_start == start
+               and any(tag in other and (other[tag] != (row if other_end == end else prior).get(tag))
+                       for tag in TOTAL) for (other_start, other_end, _), other in rows.items()):
+            continue  # A later vintage reports a different total: no blind subtraction.
         if row["form"] != {"10-K" if fq == 4 else "10-Q"}:
             continue
         if any(not 80 <= (date_value(e)-date_value(s)).days+1 <= 100
@@ -199,7 +220,7 @@ def get_proof(q, i, rows, cik, receipts):
         # scope. The filing's own NI difference must tie to this stored quarter.
         tag = next((t for t in INCOME if t in row and t in prior), None)
         a, b = (one(row, [tag]), one(prior, [tag])) if tag else (None, None)
-        if not number(income) or None in (a, b) or a - b != income:
+        if not number(income) or income == 0 or None in (a, b) or a - b != income:
             continue
         value = here[0] - before[0]
         if value == 0:  # Explicit printed zero only, not an inferred zero.
@@ -217,7 +238,8 @@ def get_proof(q, i, rows, cik, receipts):
 def apply(doc, cik, payload, receipts=()):
     q = doc.get("quarterly") or {}
     indices = targets(doc)
-    if not indices:
+    if (not indices or doc.get("market") != "US" or doc.get("currency") != "USD" or doc.get("foreignReporter")
+            or doc.get("adrRatio") or doc.get("currencyHistory")):
         return False, []
     n = len(q["end"])
     if (not isinstance(q.get("values"), dict)
@@ -245,6 +267,17 @@ def apply(doc, cik, payload, receipts=()):
             q.setdefault(PROOF, [None]*n)[i] = p
             q.setdefault("fieldSrc", [None]*n)[i] = {**(cell(q, "fieldSrc", i) or {}), "revenue": "sec"}
             changed = True
+        if not p and why != NO_REVENUE and cell(q, PROOF, i) is not None:
+            q[PROOF][i] = None
+            changed = True
+        if not p and why == NO_REVENUE:
+            source = next((r for r in receipts if r["method"] == "explicit-no-revenue"
+                           and r["end"] == (cell(q, "secEnd", i) or q["end"][i])
+                           and str(r["cik"]).lstrip("0") == str(cik).lstrip("0")
+                           and r["netIncome"] == cell(q["values"], "netIncome", i)), None)
+            if source and cell(q, PROOF, i) != source:
+                q.setdefault(PROOF, [None]*n)[i] = source
+                changed = True
         if cell(q, PENDING, i) != why:
             q.setdefault(PENDING, [None]*n)[i] = why
             changed = True

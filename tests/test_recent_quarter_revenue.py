@@ -63,6 +63,8 @@ class RecentRevenue(unittest.TestCase):
             [fact("Revenues", 45), fact("NetIncomeLoss", 3), fact("Revenues", 45, unit="CAD")],
             [fact("Revenues", 45), fact("NetIncomeLoss", 3), fact("Revenues", 46, acc="0000000001-26-000002")],
             [fact("Revenues", 45), fact("NetIncomeLoss", -3)],
+            [fact("Revenues", 45), fact("NetIncomeLoss", 3), fact("CostOfRevenue", 20), fact("GrossProfit", 24)],
+            [fact("Revenues", 45), fact("NetIncomeLoss", 3), fact("SalesRevenueNet", 46)],
         ):
             d = doc()
             rev.apply(d, 1, payload(*records))
@@ -96,6 +98,14 @@ class RecentRevenue(unittest.TestCase):
                        records(earlier=28), records(ni=12), records(total=30)):
             d = doc()
             rev.apply(d, 1, unsafe)
+            self.assertIsNone(value(d))
+        for other in (fact("Revenues", 66, start="2026-01-01", acc="0000000001-26-000002"),
+                      fact("Revenues", 65, start="2026-01-01", unit="CAD")):
+            data = records()
+            name, unit, row = other
+            data["facts"]["us-gaap"][name]["units"].setdefault(unit, []).append(row)
+            d = doc()
+            rev.apply(d, 1, data)
             self.assertIsNone(value(d))
         d = doc(revenue=[None, 20, None])
         rev.apply(d, 1, facts)
@@ -212,6 +222,30 @@ class RecentRevenue(unittest.TestCase):
         print("Recent-revenue inventory (all US, past sales, eligible, blank cells; reviewed receipts only):",
               len(candidates), sum(p for p, _, _, _ in candidates), sum(ok for _, _, _, ok in candidates),
               sum(n for _, _, n, _ in candidates), methods)
+        print("Eligible domestic USD with prior sales, blank cells:",
+              sum(p and ok for p, _, _, ok in candidates), sum(n for _, _, n, ok in candidates if ok))
+        twdocs = {}
+        for code in sorted(tw.INSURERS):
+            path = directory/(code+".TW.json")
+            if path.is_file():
+                twdocs[code] = (path.stem, json.loads(path.read_bytes()))
+        old = {code: deepcopy(doc["quarterly"]["values"]) for code, (_, doc) in twdocs.items()}
+        changed, _held = tw.fill(twdocs, None, date(2026, 12, 30), wanted["taiwan"])
+        filled = []
+        for code, (_, doc) in twdocs.items():
+            for k, col in old[code].items():
+                if k != "revenue":
+                    self.assertEqual(col, doc["quarterly"]["values"][k])
+            for i, (a, b) in enumerate(zip(old[code].get("revenue", []),
+                                           doc["quarterly"]["values"].get("revenue", []), strict=True)):
+                if a != b:
+                    self.assertIsNone(a)
+                    filled.append((code, doc["quarterly"]["end"][i], b))
+        snapshot = deepcopy(twdocs)
+        self.assertFalse(tw.fill(twdocs, None, date(2026, 12, 30), wanted["taiwan"])[0])
+        self.assertEqual(snapshot, twdocs)
+        print("Taiwan original IFRS17 receipts, changed issuers/quarters (other columns and second run unchanged):",
+              len(changed), filled)
         official = directory.parent/"fundamentals/tw.json"
         if official.is_file():
             from tw_statement_gaps import Evidence
