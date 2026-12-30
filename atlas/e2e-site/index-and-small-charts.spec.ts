@@ -183,7 +183,15 @@ test('index MA chips are neutral only when their displayed percent rounds to zer
   await mockSite(page, { report });
   await page.goto('./?page=markets&market=tw');
   const card = page.getByRole('article', { name: '台灣加權指數', exact: true });
-  const chip = (period: number) => card.locator('.ma-chip').filter({ hasText: new RegExp('MA' + period + '\\b') }).locator('em');
+  const chip = (period: number) => card.locator('.ma-chip').filter({ has: page.locator('.ma-chip-label').filter({ hasText: new RegExp('MA' + period + ';
+  await expect(chip(23)).toHaveText('0.0%');
+  await expect(chip(23)).toHaveClass('flat');
+  await expect(chip(29)).toHaveText('0.0%');
+  await expect(chip(29)).toHaveClass('flat');
+  await expect(chip(61)).toHaveText('+0.1%');
+  await expect(chip(61)).toHaveClass('up');
+});
+) }) }).locator('em');
   await expect(chip(23)).toHaveText('0.0%');
   await expect(chip(23)).toHaveClass('flat');
   await expect(chip(29)).toHaveText('0.0%');
