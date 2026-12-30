@@ -288,8 +288,9 @@ test('batch17 T2 reports relative return and accessible sorting for the selected
   }
   await period.getByRole('button', { name: '63日', exact: true }).click();
   await expect(sort).toHaveValue('current');
-  await expect(sort.locator('option[value=relative]')).toHaveText('63 個交易日相對SPY');
-  await expect(sort.getByRole('option', { name: '21 個交易日相對SPY', exact: true })).toHaveCount(0);
+  await expect(sort.locator('option[value=current]')).toHaveText('同磚格：63日相對報酬');
+  await expect(sort.locator('option[value=relative]')).toHaveCount(0);
+  await expect(list.locator('.themes-table thead th').filter({ hasText: '63 個交易日相對SPY' })).toHaveCount(1);
 });
 
 async function captureBatch45(page: Page, tag: string) {
@@ -310,11 +311,24 @@ test("batch45 theme sort shows each indicator only once", async ({ page }) => {
   await period.getByRole('button', { name: '21日', exact: true }).click();
   const list = page.getByRole('region', { name: '題材明細' });
   const sort = list.getByRole('combobox', { name: '排序' });
-  await expect(sort.locator('option')).toHaveCount(12);
-  await expect(sort.locator('option[value=relative]')).toHaveText('21 個交易日相對SPY');
+  await expect(sort.locator('option')).toHaveCount(10);
+  await expect(sort.locator('option[value=current]')).toHaveText('同磚格：21日相對報酬');
+  await expect(sort.locator('option[value=relative], option[value=momentum]')).toHaveCount(0);
+  await expect(sort.locator('option[value=m1]')).toHaveText('21 個交易日');
   await sort.selectOption('rank');
-  await expect(sort.locator('option:checked')).toHaveText('動能排名');
+  await expect(sort.locator('option:checked')).toHaveText('動能（分數高→低）');
+  await expect(list.locator('.theme-card .card-rank').first()).toHaveText('動能 #1');
   await list.locator('.section-bar').scrollIntoViewIfNeeded();
   await settleLayout(page);
-  await captureBatch45(page, 'themes-before');
+  await captureBatch45(page, 'themes-after');
+
+  await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '絕對報酬' }).click();
+  await expect(sort.locator('option[value=current]')).toHaveText('同磚格：21日報酬');
+  await expect(sort.locator('option[value=m1]')).toHaveCount(0);
+  await expect(sort.locator('option[value=relative]')).toHaveText('21 個交易日相對SPY');
+  await period.getByRole('button', { name: '63日', exact: true }).click();
+  await expect(sort.locator('option[value=current]')).toHaveText('同磚格：63日報酬');
+  await expect(sort.locator('option[value=m3]')).toHaveCount(0);
+  await expect(sort.locator('option[value=m1]')).toHaveText('21 個交易日');
+  await expect(sort.locator('option[value=relative]')).toHaveText('63 個交易日相對SPY');
 });

@@ -14,7 +14,7 @@ import "./corporateEventRail.css";
 export type ChartAction = Pick<
   CorporateEvent,
   "type" | "time" | "value" | "currency"
->;
+> & Partial<Pick<CorporateEvent, "symbol">>;
 export function locateCorporateEvents(
   events: readonly ChartAction[],
   bars: readonly { time: number }[],
@@ -95,25 +95,37 @@ export function eventGroups(locations: Located[], width: number, compact = false
   }
   return groups;
 }
-const value = (event: ChartAction) =>
-  event.type === "split" ? "×" + event.value : formatPrice(event.value, 2);
+const fraction = (maximumFractionDigits: number) =>
+  new Intl.NumberFormat("zh-TW", { maximumFractionDigits, useGrouping: false });
+const dividendShortNumber = new Intl.NumberFormat("zh-TW", { maximumFractionDigits: 2 });
+const splitNumber = fraction(2);
+const allocationNumber = fraction(1);
+
+/** Presentation only: preserve the provider's split action and exact ratio for price math. */
+export function corporateEventLabel(event: ChartAction, mode: "full" | "short" = "full") {
+  if (event.type === "dividend") {
+    return mode === "short"
+      ? "息 " + dividendShortNumber.format(event.value)
+      : "除息 " + formatPrice(event.value, 2);
+  }
+  // A reverse split has a ratio below one; it must remain a split.
+  if (/\.(TW|TWO)$/i.test(event.symbol ?? "") && event.value > 1 && event.value < 1.5) {
+    const sharePct = allocationNumber.format((event.value - 1) * 100) + "%";
+    return mode === "short" ? "權 " + sharePct : "除權 配股約 " + sharePct;
+  }
+  const ratio = splitNumber.format(event.value);
+  return (mode === "short" ? "拆 ×" : "分割 ×") + (ratio === "0" && event.value > 0 ? "<0.01" : ratio);
+}
+
 function label(group: Group) {
-  if (group.entries.length > 1)
-    return group.mode === "dot" ? "" : `${group.entries.length} 筆`;
-  const event = group.entries[0]!;
   if (group.mode === "dot") return "";
-  if (group.mode === "short")
-    return event.type === "dividend"
-      ? "息 " + event.value.toLocaleString("zh-TW", { maximumFractionDigits: 2 })
-      : "拆 " + value(event);
-  return (event.type === "dividend" ? "除息 " : "分割 ") + value(event);
+  if (group.entries.length > 1) return `${group.entries.length} 筆`;
+  return corporateEventLabel(group.entries[0]!, group.mode);
 }
 function detail(event: ChartAction, date: string) {
   // Source timestamps, not the date of the enclosing monthly candle / first marker in a cluster.
   return (
-    date +
-    (event.type === "dividend" ? " 除息 " : " 分割 ") +
-    value(event) +
+    date.replaceAll("-", "/") + " " + corporateEventLabel(event) +
     (event.currency && event.type === "dividend" ? " " + event.currency : "")
   );
 }
