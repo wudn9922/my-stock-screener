@@ -8,6 +8,7 @@
 .entry-panel h2 { margin: 0; font-size: 17px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; overflow-wrap: anywhere; }
 .entry-panel h2 small { font-size: 13px; font-weight: 500; color: var(--text-3); }
 .entry-panel > header button { flex: none; min-width: 44px; min-height: 44px; }
+.entry-panel :is(input, select) { scroll-margin-block: 32px 16px; }
 .entry-handle { display: none; }
 .entry-loading { margin: 0; padding: 0 18px 24px; color: var(--text-3); }
 /* With the conditions open there are two columns, so a change shows beside the input that caused it. */

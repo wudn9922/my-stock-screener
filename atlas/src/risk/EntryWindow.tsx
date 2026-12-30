@@ -36,14 +36,20 @@ function EntryDialog({ subject, open, onClose, children }: { subject: string; op
       dialog.style.top = `${viewport?.offsetTop ?? 0}px`;
       dialog.style.height = `${viewport?.height ?? window.innerHeight}px`;
     };
+    // The keyboard opens after the input takes focus, so the shrunken sheet has to bring that input back into view.
+    const resized = () => {
+      fit();
+      const field = document.activeElement;
+      if (field?.matches('input, select') && dialog.contains(field)) field.scrollIntoView({ block: 'nearest' });
+    };
     fit();
-    viewport?.addEventListener('resize', fit);
+    viewport?.addEventListener('resize', resized);
     viewport?.addEventListener('scroll', fit);
-    window.addEventListener('resize', fit);
+    window.addEventListener('resize', resized);
     return () => {
-      viewport?.removeEventListener('resize', fit);
+      viewport?.removeEventListener('resize', resized);
       viewport?.removeEventListener('scroll', fit);
-      window.removeEventListener('resize', fit);
+      window.removeEventListener('resize', resized);
       dialog.close();
     };
   }, [open]);

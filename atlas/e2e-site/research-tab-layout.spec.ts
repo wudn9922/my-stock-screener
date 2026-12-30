@@ -54,9 +54,10 @@ for (const [device, width, height] of sizes) test(`research tab on ${device}`, a
   await page.screenshot({ path: info.outputPath(`research-layout-${device}.png`), scale: 'css' });
   if (width < 768) {
     // What is left above a phone keyboard: the window shrinks into it and the input in use stays in view.
-    await page.setViewportSize({ width, height: 420 });
+    // As on a phone, the input takes focus first and the keyboard follows.
     const field = tool.getByLabel('單筆風險（%）');
     await field.focus();
+    await page.setViewportSize({ width, height: 420 });
     await expect.poll(async () => { const b = await box(tool.locator('.entry-panel')); return b.y >= 0 && b.y + b.height <= 421; }).toBe(true);
     await expect(field).toBeInViewport({ ratio: 1 });
     await page.setViewportSize({ width, height });
