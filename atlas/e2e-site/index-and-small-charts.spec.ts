@@ -124,8 +124,10 @@ test('Taiwan index time axes name the first trading session of November and the 
   await page.clock.setFixedTime(new Date('2027-01-15T08:04:00Z'));
   await mockSite(page);
   // Shift by 14 weeks to keep weekdays. Model a closure on Mon 11/02 after
-  // the weekend, plus the 01/01 holiday, without inserting fake candles.
-  await archives(page, ['^TWII', '^TWOII'], symbol => dailyBars(symbol, 165)
+  // the weekend, plus the 01/01 holiday, without inserting fake candles. Use
+  // a three-month fixture so November and the year both fit the 390px axis;
+  // on the full six-month range the native library intentionally skips some months.
+  await archives(page, ['^TWII', '^TWOII'], symbol => dailyBars(symbol, 64)
     .map(bar => ({ ...bar, time: bar.time + 98 * 86400 }))
     .filter(bar => !['2026-11-02', '2027-01-01'].includes(new Date(bar.time * 1000).toISOString().slice(0, 10))));
   await recordTimeAxis(page);
