@@ -137,6 +137,11 @@
   padding: 2px 6px;
   white-space: nowrap;
 }
+.result-list-name {
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .search-section-title {
   display: flex;
   align-items: center;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { sparkFallbackNote } from '../src/ui/WatchlistSessionSpark';
 import { listSnapshot } from '../src/watchlists/listSnapshot';
-import { latestBoardQuote, rowQuote, savedListRows } from '../src/ui/WatchlistBoard';
+import { boardIntradayPrint, deviceBoardLists, latestBoardQuote, rowQuote, savedListRows } from '../src/ui/WatchlistBoard';
 import { createWatchlist, visitWatchlist } from '../src/watchlists/model';
 
 const bar = (time: number, close: number) => ({ time, open: close, high: close, low: close, close, volume: 1 });
@@ -72,4 +73,32 @@ describe('watchlist board live status input', () => {
     expect(latestBoardQuote([undefined, taiwan])).toEqual(taiwan);
     expect(latestBoardQuote([us, undefined, taiwan])).toEqual(taiwan);
   });
+});
+
+describe('verified quote and device list evidence on the board', () => {
+  const time = Date.parse('2026-12-22T17:20:00Z') / 1000;
+  const quote = { symbol: 'NVDA', asOf: time, price: 164, change: 1, changePercent: 0.6, regularSessionPrint: { asOf: time, price: 164 } };
+  it('shows the actual regular print time in Taipei, not request time or the daily bucket', () => {
+    expect(boardIntradayPrint('NVDA', quote, time - 600, true, (time + 90) * 1000)).toMatchObject({ time, label: '盤中 01:20', price: 164 });
+    expect(boardIntradayPrint('NVDA', { ...quote, regularSessionPrint: undefined }, time, true, time * 1000)).toBeNull();
+    expect(boardIntradayPrint('NVDA', quote, time, false, time * 1000)).toBeNull();
+    expect(boardIntradayPrint('NVDA', quote, time, true, Date.parse('2026-12-22T22:00:00Z'))).toBeNull();
+  });
+  it('counts the same six empty groups and eight favourites as the device backup; does not duplicate rows', () => {
+    const groups = Array.from({length: 6}, (_, ix) => ({ kind: 'group' as const, key: 'group:' + ix, name: String(ix), symbols: [] }));
+    const symbols = ['2330.TW','2317.TW','2454.TW','NVDA','AAPL','MSFT','TSLA','GOOGL'];
+    const favorite = { kind: 'favorites' as const, name: '圖表收藏', key: 'favorites', symbols: [...symbols, '2330.TW'] };
+    expect(deviceBoardLists([...groups, favorite, groups[0]!, favorite])).toEqual({
+      groups: 6, lists: 7, favorites: 8, populatedGroups: 0, sources: [{ ...favorite, symbols }],
+    });
+    expect(deviceBoardLists(groups)).toMatchObject({ groups: 6, populatedGroups: 0, sources: [] });
+    expect(deviceBoardLists([{ ...groups[0]!, symbols: ['2330.TW'] }])).toMatchObject({ groups: 1, populatedGroups: 1 });
+    expect(deviceBoardLists([])).toMatchObject({ groups: 0, favorites: 0, lists: 0, sources: [] });
+  });
+});
+
+it('explains missing market access only during the regular session', () => {
+  expect(sparkFallbackNote('近半年日線', true, true)).toBe('登入後可看盤中走勢；近半年日線');
+  expect(sparkFallbackNote('暫無走勢', true, false)).toBe('尚無可驗證的盤中成交；暫無走勢');
+  expect(sparkFallbackNote('近半年日線', false, true)).toBe('非正規交易時段，或沒有可驗證的分時成交；近半年日線');
 });

@@ -152,17 +152,15 @@ for (const [name, type, settings] of [
         });
       }
       if (symbol !== "AAPL") {
-        await page.getByTestId("stock-tab-financials").click();
+        await page.getByTestId("stock-tab-chips").click();
         await page.locator('.fin-chips-section[aria-busy="false"]').waitFor({ state: "attached" });
-        const flow = page.locator("details.data-research").filter({
-          has: page.locator(":scope > summary", { hasText: "法人買賣超" }),
-        });
-        await flow.locator(":scope > summary").click();
+        const flow = page.getByRole("region", { name: "籌碼", exact: true })
+          .getByRole("region", { name: "法人買賣超", exact: true });
         await flow
           .getByText("法人買超日價格區間（估計）", { exact: true })
           .waitFor();
       } else {
-        await page.getByTestId("stock-tab-research").click();
+        await page.getByTestId("stock-tab-notices").click();
         await openSecCoverageForResearch(page);
       }
     }

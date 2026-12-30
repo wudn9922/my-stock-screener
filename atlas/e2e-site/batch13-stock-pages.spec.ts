@@ -63,7 +63,8 @@ test('B39: a pending listed request cannot render its portal in the volume or re
       const foreign = page.getByRole('region', { name: '外資買賣超', exact: true });
       await expect(foreign.getByRole('status')).toHaveText('上市外資買賣超載入中…');
       for (const [tab, label] of [['volume', '價量'], ['research', '研究']] as const) {
-        await page.getByTestId(`stock-tab-${tab}`).click();
+        if (tab === 'volume') await page.getByTestId('stock-tab-analysis').click();
+        else await page.getByTestId(`stock-tab-${tab}`).click();
         await expect(page.getByRole('region', { name: label, exact: true })).toBeVisible();
         await expect(page.getByText('上市外資買賣超載入中…', { exact: true })).toHaveCount(0);
         await expect(page.getByRole('region', { name: '外資買賣超', exact: true })).toHaveCount(0);

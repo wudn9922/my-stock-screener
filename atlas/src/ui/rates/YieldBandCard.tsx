@@ -36,11 +36,11 @@ export function YieldBandCard({ country, policy, value, date }: { country: BondC
         </div>
         <p className="yield-band-current-value">目前 {fmtYield(value)} <b>{z === null ? '無報價可比較' : bandStatus(z, model.z80)}</b>{z !== null && <small>z＝{z.toFixed(2)}</small>}</p>
       </> : <p role="status">政策利率或模型參數不足，無法計算合理區間。</p>}
-      <p className="rates-muted">政策利率 {fmtYield(policy)}（{country === 'US' ? 'Fed 上限' : '日銀目標'}） · 行情日 {slashDate(date)} · {baseline || !p?.fittedAt ? '附檔基準參數' : stale ? '快取參數' : '參數更新'} {slashDate(p?.fittedAt ?? suppliedYieldBands.asof)} · 擬合資料至 {slashDate(p?.last)}（每月重估）</p>
+      <p className="rates-muted">政策利率 {fmtYield(policy)}（{country === 'US' ? 'Fed 上限' : '日銀目標'}） · 行情日 {slashDate(date)}{(baseline || stale || !p?.fittedAt) && <> · {baseline || !p?.fittedAt ? '附檔基準參數' : '快取參數'} {slashDate(p?.fittedAt ?? suppliedYieldBands.asof)}</>}</p>
       <details className="rates-disclosure"><summary>合理區間算法與來源</summary><div className="rates-disclosure-body">
         <p>{method === 'regression' ? '中心＝a＋b × 政策利率；上下緣＝中心 ± 1.2816 × 殘差標準差，殘差自由度 n−2。' : '中心＝政策利率＋歷史平均利差；上下緣＝中心 ± 1.2816 × 利差樣本標準差。'}</p>
         <p>依使用者提供的 yield_band.py／yield_band.js 算法，每月以完整月份更新全樣本估計；美國使用 Fed 目標區間上限，日本使用日銀政策目標。</p>
-        {p && <p>樣本 {slashDate(p.first)}–{slashDate(p.last)}，{p.n} 個月，R²＝{p.r2.toFixed(3)}。參考帶描述歷史偏離，不是未來報酬或保證範圍。</p>}
+        {p && <p>每月重估{p.fittedAt && !baseline && !stale && <>，參數更新 {slashDate(p.fittedAt)}</>}；擬合樣本 {slashDate(p.first)}–{slashDate(p.last)}，{p.n} 個月，R²＝{p.r2.toFixed(3)}。參考帶描述歷史偏離，不是未來報酬或保證範圍。</p>}
       </div></details>
     </div>
   </section>;

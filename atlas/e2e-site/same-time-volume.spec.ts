@@ -122,7 +122,7 @@ test('late 5m data reports the actual lag without comparing a partial candle', a
   await chip.click();
   await expect(page.getByRole('tooltip')).toContainText('累計至 12:40（台北） · 截止時點落後 17 分鐘');
   await expect(page.getByRole('tooltip')).toContainText('1,188,000 股');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   await expect(estimatePanel(page)).toContainText('累計至 12:40（台北） · 截止時點落後 17 分鐘');
 });
 
@@ -164,7 +164,7 @@ test('stock legend replaces raw same-time ratio with the full-day estimate; touc
   }
   await page.getByRole('button', { name:'週期 1D', exact:true }).click();
   await expect(chip).toContainText('估量較昨 +21.6%');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const panel = estimatePanel(page);
   await expect(panel).toContainText('486 張（486,000 股）');
   await expect(panel).toContainText('基準日同期量比1.35×');
@@ -254,11 +254,11 @@ test('conflicted TW five-minute chart keeps the suspect bar and the research pan
   await page.getByRole('button', { name:'週期 1D', exact:true }).click();
   await expect(estimateChip(page)).toHaveAttribute('data-status', 'unavailable');
   await expect(estimateChip(page)).not.toContainText('估量較');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const panel = estimatePanel(page);
   await expect(panel).toContainText(/富果|授權/);
   await expect(panel).not.toContainText('7,808,089');
-  await expect(panel).toContainText('基準日同期量比—');
+  await expect(panel).not.toContainText('基準日同期量比');
 });
 
 for (const priorDayAvailable of [true, false]) test(`US same-time volume respects the actual prior session (available: ${priorDayAvailable})`, async ({ page }) => {
@@ -282,19 +282,19 @@ for (const priorDayAvailable of [true, false]) test(`US same-time volume respect
   await page.getByRole('button', { name:'週期 1D', exact:true }).click();
   await expect(chip).toBeVisible();
   await expect(chip).not.toContainText('估量較');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const panel = estimatePanel(page);
   await expect(panel).toContainText('600 股');
   if (priorDayAvailable) {
     await expect(panel).toContainText('基準日同期量比1.00×');
     await expect(panel).toContainText('2026/12/04');
   } else {
-    await expect(panel).toContainText('基準日同期量比—');
+    await expect(panel).not.toContainText('基準日同期量比');
     await expect(panel).not.toContainText('2026/12/03');
     // 12/03 contributes to historical RVOL with its true sample count; it cannot silently become yesterday.
     await expect(panel).toContainText('20 日同期量比2.00×（有效 1 日）');
-    await expect(panel).toContainText('估量較基準日—');
-    await expect(panel).toContainText('基準日正式盤總量—');
+    await expect(panel).not.toContainText('估量較基準日');
+    await expect(panel).not.toContainText('基準日正式盤總量');
     await page.getByTestId('stock-tab-chart').click();
     await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
     await expect(chip).not.toContainText('估量較');
@@ -337,9 +337,10 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   await expect(estimateChip(page)).toHaveCount(0);
   await page.getByRole('button', { name:'週期 1D', exact:true }).click();
   await expect(estimateChip(page)).not.toContainText('估量較昨');
-  await page.getByTestId('stock-tab-volume').click();
-  await expect(estimatePanel(page)).toContainText('今日實際累計量—');
-  await expect(estimatePanel(page)).toContainText('基準日同期量比—');
+  await page.getByTestId('stock-tab-analysis').click();
+  await expect(estimatePanel(page).locator('.forecast-stamp')).toBeVisible();
+  await expect(estimatePanel(page)).not.toContainText('今日實際累計量');
+  await expect(estimatePanel(page)).not.toContainText('基準日同期量比');
 
   // A new response knows only today's total; yesterday's unchanged contradictory bars
   // are now the denominator. Reloading through the normal signed-in chart must keep the evidence.
@@ -350,9 +351,10 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   await expect(estimateChip(page)).toHaveCount(0);
   await page.getByRole('button', { name:'週期 1D', exact:true }).click();
   await expect(estimateChip(page)).not.toContainText('估量較昨');
-  await page.getByTestId('stock-tab-volume').click();
-  await expect(estimatePanel(page)).toContainText('基準日正式盤總量—');
-  await expect(estimatePanel(page)).toContainText('基準日同期量比—');
+  await page.getByTestId('stock-tab-analysis').click();
+  await expect(estimatePanel(page).locator('.forecast-stamp')).toBeVisible();
+  await expect(estimatePanel(page)).not.toContainText('基準日正式盤總量');
+  await expect(estimatePanel(page)).not.toContainText('基準日同期量比');
 });
 
 test('NVDA recovers a cached same-day volume conflict after the provider matches the exact regular cutoff', async ({ page }) => {
@@ -381,7 +383,7 @@ test('NVDA recovers a cached same-day volume conflict after the provider matches
   await page.clock.setFixedTime(new Date((start + 1220) * 1000));
   await page.reload();
   await expect(estimateChip(page)).toContainText('估量較昨');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   await expect(estimatePanel(page)).toContainText('基準日同期量比1.50×');
   await expect(estimatePanel(page)).toContainText('20 日同期量比1.50×');
 });
@@ -430,7 +432,7 @@ test('background tabs do not request further same-time volume bars', async ({ pa
     { date: '2026-10-07', buckets: 54, volume: () => 1000 },
     { date: '2026-10-08', buckets: 18, volume: () => 1350 },
   ]);
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   await expect(estimatePanel(page)).toContainText('今日實際累計量486 張');
   const before = requests.length;
   expect(before).toBeGreaterThan(0);
@@ -609,7 +611,7 @@ test('US 5m chart to volume tab keeps advancing from the last completed candle, 
   });
   await page.goto('./?page=chart&symbol=AAPL&tf=5m');
   await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const panel = estimatePanel(page);
   await expect(panel).toContainText('累計至 10:30（紐約）');
   await expect(panel).toContainText('今日實際累計量360,000 股');
@@ -669,7 +671,7 @@ test('TW verified entitlement denial shares one legacy 1.35× read and backs off
     await expect(estimateChip(page)).toHaveCount(0);
     expect(legacyReads.map(r => [r.symbol, r.realtime])).toEqual([[legacyTwSymbol, null]]);
 
-    await page.getByTestId('stock-tab-volume').click();
+    await page.getByTestId('stock-tab-analysis').click();
     const panel = page.getByRole('region', { name:'前一交易日同時間量比', exact:true });
     await expect(panel).toContainText('1.35 倍');
     await expect(panel).toContainText('累計至 10:30');
@@ -721,7 +723,7 @@ test('TW temporary profile 503 never reads or renders the legacy ratio even when
   await expect(estimateChip(page)).toHaveAttribute('data-status','unavailable');
   await expect(estimateChip(page)).toContainText('收盤量暫不估算');
   await expect(legacyChip(page)).toHaveCount(0);
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   await expect(estimatePanel(page)).toContainText('無法驗證富果');
   await expect(page.getByRole('region', { name:'前一交易日同時間量比', exact:true })).toHaveCount(0);
   await page.clock.fastForward('02:00');
@@ -751,7 +753,7 @@ test('TW verified entitlement denial after close preserves the original daily 2.
   await expect(legacyChip(page).locator('.indicator-value')).toHaveText('2.40×');
   await expect(legacyChip(page)).toHaveAttribute('title', /包含收盤集合競價，不使用 5 分 K 加總/);
   await expect(estimateChip(page)).toHaveCount(0);
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const panel = page.getByRole('region', { name:'全日量比', exact:true });
   await expect(panel).toContainText('2.40 倍');
   await expect(panel).toContainText('含收盤集合競價');
@@ -815,7 +817,7 @@ test('TW same-tab account switch cannot reuse the previous account’s denial or
     await expect(estimateChip(page)).toContainText('估量較昨 +21.6%');
     // One new private read for B, not one per view, and no reuse of the old public A quantity.
     expect(profileReads.map(r => r.token)).toEqual(['test-token', secondToken]);
-    await page.getByTestId('stock-tab-volume').click();
+    await page.getByTestId('stock-tab-analysis').click();
     await expect(estimatePanel(page)).toContainText('486,000 股');
     await expect(estimatePanel(page)).not.toContainText('24,300 股');
     expect(accepted).toEqual([secondToken]);

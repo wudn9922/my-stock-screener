@@ -5,8 +5,9 @@ import { getStorageContextKey } from '../auth/storage';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import type { Quote } from '../market-data/MarketDataProvider';
 import type { PageProps } from './pageProps';
+import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { SymbolSearch } from '../ui/SymbolSearch';
-import { currentWarrantQuotes, filterWarrants, filterWarrantSpreads, loadWarrants, sortWarrants, spreadAmount, spreadPercent, underlyingPattern, warrantDate, warrantIssuerName, warrantCompletedDay, warrantMasterNeedsUpdate, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantBookSummary, warrantSpreadIsAbnormal, WARRANT_PAGE_SIZE, WARRANT_WIDE_SPREAD_PERCENT, type WarrantQuote, type WarrantSort } from '../report/warrants';
+import { currentWarrantQuotes, filterWarrants, filterWarrantSpreads, loadWarrants, sortWarrants, spreadAmount, spreadPercent, underlyingPattern, warrantDate, warrantIssuerName, warrantCompletedDay, warrantMasterNeedsUpdate, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantBookSummary, warrantSpreadIsAbnormal, WARRANT_GROUP_MAX, WARRANT_PAGE_SIZE, WARRANT_WIDE_SPREAD_PERCENT, type WarrantQuote, type WarrantSort } from '../report/warrants';
 import { warrantObservedPrice, warrantReportClose, type WarrantPrice } from '../report/warrantUnderlying';
 import { useWarrantQuotes } from './useWarrantQuotes';
 import { currentWarrantList, nextWarrantListAttempt, type WarrantListResult } from './warrantListState';
@@ -162,8 +163,6 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate, report }: P
     : scan.status === 'cancelled' ? '已取消查詢，保留本次已取得的報價。'
     : scan.status === 'loading' ? '分批查詢中，排序涵蓋已取得的報價。'
     : !comparable ? '目前沒有可比較的雙邊價差。'
-    : effectiveSort === 'spread-percent' ? '依所有已查可比較權證的價差率跨頁排序。'
-    : effectiveSort === 'spread-amount' ? '依所有已查可比較權證的買賣價差跨頁排序。'
     : null;
   const capped = filtered.length > targets.length;
   const targetSymbols = useMemo(() => new Set(targets.map(row => row.symbol)), [targets]);
@@ -217,13 +216,20 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate, report }: P
     </section>
     {invalidDateRange || !current ? null : current.error ? <p role="alert">{current.error} <button type="button" onClick={() => setAttempt(value => nextWarrantListAttempt(value, attempt))}>重試</button></p> : !file ? <p>此標的沒有官方權證清單。</p> : <>
       <div className="warrant-summary">
-        <p className="muted warrant-source">交易所主檔出表日 上市 {file.asOf.TWSE} · 上櫃 {file.asOf.TPEx}。{warrantMasterNeedsUpdate(file.asOf, now) && '主檔日期早於最近一次排程通常可取得的版本，最新掛牌可能尚未納入。'} 週一至週五 20:24（台北時間）排程核對交易所主檔；交易所尚未出新檔或來源暫時無法取得時，保留上次公布版本。</p>
+        <div className="muted warrant-source">
+          <p>交易所主檔出表日 上市 {file.asOf.TWSE} · 上櫃 {file.asOf.TPEx}。{file.asOf.TWSE < file.asOf.TPEx && '上市主檔尚未更新，仍以上方上市出表日為準。'}{warrantMasterNeedsUpdate(file.asOf, now) && '主檔日期早於最近一次排程通常可取得的版本，最新掛牌可能尚未納入。'}</p>
+          <HelpDisclosure label="查詢與報價說明">
+            <p>主檔：週一至週五 20:24（台北時間）排程核對；交易所尚未出新檔或來源暫時無法取得時，保留上次公布版本。</p>
+            <p>一次最多查 {WARRANT_GROUP_MAX} 檔，優先查最接近價平、再按剩餘交易日較多的權證；依價差排序時只比較已查到雙邊掛價的權證，並跨頁排序。未查不代表沒有掛牌或掛價。</p>
+            {scan && <p>本次查詢：{scan.received.toLocaleString()} 檔有來源結果 · 雙邊掛價 {twoSided.toLocaleString()} · 單邊 {oneSided.toLocaleString()}{scan.lastAsOf && <> · 更新時間（台北）{timeText(scan.firstAsOf)}{scan.firstAsOf !== scan.lastAsOf ? ` 至 ${timeText(scan.lastAsOf)}` : ''}</>}</p>}
+            <p>價差率 =（最佳賣價 − 最佳買價）÷ 買賣中間價 × 100%。單邊、過期、交叉掛價或價差高於 {WARRANT_WIDE_SPREAD_PERCENT}% 的掛價不計入正常比較。</p>
+          </HelpDisclosure>
+        </div>
         <div className="warrant-result">
           {filtersPending ? <p role="status">確認篩選條件後再查詢報價…</p> : <>
             <p>符合 {filtered.length.toLocaleString()} 檔{capped ? (scan?.attempted === targets.length
               ? `，已查前 ${targets.length} 檔` : `，最多查前 ${targets.length} 檔`) : ''}。</p>
-            {effectiveSpreadLimit !== null && <p className="muted">已確認雙邊掛價且價差率 ≤ {effectiveSpreadLimit}%：{quantity(ranked.length)} 檔。尚未查到可用報價的權證不列入。</p>}
-            {capped && <p className="muted">有限額時，優先查最接近價平、再按剩餘交易日較多的權證。未查不代表沒有掛牌或掛價。</p>}
+            {effectiveSpreadLimit !== null && <p className="muted">已確認雙邊掛價且價差率 ≤ {effectiveSpreadLimit}%：{quantity(ranked.length)} 檔（還沒查到報價的不列入）。</p>}
             {!calendarKnown && minimum > 0 && <p className="muted">暫無可核實的台灣交易日曆，已排除無法確認剩餘交易日的權證；可選「不限制」查看清單。</p>}
             {calendarKnown && unknownDays > 0 && <p className="muted">{unknownDays.toLocaleString()} 檔無法確認符合剩餘交易日門檻，已排除。</p>}
             {unknownStrike > 0 && <p className="muted">{unknownStrike.toLocaleString()} 檔缺履約價，未套入價內外篩選。</p>}
@@ -231,13 +237,13 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate, report }: P
           {key && <div className="warrant-coverage">
             <div role="status">
               {guest ? '登入後可查看買賣價與價差率。' : access.status === 'pending' ? '正在確認行情登入狀態…' : scan ? <>
-                <p>已查 {scan.attempted.toLocaleString()}／{targets.length.toLocaleString()} · {scan.received.toLocaleString()} 檔有來源結果 · {comparable.toLocaleString()} 檔可比較 · 雙邊掛價 {twoSided.toLocaleString()} · 單邊 {oneSided.toLocaleString()}{abnormal > 0 && ` · 價差異常 ${abnormal.toLocaleString()}`}</p>
+                <p>已查 {scan.attempted.toLocaleString()}／{targets.length.toLocaleString()} · {comparable.toLocaleString()} 檔可比較{scan.received < scan.attempted && ` · ${(scan.attempted - scan.received).toLocaleString()} 檔沒有回應`}{abnormal > 0 && ` · 價差異常 ${abnormal.toLocaleString()}`}</p>
                 {rankingStatus && <p>{rankingStatus}</p>}
                 {scan.status === 'complete' && until !== undefined && now > until && <p>查詢已超過 60 秒，按「重新整理報價」更新。</p>}
               </> : access.status === 'ready' ? '載入最佳買賣價…' : null}
               {access.status === 'quota' && <p>{access.message ?? '目前無法查詢報價，請稍後重試。'}</p>}
             </div>
-            {scan?.lastAsOf && <p className="muted">證交所 MIS · {snapshotTime != null ? `收盤快照 · 報價時間（台北）${timeText(snapshotTime)}` : scan.session === 'regular' ? '交易時段即時掛價' : '非交易時段／收盤快照未取得'} · 更新時間（台北）{timeText(scan.firstAsOf)}{scan.firstAsOf !== scan.lastAsOf ? ` 至 ${timeText(scan.lastAsOf)}` : ''}</p>}
+            {scan?.lastAsOf && <p className="muted">證交所 MIS · {snapshotTime != null ? `收盤快照 · 報價時間（台北）${timeText(snapshotTime)}` : scan.session === 'regular' ? '交易時段即時掛價' : '非交易時段／收盤快照未取得'}{snapshotTime == null && ` · 更新時間（台北）${timeText(scan.lastAsOf)}`}</p>}
             {scan?.status === 'loading' && <button type="button" className="ghost-button" onClick={cancel}>取消查詢</button>}
             {scan && scan.status !== 'loading' && <button type="button" className="ghost-button" disabled={access.status !== 'ready'} onClick={() => { setOffset(0); refresh(); }}>重新整理報價</button>}
           </div>}
@@ -280,7 +286,6 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate, report }: P
           </article>;
         })}
       </div>
-      <p className="muted">價差率 =（最佳賣價 − 最佳買價）÷ 買賣中間價 × 100%。單邊、過期、交叉掛價或價差高於 {WARRANT_WIDE_SPREAD_PERCENT}% 的掛價不計入正常比較。</p>
     </>}
   </div>;
 }

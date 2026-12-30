@@ -11,9 +11,9 @@ export function useMarketAccess(): MarketAccessSnapshot {
 }
 
 /** Sign-in controls for charts and quotes that require an Atlas account. */
-export function MarketLoginPrompt({ compact = false, timeframe }: { compact?: boolean; timeframe?: Timeframe }) {
+export function MarketLoginPrompt({ compact = false, timeframe, compactMessage }: { compact?: boolean; timeframe?: Timeframe; compactMessage?: string }) {
   const intraday = timeframe !== undefined && !['1D', '1W', '1M'].includes(timeframe);
-  const message = intraday ? '此週期需登入' : MARKET_LOGIN_MESSAGE;
+  const message = compact && compactMessage ? compactMessage : intraday ? '此週期需登入' : MARKET_LOGIN_MESSAGE;
   return <div className={`market-login-prompt${compact ? ' compact' : ''}`} role="group" aria-label={message}>
     <b>{message}</b>
     {!compact && <p>{intraday

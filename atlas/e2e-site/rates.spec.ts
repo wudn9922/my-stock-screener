@@ -47,6 +47,7 @@ test.describe('US yield provenance outside Taiwan', () => {
     await expect(meta).toContainText('美國 10 年期殖利率觀測日 2026/10/09');
     await expect(meta.locator('time')).toHaveAttribute('datetime', '2026-10-10T22:15:00Z');
     await expect(meta).toContainText('Atlas 快照 2026/10/11 06:15（台北時間）');
+    await page.getByText('資料來源與備註', { exact: true }).click();
     await expect(page.getByRole('link', { name: '聯準會 H.15' })).toHaveAttribute('href', 'https://www.federalreserve.gov/releases/h15/current/');
     await expect(page.getByRole('link', { name: 'FRED 10 年期利率' })).toHaveAttribute('href', 'https://fred.stlouisfed.org/series/DGS10');
   });
@@ -59,6 +60,8 @@ test('rates view renders every section without the daily report', async ({ page 
   await page.goto('./?page=rates');
   await expect(page).toHaveURL(/page=world$/);
   await expect(page.locator('.rates-key')).toHaveCount(3);
+  await expect(page.locator('.world-page-head')).toContainText('美債資料日 2026/10/09');
+  await expect(page.locator('.world-page-head')).not.toContainText('每日報告日');
   await expect(page.locator('.rates-key').first()).toContainText('%');
   for (const title of [/^利差/, /存續期間情境分析/, /長天期美債 ETF 比較/])
     await expect(card(page, title)).toBeVisible();
@@ -171,12 +174,43 @@ test('duration checks show each issuer date separately from the expense review',
   await expect(etf.getByRole('row', { name: /TMF/ })).toContainText('未提供');
 });
 
-test('batch17 G4 keeps the daily report date distinct from the Treasury observation date', async ({ page }) => {
+test('batch17 G4 keeps the daily report date distinct from the Treasury observation date', async ({ page }, info) => {
+  await page.clock.setFixedTime(new Date('2026-10-12T09:00:00Z'));
   const report = { ...buildReport(20), reportDate: '2026-10-12' };
   await mockRates(page, 'ok', report);
   await page.goto('./?page=world');
   const header = page.locator('.world-page-head');
-  await expect(header).toContainText('每日報告日 2026/10/12 · 美債觀測日另列');
-  await expect(header.locator('time')).toHaveAttribute('datetime', '2026-10-12');
+  await expect(header).toContainText('美債資料日 2026/10/09');
+  await expect(header.locator('time[datetime="2026-10-09"]')).toBeVisible();
+  await expect(header).toContainText('每日報告日 2026/10/12');
+  await expect(header.locator('time[datetime="2026-10-12"]')).toBeVisible();
   await expect(page.locator('.rates-meta').first()).toContainText('美國 10 年期殖利率觀測日 2026/10/09');
+  if (info.project.name === 'mobile-chromium') {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expect(page.locator('.rates-key')).toHaveCount(3);
+    await header.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
+    const png = await page.screenshot({ path: info.outputPath('world-layout-b44-treasury-390.png'), scale: 'css', animations: 'disabled' });
+    await info.attach('group2-us-treasury-390.png', { body: png, contentType: 'image/png' });
+  }
+});
+
+test('one summary request supplies both the Treasury date and cards on load and retry', async ({ page }) => {
+  await mockRates(page);
+  let calls = 0;
+  await page.route('**/my-stock-screener/report/rates.json', route => ++calls === 1
+    ? route.fulfill({ status: 503, body: 'unavailable' })
+    : route.fulfill({ contentType: 'application/json', body: ratesBody }));
+  await page.goto('./?page=world');
+  await expect(page.getByText('美債利率資料暫時無法顯示')).toBeVisible();
+  const header = page.locator('.world-page-head');
+  await expect(header).not.toContainText('美債資料日');
+  expect(calls).toBe(1);
+  await page.getByRole('button', { name: '重新載入', exact: true }).click();
+  await expect(header).toContainText('美債資料日 2026/10/09');
+  await expect(page.locator('.rates-key')).toHaveCount(3);
+  expect(calls).toBe(2);
+  await page.getByRole('group', { name: '世界頁面' }).getByRole('button', { name: '指數' }).click();
+  await expect(header).not.toContainText('美債資料日');
+  expect(calls).toBe(2);
 });

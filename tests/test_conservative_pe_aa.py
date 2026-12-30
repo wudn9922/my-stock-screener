@@ -467,7 +467,8 @@ class MainTests(unittest.TestCase):
         ]
         completion = dict(model="meta/muse-ember-1.1-20261208:free", usage={"cost": 0},
                           choices=[{"finish_reason": "stop", "message": {"content": json.dumps(ANSWER)}}])
-        session.post.return_value = response(payload=completion)
+        # Both routes write at once; what the busy one cannot write goes to the other.
+        session.post.side_effect = lambda url, **_: response(503) if "googleapis" in url else response(payload=completion)
         stamp = m.now()
         state = m.empty_budget(stamp)
         provider = m.Providers(session, {"GEMINI_API_KEY": "fake", "OPENROUTER_API_KEY": KEY}, state=state,
@@ -500,7 +501,8 @@ class MainTests(unittest.TestCase):
             self.assertEqual(json.loads((output / "BBB.json").read_text())["provider"], m.AA_ROUTE)
             self.assertEqual(json.loads((output / "AAA.json").read_text())["provider"], m.AA_ROUTE)
         self.assertEqual(provider.rows[m.AA_ROUTE]["daily_limit"], 46)
-        self.assertEqual(session.post.call_args.kwargs["json"]["model"], "meta/muse-ember-1.1:free")
+        self.assertEqual({call.kwargs["json"]["model"] for call in session.post.call_args_list if "googleapis" not in call.args[0]},
+                         {"meta/muse-ember-1.1:free"})
         self.assertIn("AA upgrades: planned 1 | replaced 1", content)
         self.assertIn("| openrouter-aa | meta/muse-ember-1.1:free | 52 |", content)
         self.assertIn("| gemini-hydrogen | gemini-4-hydrogen | 51 |", content)
@@ -508,7 +510,7 @@ class MainTests(unittest.TestCase):
         self.assertNotIn(KEY, content)
         self.assertNotIn("aa-test", content)
 
-    def test_daily_main_with_only_unscored_zro_fills_missing_and_stale_not_a_recent_report(self):
+    def test_daily_main_with_only_unscored_zro_keeps_every_published_report(self):
         import os
         import sys
         from unittest.mock import patch
@@ -531,7 +533,7 @@ class MainTests(unittest.TestCase):
                              model="qwen/qwen3.8-27b", modelEffort="low")
                 m.write_report(output / (s + ".json"), dict(PUBLIC, symbol=s), prior,
                                m.now() - dt.timedelta(days=days), window=m.FIRST_LOOKBACK_DAYS)
-            original = (output / "RECENT.json").read_bytes()
+            original = {p.name: p.read_bytes() for p in output.iterdir()}
             with (patch.dict(os.environ, env, clear=True),
                   patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "unused"]),
                   patch.object(m, "select_public", return_value={c["symbol"]: c for c in selected}),
@@ -543,11 +545,8 @@ class MainTests(unittest.TestCase):
                   patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
                   patch.object(m, "evidence_for", side_effect=lambda c, *a, **k: (c, NEWS, SEGMENTS))):
                 m.main()
-            self.assertEqual((output / "RECENT.json").read_bytes(), original)
-            for s in ("NEW", "STALE"):
-                result = json.loads((output / (s + ".json")).read_text())
-                self.assertEqual((result["provider"], result["modelEffort"]), (m.ZRO_ROUTE, "max"))
-            self.assertEqual(session.post.call_count, 2)
+            self.assertEqual({p.name: p.read_bytes() for p in output.iterdir()}, original)
+            session.post.assert_not_called()
 
     def test_daily_main_adds_the_best_orcarouter_free_model(self):
         import os
@@ -592,10 +591,8 @@ class MainTests(unittest.TestCase):
         self.assertEqual(session.get.call_args_list[1].args[0], aa.ORCA_MODELS_URL)
         self.assertIn("| orcarouter-aa | z-ai/glm-5.3-flash-free | 46 |", content)
         self.assertIn("| orcarouter free | z-ai/glm-5.3-flash-free | 46 |", content)
-        self.assertIn("| zro-aa | deepseek-v4.1-flash | 未評分（沒有標明版本） |", content)
-        self.assertEqual(provider.rows[m.ZRO_ROUTE]["model"], "deepseek-v4.1-flash")
-        self.assertNotIn(m.ZRO_ROUTE, provider.aa_scores)
-        self.assertEqual(provider.candidates()[-1], m.ZRO_ROUTE)
+        self.assertIn("Not used, below DeepSeek 1214 or unrated: groq-qwen, zro-aa", content)
+        self.assertNotIn(m.ZRO_ROUTE, provider.rows)
         self.assertNotIn(KEY, content)
 
 

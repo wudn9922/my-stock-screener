@@ -86,7 +86,7 @@ import time
 from bisect import insort
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as wall_time, timedelta, timezone
 
 CHIPS_JSON_VERSION = 1
 FOREIGN_HISTORY_DAYS = 120
@@ -108,6 +108,12 @@ M1_DAYS = 30
 M1_TOLERANCE_DAYS = 10
 WOW_MAX_GAP_DAYS = 21
 CONSECUTIVE_FAILURE_LIMIT = 2
+# The first same-day lookup may predate TWSE's late-evening table. Keep
+# the normal early publication, and touch only this source in the extra pass.
+TWSE_RETRY_START = wall_time(21, 40)
+TWSE_RETRY_DEADLINE = wall_time(22, 30)
+TWSE_RETRY_GAP = timedelta(minutes=20)
+TWSE_RETRY_ATTEMPTS = 3
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DATA_DIR = os.path.join(REPO_ROOT, "data")
@@ -886,6 +892,7 @@ class Outcome:
     added: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     errors: list = field(default_factory=list)
+    missing_dates: list = field(default_factory=list)
 
 
 def _tpex_dated_count(value):
@@ -1067,6 +1074,7 @@ def update_foreign(history: History, endpoints, fetch, targets, member_codes, lo
             continue
         consecutive = 0
         if result.status == "nodata":
+            outcome.missing_dates.append(day.isoformat())
             log(f"  - {day.isoformat()} 無資料（假日或尚未出表）")
             continue
         actual = result.date or day.isoformat()
@@ -1181,20 +1189,27 @@ class Reporter:
 REJECTED_EXIT = 2
 
 
+def scheduled_taipei_day(slot):
+    try:
+        scheduled = datetime.fromisoformat(slot or "")
+        if scheduled.utcoffset() is not None:
+            return scheduled.astimezone(TAIPEI).date()
+    except ValueError:
+        pass
+    return None
+
+
 def record_delivery_eligibility(payload, reporter):
     """A scheduled receipt must cover the original Taipei trading date on both exchanges."""
     slot = reporter.env.get("CHIPS_DELIVERY_SLOT")
     output = reporter.env.get("GITHUB_OUTPUT")
     if not slot or not output:
         return
-    try:
-        scheduled = datetime.fromisoformat(slot)
-        if scheduled.utcoffset() is None:
-            raise ValueError("missing timezone")
-        day = scheduled.astimezone(TAIPEI).date().isoformat()
-    except ValueError:
+    scheduled_day = scheduled_taipei_day(slot)
+    if scheduled_day is None:
         reporter.row("排程收據", "partial", None, "排程時段不明，不產生完成收據")
         return
+    day = scheduled_day.isoformat()
     # An exact dated axis entry proves collection, even when this run also
     # looked at newer dates. Neither a newer asOf nor two empty reports proves a closure.
     axes = payload["axes"]["foreign"]
@@ -1204,6 +1219,119 @@ def record_delivery_eligibility(payload, reporter):
         return
     with open(output, "a", encoding="utf-8") as handle:
         handle.write("delivery_ready=true\n")
+
+
+def record_twse_retry_day(payload, outcome, now, reporter):
+    """A 200 no-data result for this slot, never a request/parse failure."""
+    slot_day = scheduled_taipei_day(reporter.env.get("CHIPS_DELIVERY_SLOT"))
+    output = reporter.env.get("GITHUB_OUTPUT")
+    local = now.astimezone(TAIPEI)
+    if (output and slot_day == local.date() and local.time() < TWSE_RETRY_DEADLINE
+            and not outcome.errors and slot_day.isoformat() in outcome.missing_dates
+            and slot_day.isoformat() not in payload["axes"]["foreign"]["twse"]):
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"twse_retry_day={slot_day.isoformat()}\n")
+
+
+def twse_calendar_session(path, day):
+    """Use the existing verified calendar; do not wait on holidays or an unknown day."""
+    label = day.isoformat()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            calendar = json.load(handle)
+        market = calendar["markets"]["TW"]
+        return (calendar["version"] == 1 and calendar["validFrom"] <= label <= calendar["validTo"]
+                and market["calendar"] == "XTAI" and market["timezone"] == "Asia/Taipei"
+                and type(market["sessions"].get(label, {}).get("close")) is int)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def retry_twse_only(args, day, *, fetch, clock, sleep=time.sleep, env=None):
+    """Late supplement after publishing the initial snapshot. No TPEx or TDCC reads."""
+    reporter = Reporter(env)
+    now = clock().astimezone(TAIPEI)
+    deadline = datetime.combine(day, TWSE_RETRY_DEADLINE, tzinfo=TAIPEI)
+    if (scheduled_taipei_day(reporter.env.get("CHIPS_DELIVERY_SLOT")) != day
+            or now.date() != day or now >= deadline or args.dry_run):
+        print("證交所晚間補查：已超過原交易日的補查時段，或不是正常排程")
+        return 0
+    if not twse_calendar_session(os.path.join(os.path.dirname(args.out), "market-calendar.json"), day):
+        print("證交所晚間補查：休市或無法確認交易日，略過")
+        return 0
+    payload, problem = _load_previous(args.out)
+    if payload is None:
+        print(f"證交所晚間補查：沒有有效的第一輪檔案（{problem or '尚未建檔'}），略過")
+        return 0
+    universe = load_universe(args.data_dir, args.financials_dir)
+    members = {symbol.removesuffix(".TW") for symbol in universe if symbol.endswith(".TW")}
+    if not members or validate_payload(payload, len(universe)):
+        print("證交所晚間補查：第一輪資料或上市名單不完整，略過")
+        return 0
+    label = day.isoformat()
+    axis = payload["axes"]["foreign"]["twse"]
+    if axis and axis[-1] >= label:
+        print("證交所晚間補查：同日或較新資料已經存在，略過")
+        return 0
+
+    endpoint = twse_endpoints()[0]
+    due = max(datetime.combine(day, TWSE_RETRY_START, tzinfo=TAIPEI), now + TWSE_RETRY_GAP)
+    for attempt in range(1, TWSE_RETRY_ATTEMPTS + 1):
+        if due >= deadline:
+            break
+        delay = (due - clock().astimezone(TAIPEI)).total_seconds()
+        if delay > 0:
+            print(f"證交所晚間補查：等待至 {due:%H:%M}（台北）")
+            sleep(delay)
+        if clock().astimezone(TAIPEI) >= deadline:
+            break  # hosted runner slept or was suspended past the cutoff
+        print(f"證交所晚間補查：{label}，第 {attempt}/{TWSE_RETRY_ATTEMPTS} 次")
+        try:
+            parsed = endpoint.parse(fetch(endpoint.url(day)))
+        except FetchError as exc:
+            reporter.warn(f"證交所晚間補查連線失敗，保留第一輪資料：{exc}")
+            return 0  # do not continue after a network denial, rate limit or error
+        if parsed.status == "nodata":
+            due = clock().astimezone(TAIPEI) + TWSE_RETRY_GAP
+            continue
+        rows = {code: value for code, value in parsed.rows.items() if code in members}
+        if parsed.status != "ok" or parsed.date != label or len(rows) < MIN_COVERAGE * len(members):
+            reporter.warn("證交所晚間補查：日期、內容或涵蓋不足，保留第一輪資料")
+            return 0
+
+        stocks = payload["stocks"]
+        history = history_from_payload(axis, stocks, "foreign", lambda symbol: symbol.endswith(".TW"))
+        history.add(label, rows)
+        history.trim(FOREIGN_HISTORY_DAYS)
+        payload["axes"]["foreign"]["twse"] = history.dates
+        for code in members:
+            symbol = f"{code}.TW"
+            entry = foreign_entry(history.dates, history.series(code))
+            if entry is not None:
+                stocks.setdefault(symbol, {})["foreign"] = entry
+            elif symbol in stocks:
+                stocks[symbol].pop("foreign", None)
+                if not stocks[symbol]:
+                    del stocks[symbol]
+        payload["stocks"] = dict(sorted(stocks.items()))
+        payload["sources"]["twse"] = {"label": SOURCE_LABELS["twse"], "asOf": label, "status": "ok", "message": None}
+        payload["generatedAt"] = clock().astimezone(timezone.utc).replace(microsecond=0).isoformat()
+        problems = validate_payload(payload, len(universe))
+        if problems:
+            reporter.warn("證交所補查輸出驗證未通過，保留第一輪資料：" + "；".join(problems))
+            return 0
+        write_text_atomic(args.out, serialize_payload(payload))
+        print(f"✓ 證交所晚間補查取得 {label}，{len(rows)}/{len(members)} 檔")
+        output = reporter.env.get("GITHUB_OUTPUT")
+        if output:
+            with open(output, "a", encoding="utf-8") as handle:
+                handle.write("twse_retry_updated=true\n")
+        record_delivery_eligibility(payload, reporter)
+        reporter.row(SOURCE_LABELS["twse"], "ok", label, "晚間補查已取得")
+        reporter.write_summary()
+        return 0
+    print("證交所晚間補查：限制時間內仍未出表，保留第一輪資料")
+    return 0
 
 
 def run(args, fetch=None, now=None, env=None) -> int:
@@ -1342,6 +1470,7 @@ def run(args, fetch=None, now=None, env=None) -> int:
             reporter.row("輸出", "written", None, f"{len(payload['stocks'])} 檔有資料，{len(text) / 1024:.0f} KiB")
     if not problems and not args.dry_run and not unexpected_errors:
         record_delivery_eligibility(payload, reporter)
+        record_twse_retry_day(payload, outcomes["twse"], now, reporter)
     reporter.write_summary()
     if rejected:
         return REJECTED_EXIT
@@ -1359,7 +1488,13 @@ def main(argv=None, fetch=None, now=None, env=None) -> int:
     parser.add_argument("--retries", type=int, default=3)
     parser.add_argument("--tpex-url", action="append", help="額外的 TPEx 外資持股網址範本，可重複；可用 {roc}{ymd}{slash}{iso}")
     parser.add_argument("--dry-run", action="store_true", help="抓取並驗證，但不寫檔")
-    return run(parser.parse_args(argv), fetch=fetch, now=now, env=env)
+    parser.add_argument("--retry-twse-day", type=date.fromisoformat, help="正常排程首輪發布後，只補查當日證交所外資")
+    args = parser.parse_args(argv)
+    if args.retry_twse_day is not None:
+        late_fetch = fetch if fetch is not None else Fetcher(timeout=(10, args.timeout), retries=1, delay=args.delay).get
+        return retry_twse_only(args, args.retry_twse_day, fetch=late_fetch,
+                               clock=lambda: now or datetime.now(timezone.utc), env=env)
+    return run(args, fetch=fetch, now=now, env=env)
 
 
 if __name__ == "__main__":

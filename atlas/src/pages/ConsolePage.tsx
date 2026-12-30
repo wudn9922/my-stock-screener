@@ -284,7 +284,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       const peRiver = parseFilters(selected.filters).per ? await loadPeRiverFile(selected.market) : undefined;
       const filters = parseFilters(selected.filters);
       const monthlyRevenue = selected.market === 'TW' && (filters.mrev || filters.mrev3 != null) ? await loadMonthlyRevenue() : undefined;
-      const insiderBuys = selected.market === 'US' && filters.insiderCluster ? await loadInsiderBuys() : undefined;
+      const insiderBuys = selected.market === 'US' && filters.insider ? await loadInsiderBuys() : undefined;
       const chartPatterns = filters.kp ? await loadChartPatterns() : undefined;
       const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys, chartPatterns);
       if (!active) return;
@@ -581,7 +581,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'parameters':
           return <ParameterConsole key={stockParameters.context} part="stocks" stockParameters={stockParameters} />;
         case 'lists':
-          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} monitored={access.breakoutMonitoring === true} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
+          return <ListManager openChart={openChart} navigate={navigate} monitored={access.breakoutMonitoring === true} />;
         case 'notifications':
           return <div className="console-card me-app"><PushPanel /></div>;
         case 'app':

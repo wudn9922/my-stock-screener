@@ -45,10 +45,14 @@ export function formatPe(value: number | null | undefined, loss: boolean): strin
   return loss ? '虧損' : formatRatio(value);
 }
 
-/** CSS tone class for a signed change; colors follow the 紅漲綠跌 / 綠漲紅跌 preference. */
-export function toneClass(value: number | null | undefined): 'up' | 'down' | 'flat' {
-  if (value === null || value === undefined || !Number.isFinite(value) || Math.abs(value) < 1e-9) return 'flat';
-  return value > 0 ? 'up' : 'down';
+/** CSS tone class for a signed change; colors follow the 紅漲綠跌 / 綠漲紅跌 preference.
+ * For a rounded percent label, pass the same precision as formatPercent so
+ * displayed zero is neutral without rounding a value used in calculations. */
+export function toneClass(value: number | null | undefined, displayDigits?: number): 'up' | 'down' | 'flat' {
+  if (value === null || value === undefined || !Number.isFinite(value)) return 'flat';
+  const shown = displayDigits === undefined ? value : displayRounded(value, displayDigits);
+  if (Math.abs(shown) < 1e-9) return 'flat';
+  return shown > 0 ? 'up' : 'down';
 }
 
 const taipeiTime = new Intl.DateTimeFormat('en-US', {

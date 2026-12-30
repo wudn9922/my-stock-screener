@@ -661,9 +661,32 @@ class DataStatusTests(unittest.TestCase):
         self.assertEqual(row("twse", "2026-10-28", "unknown")["status"], "missing")
         self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T10:35:00Z"))["status"], "ok")
         self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T13:29:00Z"))["status"], "ok")
-        self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T13:30:00Z"))["status"], "late")
+        self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T13:30:00Z"))["status"], "ok")
+        self.assertEqual(row("twse", "2026-10-27", "ok", now("2026-10-28T14:30:00Z"))["status"], "late")
         for day in (None, "2026-02-30", "2026-10-29", "2026-10-28T10:00:00Z"):
             self.assertEqual(row("twse", day, "ok")["status"], "missing")
+
+    def test_twse_chips_evening_grace_keeps_real_lag_and_holidays_distinct(self):
+        twse = next(source for source in SOURCES if source.id == "chips-twse")
+
+        def row(day, stamp, status="ok"):
+            return evaluate(twse, {"sources": {"twse": {"asOf": day, "status": status}}}, now(stamp))
+
+        waiting = row("2026-12-28", "2026-12-29T22:29:59+08:00")
+        self.assertEqual((waiting["status"], waiting["expectedDate"], waiting["lagTradingDays"]),
+                         ("ok", "2026-12-28", 0))
+        self.assertIn("今日資料約晚上公布", waiting["reason"])
+        late = row("2026-12-28", "2026-12-29T22:30:00+08:00")
+        self.assertEqual((late["status"], late["expectedDate"], late["lagTradingDays"]),
+                         ("late", "2026-12-29", 1))
+        self.assertNotIn("今日資料約晚上公布", late["reason"])
+        self.assertEqual(row("2026-12-29", "2026-12-29T22:30:00+08:00")["status"], "ok")
+        self.assertEqual(row("2026-12-24", "2026-12-29T21:40:00+08:00")["status"], "late")
+        self.assertEqual(row("2026-12-28", "2026-12-29T21:40:00+08:00", "stale")["status"], "stale")
+        holiday = row("2026-12-24", "2026-12-25T23:30:00+08:00")
+        self.assertEqual((holiday["status"], holiday["expectedDate"], holiday["lagTradingDays"]),
+                         ("ok", "2026-12-24", 0))
+        self.assertNotIn("今日資料約晚上公布", holiday["reason"])
 
     def test_tdcc_weekly_deadlines_use_last_exchange_session_including_holidays(self):
         tdcc = next(s for s in SOURCES if s.id == "chips-tdcc")

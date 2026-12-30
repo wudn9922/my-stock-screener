@@ -6,14 +6,20 @@ import { sparkGeometry } from './themesView';
 const SESSIONS = 60;
 const WIDTH = 78, HEIGHT = 36;
 
-export async function loadScreenerSpark(symbol: string, signal: AbortSignal) {
+/** The archive's last 60 closes, or null when there is no complete history. */
+export async function loadSparkCloses(symbol: string, signal: AbortSignal): Promise<number[] | null> {
   // A bounded window crosses New Year but never asks for the whole listing history.
   // Unlike full charts, a missing archive must not fall back to a quote provider.
   const to = Math.floor(Date.now() / 1000);
   const data = await klineArchive().getDaily(symbol, { from: to - 180 * 86400, to }, signal);
   if (!data || data.archive?.incomplete) return null;
   const closes = data.bars.slice(-SESSIONS).map(bar => bar.close);
-  if (closes.length < 2) return null;
+  return closes.length < 2 ? null : closes;
+}
+
+export async function loadScreenerSpark(symbol: string, signal: AbortSignal) {
+  const closes = await loadSparkCloses(symbol, signal);
+  if (!closes) return null;
   const change = closes.at(-1)! - closes[0]!;
   const stroke = change > 0 ? 'var(--up)' : change < 0 ? 'var(--down)' : 'var(--text-2)';
   const { line } = sparkGeometry(closes, WIDTH, HEIGHT);

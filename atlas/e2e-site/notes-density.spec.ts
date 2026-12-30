@@ -16,11 +16,8 @@ test('metric explanations occupy no extra row until opened and remain keyboard a
         body: range ? body.subarray(Number(range[1]), Number(range[2]) + 1) : body });
     } catch { return route.fulfill({ status: 404 }); }
   });
-  await page.goto('./?page=financials&symbol=2330.TW');
-  const institutional = page.locator('details.data-research').filter({
-    has: page.locator(':scope > summary', { hasText: '法人買賣超' }),
-  });
-  await institutional.locator(':scope > summary').click();
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=chips');
+  const institutional = page.getByRole('region', { name: '法人買賣超', exact: true });
   const metric = institutional.locator('.research-stat').filter({
     has: page.locator('dt', { hasText: /^近 5 日買賣超$/ }),
   });

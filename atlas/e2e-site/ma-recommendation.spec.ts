@@ -85,9 +85,9 @@ test('chart shows the recommendation, applies it on the daily chart and the dail
   await settleLayout(page);
   const row = await page.evaluate(() => {
     const tools = document.querySelector('[data-testid="ma-recommendation-toggle"]')!.getBoundingClientRect();
-    const tabs = document.querySelector('[data-testid="stock-tab-research"]')!.getBoundingClientRect();
+    const tabs = document.querySelector('[data-testid="stock-tab-analysis"]')!.getBoundingClientRect();
     return {
-      tops: ['volatility-toggle', 'ma-recommendation-toggle', 'stock-tab-volume']
+      tops: ['volatility-toggle', 'ma-recommendation-toggle', 'stock-tab-chips']
         .map(id => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect().top),
       tabsOverlap: Math.max(0, Math.min(tools.right, tabs.right) - Math.max(tools.left, tabs.left)) *
         Math.max(0, Math.min(tools.bottom, tabs.bottom) - Math.max(tools.top, tabs.top)),

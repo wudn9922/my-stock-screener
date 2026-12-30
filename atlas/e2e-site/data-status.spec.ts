@@ -643,7 +643,8 @@ test('C10: a missing optional nightly report is not requested on every navigatio
     has: page.getByRole('button', { name: '市場', exact: true }),
   }).first();
   await nav.getByRole('button', { name: '個股', exact: true }).click();
-  await expect(page.getByTestId('stock-tab-research')).toBeVisible();
+  await expect(page.getByTestId('stock-tab-analysis')).toBeVisible();
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   await expect(page.getByRole('region', { name: '研究', exact: true })).toBeVisible();
   await nav.getByRole('button', { name: '市場', exact: true }).click();

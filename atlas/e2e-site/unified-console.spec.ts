@@ -4,7 +4,7 @@ import { isCompactConsole, openConsoleSection } from './console-nav';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
-import { accessEnvelope, accountDatabase, DEVICE_USER_ID, mockDeviceAccount } from './account-fixture';
+import { accessEnvelope, accountDatabase, accountPreference, DEVICE_USER_ID, SECOND_USER_ID, installLineAccount, mockDeviceAccount, mockEmptyCloudDrawings } from './account-fixture';
 
 test('filter application is reachable and changes the rows, URL, and reloaded view', async ({ page }) => {
   await mockSite(page, { report: buildReport(20) });
@@ -260,7 +260,7 @@ test('peer comparison loads added companies on demand and shows their actual sta
     requests.push(symbol);
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...original, symbol }) });
   });
-  await page.goto('./?page=financials&symbol=AAPL&p=q');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=q');
   const peers = page.locator('.fin-peers');
   await expect(peers).not.toHaveAttribute('open');
   expect(requests).not.toContain('NVDA');
@@ -285,10 +285,138 @@ test('US quarterly statements retain five-year controls and allow annual round t
   await expect(page).toHaveURL(/p=a/);
   await page.getByRole('button', { name: '季度', exact: true }).click();
   await expect(page).toHaveURL(/p=q/);
+  await page.getByTestId('financials-part-valuation').click();
   const peers = page.locator('.fin-peers');
   await expect(peers).not.toHaveAttribute('open');
   await peers.locator('summary').click();
   await expect(page.getByRole('table', { name: '同業財報比較' })).toBeVisible();
+});
+
+const managerCloudRow = (name: string) => {
+  const id = '835d128d-61e0-4b5f-ac89-a6af7179f623';
+  return { id, updated_at: '2026-12-29T08:00:00Z',
+    definition: { id, name, kind: 'manual', market: 'US', group: 'universe-us', filters: '', symbols: ['NVDA'], updatedAt: 1 } };
+};
+
+test('list manager automatically shows this account’s cloud lists without replacing the device copy', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date('2026-12-29T18:00:00Z'));
+  await mockSite(page);
+  await mockDeviceAccount(page, false, 'cloud');
+  await mockEmptyCloudDrawings(page);
+  let reads = 0, deletions = 0;
+  await page.route('**/functions/v1/user-settings', route => {
+    const { action, id } = route.request().postDataJSON();
+    if (action === 'watchlists.list') {
+      if (!id) reads++;
+      return route.fulfill({ json: { ok: true, data: [managerCloudRow('長期觀察')] } });
+    }
+    if (action === 'watchlists.delete') { deletions++; return route.fulfill({ json: { ok: true, data: null } }); }
+    return action === 'groups.list' || action === 'stocks.list'
+      ? route.fulfill({ json: { ok: true, data: [] } }) : route.fallback();
+  });
+  await page.goto('./?page=console&view=lists');
+  const cloud = page.getByRole('region', { name: '雲端清單', exact: true });
+  // The same fixture can capture main before the new-behaviour assertions below fail.
+  const oldControl = page.locator('.console-cloud-disclosure > summary').filter({ visible: true });
+  await expect(cloud.or(oldControl).first()).toBeVisible();
+  if (await cloud.count()) await expect(cloud.getByText('長期觀察', { exact: true })).toBeVisible();
+  await settleLayout(page);
+  await page.screenshot({ path: info.outputPath('me-layout-b43-cloud-lists-390.png'), scale: 'css' });
+  await expect(cloud.getByText('長期觀察', { exact: true })).toBeVisible();
+  await expect(cloud.getByRole('button', { name: '重新載入雲端清單' })).toHaveCount(0);
+  await expect(oldControl).toHaveCount(0);
+  const key = accountPreference('atlas-saved-watchlists-v1', DEVICE_USER_ID, 'cloud');
+  expect(await page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? '{"lists":[]}').lists, key)).toEqual([]);
+  expect(reads).toBe(1);
+  await cloud.getByRole('button', { name: '加入這台裝置' }).click();
+  await expect(page.locator('.list-card-name').filter({ hasText: '長期觀察' })).toHaveCount(1);
+  await expect(cloud.getByRole('button', { name: '加入這台裝置' })).toHaveCount(0);
+  const localCard = page.locator('.list-card').filter({ has: page.getByText('長期觀察', { exact: true }) });
+  await localCard.locator('summary').click();
+  page.once('dialog', dialog => dialog.accept());
+  await localCard.getByRole('button', { name: '刪除清單', exact: true }).click();
+  await expect(localCard).toHaveCount(0);
+  await expect(cloud.getByRole('button', { name: '加入這台裝置' })).toHaveCount(0);
+  expect(deletions).toBe(1);
+  expect(reads).toBe(1);
+});
+
+test('a cloud list read failure retries only on request', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page, false, 'cloud');
+  await mockEmptyCloudDrawings(page);
+  let reads = 0;
+  await page.route('**/functions/v1/user-settings', route => {
+    const { action } = route.request().postDataJSON();
+    if (action === 'watchlists.list') return ++reads === 1
+      ? route.fulfill({ status: 503, json: { ok: false, error: '暫時無法連線' } })
+      : route.fulfill({ json: { ok: true, data: [managerCloudRow('台股觀察')] } });
+    return action === 'groups.list' || action === 'stocks.list'
+      ? route.fulfill({ json: { ok: true, data: [] } }) : route.fallback();
+  });
+  await page.goto('./?page=console&view=lists');
+  const cloud = page.getByRole('region', { name: '雲端清單', exact: true });
+  await expect(cloud.getByRole('alert')).toContainText('暫時無法讀取');
+  expect(reads).toBe(1);
+  await cloud.getByRole('button', { name: '重新載入雲端清單' }).click();
+  await expect(cloud.getByText('台股觀察', { exact: true })).toBeVisible();
+  expect(reads).toBe(2);
+});
+
+test('device-only account does not request or show a cloud catalog', async ({ page }) => {
+  await mockSite(page);
+  await mockDeviceAccount(page, false, 'device');
+  let deniedReads = 0;
+  await page.route('**/functions/v1/user-settings', route => {
+    if (route.request().postDataJSON().action === 'watchlists.list') deniedReads++;
+    return route.fallback();
+  });
+  await page.goto('./?page=console&view=lists');
+  await expect(page.getByRole('region', { name: '清單管理', exact: true }).getByText('台股權值', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '雲端清單', exact: true })).toHaveCount(0);
+  expect(deniedReads).toBe(0);
+});
+
+test('a slow cloud response cannot put the previous account’s lists into the new manager', async ({ page }) => {
+  await mockSite(page);
+  await installLineAccount(page);
+  await mockEmptyCloudDrawings(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let firstRead = false;
+  let finishOld!: () => void;
+  const oldFinished = new Promise<void>(resolve => { finishOld = resolve; });
+  await page.route('**/functions/v1/user-settings', async route => {
+    const { action, idToken } = route.request().postDataJSON();
+    const first = idToken === 'test-token';
+    if (action === 'access.get')
+      return route.fulfill({ json: accessEnvelope(first ? DEVICE_USER_ID : SECOND_USER_ID, 'cloud') });
+    if (action === 'watchlists.list') {
+      if (first) { firstRead = true; await gate; }
+      try {
+        await route.fulfill({ json: { ok: true, data: [managerCloudRow(first ? '上一位的私有清單' : '這個帳號的清單')] } });
+      } finally { if (first) finishOld(); }
+      return;
+    }
+    return route.fulfill({ json: { ok: true, data: [] } });
+  });
+  try {
+    await page.goto('./?page=console&view=lists');
+    await expect.poll(() => firstRead).toBe(true);
+    await page.evaluate(id => {
+      const state = window as unknown as { __lineAccount: string; __lineToken: string };
+      state.__lineAccount = id;
+      state.__lineToken = 'second-test-token';
+      window.dispatchEvent(new Event('focus'));
+    }, SECOND_USER_ID);
+    const cloud = page.getByRole('region', { name: '雲端清單', exact: true });
+    await expect(cloud.getByText('這個帳號的清單', { exact: true })).toBeVisible();
+    release();
+    await oldFinished;
+    await expect(cloud.getByText('這個帳號的清單', { exact: true })).toBeVisible();
+    await expect(cloud).not.toContainText('上一位的私有清單');
+  } finally { release(); }
 });
 
 test('[b14-b] a non-admin link replaces its URL with 我的 without exposing tools', async ({ page }) => {
@@ -332,6 +460,10 @@ test('[b14-b] empty backup does not export and the backup disclosure has no nati
   await expect(backup.getByRole('button', { name: '匯入備份', exact: true })).toBeEnabled();
   const disclosure = page.locator('.console-cloud-disclosure');
   await expect(disclosure.locator('summary')).toHaveCSS('list-style-type', 'none');
+  await expect.poll(() => disclosure.locator('summary').evaluate(el => {
+    const arrows = ['::before', '::after'].map(pseudo => getComputedStyle(el, pseudo).content);
+    return arrows.filter(content => content !== 'none' && content !== 'normal').length;
+  })).toBe(1);
   await disclosure.locator('summary').click();
   await expect(disclosure).toHaveAttribute('open', '');
 });

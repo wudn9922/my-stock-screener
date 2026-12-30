@@ -3,7 +3,7 @@ import { serializeRoute } from '../app/routes';
 import type { MarketSection, MarketSectionRoutes } from '../app/marketSections';
 
 const SECTIONS: readonly (readonly [MarketSection, string])[] = [
-  ['markets', '大盤'], ['world', '全球'], ['themes', '題材'], ['warrants', '權證'],
+  ['markets', '大盤'], ['world', '全球'], ['themes', '題材'], ['rankings', '排行'], ['warrants', '權證'],
 ];
 
 /** 市場 sections: one tap to each market area; every page keeps its own selectors unchanged. */

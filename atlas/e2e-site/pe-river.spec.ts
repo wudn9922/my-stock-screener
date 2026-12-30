@@ -47,8 +47,13 @@ const card = (page: Page) => page.locator('.pe-river');
 async function openCard(section: Locator) {
   if (!(await section.evaluate((node) => (node as HTMLDetailsElement).open))) await section.locator(':scope > summary').click();
 }
+/** The statements are on their own sub-page (財報) and must be there whatever the river shows. */
+async function expectStatements(page: Page) {
+  await page.getByTestId('financials-part-reports').click();
+  await expect(page.locator('.fin-card[data-group="growth"]')).toBeVisible();
+}
 /** Element screenshots would include the sticky header and tab bar on top of the card. */
-const unstick = (page: Page) => page.addStyleTag({ content: '.fin-head{position:static!important}.bottom-nav,nav[aria-label]{display:none!important}' });
+const unstick = (page: Page) => page.addStyleTag({ content: '.fin-head{position:static!important}.bottom-nav,nav[aria-label]:not([aria-label="財務項目"]){display:none!important}' });
 
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
@@ -57,7 +62,7 @@ test('US stock: trailing-four-quarter river with five labelled multiples, percen
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await mockPeRiver(page);
-  await page.goto('./?page=financials&symbol=AAPL');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation');
   await openCard(card(page));
   await expect(card(page)).toHaveAttribute('data-state', 'ok');
   await expect(card(page).locator('h2')).toHaveText('本益比河流圖');
@@ -84,7 +89,6 @@ test('US stock: trailing-four-quarter river with five labelled multiples, percen
   await expect(basis).toContainText('有效樣本');
   await expect(basis).toContainText('涵蓋');
   await expect(card(page)).toContainText('歷史本益比不代表未來，僅供研究參考');
-  await expect(page.locator('.fin-card[data-group="growth"]')).toBeVisible();
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   // The chart (and its right-hand axis) stays inside the card / viewport.
   await settleLayout(page);
@@ -103,27 +107,29 @@ test('US stock: trailing-four-quarter river with five labelled multiples, percen
   await unstick(page);
   await card(page).scrollIntoViewIfNeeded();
   if (process.env.ATLAS_PE_SCREENSHOTS === '1') await card(page).screenshot({ path: info.outputPath(`pe-river-aapl-${info.project.name}.png`) });
+  await expectStatements(page);
   expect(errors).toEqual([]);
 });
 
 test('NVDA (split-adjusted file): river is drawn and split-adjustment is stated', async ({ page }, info) => {
   await mockPeRiver(page);
-  await page.goto('./?page=financials&symbol=NVDA');
+  await page.goto('./?page=financials&symbol=NVDA&part=valuation');
   await openCard(card(page));
   await expect(card(page)).toHaveAttribute('data-state', 'ok');
   await expect(card(page).locator('.fin-big-unit')).toHaveText('近四季本益比（TTM）');
   await expect(card(page).locator('.fin-period')).toContainText('TTM EPS 7.91 · 期末 2026-07-26');
-  await expect(page.locator('.fin-notes')).toContainText('已依股票分割還原');
   await expect(card(page).locator('.pe-river-basis')).toContainText('已還原分割');
   await unstick(page);
   await card(page).scrollIntoViewIfNeeded();
   if (process.env.ATLAS_PE_SCREENSHOTS === '1') await card(page).screenshot({ path: info.outputPath(`pe-river-nvda-${info.project.name}.png`) });
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+  await expectStatements(page);
+  await expect(page.locator('.fin-notes')).toContainText('已依股票分割還原');
 });
 
 test('Taiwan 2330: current P/E uses the latest trailing-four-quarter EPS', async ({ page }, info) => {
   await mockPeRiver(page);
-  await page.goto('./?page=financials&symbol=2330.TW');
+  await page.goto('./?page=financials&symbol=2330.TW&part=valuation');
   await openCard(card(page));
   await expect(card(page)).toHaveAttribute('data-state', 'ok');
   await expect(card(page).locator('.fin-fold-summary')).toContainText(/近四季本益比（TTM） [\d.]+x · EPS 期末 \d{4}-\d{2}-\d{2}/);
@@ -137,7 +143,7 @@ test('Taiwan 2330: current P/E uses the latest trailing-four-quarter EPS', async
 
 test('Taiwan synthetic file without EPS shows the empty state, not a chart', async ({ page }, info) => {
   await mockPeRiver(page, {}, { '1312.TW': syntheticTaiwanNoEps });
-  await page.goto('./?page=financials&symbol=1312.TW');
+  await page.goto('./?page=financials&symbol=1312.TW&part=valuation');
   await openCard(card(page));
   await expect(card(page)).toHaveAttribute('data-state', 'unavailable');
   await expect(card(page)).toContainText('沒有可用的 EPS 資料，無法畫出本益比河流');
@@ -145,8 +151,10 @@ test('Taiwan synthetic file without EPS shows the empty state, not a chart', asy
   await expect(card(page).locator('canvas')).toHaveCount(0);
   await unstick(page);
   if (process.env.ATLAS_PE_SCREENSHOTS === '1') await card(page).screenshot({ path: info.outputPath(`pe-river-1312-${info.project.name}.png`) });
-  // The rest of the page is unaffected.
-  await expect(page.locator('.fin-card[data-group="growth"]')).toBeVisible();
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+  // The rest of the financials is unaffected.
+  await expect(page.locator('.fin-peers')).toBeVisible();
+  await expectStatements(page);
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 });
 
@@ -158,7 +166,7 @@ test('loading placeholder first, and a price failure is local to the card with a
     await responseGate;
     await route.fallback();
   });
-  await page.goto('./?page=financials&symbol=AAPL');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation');
   try {
     await openCard(card(page));
     await expect(card(page)).toHaveAttribute('data-state', 'loading');
@@ -167,6 +175,7 @@ test('loading placeholder first, and a price failure is local to the card with a
   await expect(card(page)).toHaveAttribute('data-state', 'error');
   await expect(card(page)).toContainText('股價資料載入失敗');
   await expect(card(page).getByRole('button', { name: '重新載入' })).toBeVisible();
-  await expect(page.locator('.fin-card[data-group="growth"]')).toBeVisible();
+  await expect(page.locator('.fin-peers')).toBeVisible();
+  await expectStatements(page);
   await expect(page.locator('.fin-title')).toContainText('AAPL');
 });

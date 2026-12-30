@@ -723,6 +723,26 @@ class HoldingsSqlTests(_PostgresFixture):
         cleared = self.action("setPrincipal", USER, dict(principal, principal=None), 7)
         self.assertNotIn("principalOpening", cleared["document"]["accounts"][0]["account"])
 
+    def test_replace_with_sales_is_one_revision_checked_transaction(self):
+        tsm = dict(holding("0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "2330.TW"), averageCost="1900")
+        fox = dict(holding("1a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "2317.TW", "2000"), averageCost="210")
+        book = self.replace([tsm, fox])["document"]["accounts"][0]
+        funded = self.action("setPrincipal", payload={"accountId": ACCOUNT, "principal": "3000000"}, revision=book["revision"])["document"]["accounts"][0]
+        sale = {"id": "6a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "basisId": "7a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "symbol": "2317.TW", "price": "229"}
+        payload = {"account": funded["account"], "holdings": [tsm], "sales": [sale]}
+        self.assertEqual(self.action("replaceWithSales", OTHER, payload, 2)["status"], "conflict")
+        self.assertEqual(self.action("replaceWithSales", payload=dict(payload, sales=[sale, sale]), revision=2)["status"], "invalid")
+        self.assertEqual(self.action("replaceWithSales", payload=dict(payload, holdings=[tsm, fox]), revision=2)["status"], "invalid")
+        self.assertEqual(self.action("list")["document"]["accounts"][0], funded)
+        saved = self.action("replaceWithSales", payload=payload, revision=2)["document"]["accounts"][0]
+        self.assertEqual(saved["revision"], 3)
+        self.assertEqual(len(saved["holdings"]), 1)
+        self.assertEqual([r["amount"] for r in saved["account"]["cashAdjustments"]], ["458000", "-420000"])
+        self.assertEqual(saved["account"]["principal"], "3000000")
+        self.assertEqual(self.action("replaceWithSales", payload=payload, revision=2)["status"], "conflict")
+        self.assertEqual(self.action("replaceWithSales", payload=payload, revision=3)["status"], "invalid")
+        self.assertEqual(self.action("list")["document"]["accounts"][0], saved)
+
     def test_principal_edit_keeps_mexc_snapshot_revision_and_sync_preserves_principal(self):
         self.run_sql((MIGRATION.parent / "atlas_mexc_holdings.sql").read_text())
         try:

@@ -1,7 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { marketProvider } from '../app/dataSources';
 import { marketProxyAccess } from '../market-data/marketProxyAccess';
-import { isIndexSymbol } from '../market-data/MarketProfile';
+import { inRegularSession } from '../market-data/LiveQuotes';
+import { getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
 import type { Bar, Quote } from '../market-data/MarketDataProvider';
 import { queueSessionSeed, sessionPath, sessionSeed, watchlistPrint, type Sample } from './watchlistSession';
 import { formatDateTime, toneClass } from './format';
@@ -9,6 +10,11 @@ import { formatDateTime, toneClass } from './format';
 /** Only the intraday line follows the row quote; a daily-history fallback represents its own period. */
 export function watchlistSparkTone(change: number | null | undefined, trend: number | null | undefined, intraday = true) {
   return toneClass(intraday && typeof change === 'number' && Number.isFinite(change) ? change : trend);
+}
+
+export function sparkFallbackNote(caption: string, regular: boolean, signedOut: boolean) {
+  if (!regular) return '非正規交易時段，或沒有可驗證的分時成交；' + caption;
+  return (signedOut ? '登入後可看盤中走勢' : '尚無可驗證的盤中成交') + '；' + caption;
 }
 
 const serverAccess = { status: 'pending' } as const;
@@ -87,7 +93,7 @@ export function WatchlistSessionSpark({
   const note = print
     ? (quote?.dataState === 'live' ? '最新點：證交所 MIS；歷史線：Yahoo' : 'Yahoo 成交（可能延遲）') +
       ' · ' + caption + ' · 最後成交 ' + capturedAt
-    : '非正規交易時段，或沒有可驗證的分時成交；' + caption;
+    : sparkFallbackNote(caption, inRegularSession(getMarketProfile(symbol), Date.now(), 0), access.status === 'signed-out');
   return (
     <span className="wb-spark-cell" title={note}>
       <svg

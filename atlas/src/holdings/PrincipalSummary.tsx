@@ -63,14 +63,14 @@ export function PrincipalSummary({ account, metrics, initialize, confirmBoundary
         <div><dt>帳戶總值</dt><dd>{money(metrics.total)}</dd></div>
         <div><dt>{name}</dt><dd>{money(metrics.principal)}</dd></div>
         <div><dt>現金</dt><dd>{money(metrics.cash)}</dd></div>
-        {metrics.ledgerStatus !== 'unlinked' && <div><dt>已實現損益</dt><dd>{money(metrics.realized)}</dd></div>}
+        { (metrics.ledgerStatus !== 'unlinked' || metrics.realized !== null) && <div><dt>已實現損益{metrics.ledgerStatus==='unlinked' ? '（手動記錄）' : ''}</dt><dd>{metrics.ledgerStatus==='unlinked' && metrics.realized!==null && Number(metrics.realized)>0 ? '+' : ''}{money(metrics.realized)}</dd></div>}
         <div><dt>持股比重</dt><dd>{percent(metrics.weight)}</dd></div>
       </dl>
       {setTotal && typedCash && Number(typedCash) > 0 && <CashWasTotal amount={typedCash} disabled={disabled} onConfirm={setTotal} />}
       {metrics.belowCost && <p role="note" className="holdings-error">{metrics.ledgerStatus==='unlinked'?`${name}小於持股成本`:'券商現金餘額為負，帳戶總值已反映此金額。'}</p>}
       {metrics.incomplete && <p className="holdings-muted">持股估值尚未完整，暫不計算{rate}。</p>}
       {metrics.sharing > 0 && <p className="holdings-muted">已包含共用這筆資金的其他 {metrics.sharing} 個台股帳戶；那些帳戶的賣出獲利不會自動計入，可在這個帳戶用調整現金補上。</p>}
-      {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單，賣出獲利不會計入，可用調整現金補上。{rate}依帳戶總值與{name}計算，未連結帳戶依可見現貨估值。</p> : <>
+      {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單；只有確認賣價並完成匯入的賣出損益會自動計入。{rate}依帳戶總值與{name}計算，未連結帳戶依可見現貨估值。</p> : <>
         {metrics.ledgerSince && <p className="holdings-muted">現金帳起算：<time dateTime={metrics.ledgerSince}>{
           new Date(metrics.ledgerSince).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})
         }</time> 台北。{name}＝起算時的現金＋持股成本；之後調整現金時選「存入或提出」會同步增減{name}，選「股息、利息或費用」則算進報酬。只計入起算後已套用的交易；起算當日若只有交易日期，可在下方核對是否已含在起始餘額。</p>}
@@ -103,6 +103,7 @@ export function PrincipalGroupSummary({ currency, metrics }: { currency: string;
       ) : (
         <>
           <p>{sharesCapital(currency) ? capitalName(currency) : currency + ' 本金合計'} {formatAmount(metrics.principal)} · {returnName(currency)} <span className={toneClass(metrics.percent === null ? null : Number(metrics.percent))}>{percent(metrics.percent)}</span></p>
+          {metrics.realized !== null && metrics.ledgerStatus === 'unlinked' && <p>已實現損益（手動記錄） {formatAmount(metrics.realized)} {currency}</p>}
           {metrics.incomplete && <p className="holdings-muted">持股估值尚未完整，暫不計算{returnName(currency)}。</p>}
           <p className="holdings-muted">{metrics.ledgerStatus === 'unlinked' ? `按同幣別帳戶總值與${capitalName(currency)}計算。`
             : '含可核對的已實現與未實現盈虧；沒有足夠資料時不顯示合計報酬率。僅同幣別現貨。'}</p>

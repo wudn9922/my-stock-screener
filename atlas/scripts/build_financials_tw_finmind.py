@@ -89,6 +89,7 @@ import apply_tw_historical_eps as audited_eps
 import tw_statement_gaps as gaps
 import tw_annual_reconciliation as reconciliation
 import tw_quarterly_revenue as revenue_review
+import recent_tw_insurance as insurance
 from finmind_client import (HOURLY_LIMIT, AuthError, BudgetHttp, BudgetUsedUp, FinMindError, Http, LimitReached,
                             RateLimited, fetch_rows, request_interval)
 
@@ -1227,6 +1228,16 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, intere
                                                          field: stored_sources[field]}
             mops_values = {field: value for field, value in stored_period["values"].items()
                            if stored_sources.get(field, stored_period["src"]) == "mops"}
+            original_revenue = stored_period["extra"].get("insuranceRevenueProof")
+            if (frequency == "quarterly" and isinstance(original_revenue, dict)
+                    and original_revenue.get("end") == item["end"]
+                    and original_revenue.get("value") is not None
+                    and original_revenue["value"] == mops_values.get("revenue")):
+                # A later FinMind read must retain not just the 41101 amount but
+                # the original filing/column that documents its IFRS 17 basis.
+                item["extra"]["insuranceRevenueProof"] = copy.deepcopy(original_revenue)
+                if stored_period["extra"].get("yearBasis"):
+                    item["extra"]["yearBasis"] = dict(stored_period["extra"]["yearBasis"])
             if mops_values:
                 item["values"].update(mops_values)
                 if item["src"] != "mops":
@@ -1551,7 +1562,23 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     online = write and getattr(args, "mops_statements", False)
     read = reconciliation.reports((mops_http or tw.Http()) if online else None,
                                   getattr(args, "comparative_dir", None) if not write else None, deadline, sleep, clock)
-    # Share the existing four-request MOPS budget and allow a fully offline replay of reviewed receipts.
+    # Reserve at most one of the existing four original-report reads for an
+    # insurer, rather than starving all insurers behind open reconciliations.
+    insurance_budget = 1
+
+    def read_insurance(*values, **kwargs):
+        nonlocal insurance_budget
+        if online:
+            if not insurance_budget:
+                raise ValueError("insurance source budget exhausted")
+            insurance_budget -= 1
+        return read(*values, **kwargs)
+
+    insurance_changed, insurance_held = insurance.fill(
+        documents, read_insurance if online or getattr(args, "comparative_dir", None) else None, today,
+        insurance.load_receipts()["taiwan"])
+    changed |= insurance_changed
+    # Share the remaining MOPS budget and allow fully offline reconciliation.
     changed |= reconciliation.reconcile(documents, evidence, financial, read, now, log)
     revenue_changed, revenue_counts, _ = revenue_review.review(
         documents, monthly, revenue_review.load_receipts(), today.isoformat(),
@@ -1572,7 +1599,7 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     held = {(codes[symbol], season, field): gaps.HELD[reason] for symbol, season, field, reason in held_rows
             if reason in gaps.HELD}
     state["mopsPages"] = gaps.prune_pages(state["mopsPages"], scan)
-    found = gaps.classify(documents, evidence, {**held, **refused, **waiting, **eps_held},
+    found = gaps.classify(documents, evidence, {**held, **refused, **waiting, **eps_held, **insurance_held},
                           disagreements() | set(eps_held))
     # --tickers runs look at some stocks only; the others keep their record while they are in the listing.
     state["gaps"] = {**{code: row for code, row in state["gaps"].items() if code in state["fetch"] and code not in listing},
