@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { settleLayout } from './layout';
 import { openListActions } from './archive-fixture';
 import { test } from '../e2e-support/test';
@@ -1346,14 +1345,7 @@ test('manual import saves sale proceeds and realized gain atomically', async ({ 
       window.scrollTo(0,0);
     });
     await settleLayout(page);
-    const png=await page.screenshot({ path: info.outputPath(name), scale:'css', clip:{x:0,y:0,width:390,height} });
-    // Temporary, synthetic-device-only transfer for the two authorized PR screenshots.
-    // Remove this block once the real PNGs are stored in the repository.
-    if (process.env.CI === 'true') {
-      const encoded=png.toString('base64'), parts=encoded.match(/.{1,1200}/g) ?? [];
-      console.log('B43_1215_DIGEST',name,png.length,createHash('sha256').update(png).digest('hex'),parts.length);
-      parts.forEach((part,index)=>console.log('B43_1215_IMAGE',name,index+1,part));
-    }
+    await page.screenshot({ path: info.outputPath(name), scale:'css', clip:{x:0,y:0,width:390,height} });
   };
   const accountSelect = panel(page).getByRole('combobox',{name:'持股帳戶'});
   const sortSelect = panel(page).getByRole('combobox',{name:'持股排序'});
