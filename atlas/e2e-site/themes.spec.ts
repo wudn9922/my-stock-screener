@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { mockMarketLogin } from './account-fixture';
@@ -289,4 +290,31 @@ test('batch17 T2 reports relative return and accessible sorting for the selected
   await expect(sort).toHaveValue('current');
   await expect(sort.locator('option[value=relative]')).toHaveText('63 個交易日相對SPY');
   await expect(sort.getByRole('option', { name: '21 個交易日相對SPY', exact: true })).toHaveCount(0);
+});
+
+async function captureBatch45(page: Page, tag: string) {
+  if (test.info().project.name !== 'mobile-chromium' || page.viewportSize()?.width !== 390) return;
+  const png = await page.screenshot({ scale: "css", animations: "disabled" });
+  const encoded = png.toString("base64");
+  const chunks = encoded.match(/.{1,16000}/g)!;
+  for (const [index, chunk] of chunks.entries()) {
+    console.log(`B45G3_PNG ${tag} ${index + 1}/${chunks.length} ${chunk}`);
+  }
+  console.log(`B45G3_SHA256 ${tag} ${createHash("sha256").update(png).digest("hex")}`);
+}
+
+test("batch45 theme sort shows each indicator only once", async ({ page }) => {
+  await mockThemes(page);
+  await page.goto('./?page=themes&market=us');
+  const period = page.getByRole('group', { name: '期間' });
+  await period.getByRole('button', { name: '21日', exact: true }).click();
+  const list = page.getByRole('region', { name: '題材明細' });
+  const sort = list.getByRole('combobox', { name: '排序' });
+  await expect(sort.locator('option')).toHaveCount(12);
+  await expect(sort.locator('option[value=relative]')).toHaveText('21 個交易日相對SPY');
+  await sort.selectOption('rank');
+  await expect(sort.locator('option:checked')).toHaveText('動能排名');
+  await list.locator('.section-bar').scrollIntoViewIfNeeded();
+  await settleLayout(page);
+  await captureBatch45(page, 'themes-before');
 });
