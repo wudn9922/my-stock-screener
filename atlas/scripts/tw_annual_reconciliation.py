@@ -48,9 +48,9 @@ def filing(text, code, year, q, *, detailed=False):
     if len(set(labels)) != len(labels) or table[1][1:] != ["金額", "%"] * len(labels):
         raise ValueError("ambiguous MOPS columns")
 
-    def amounts(label, scale):
-        row, = [r for r in table[2:] if tw.normalise(r[0]).replace("∕", "/").replace("／", "/") in (
-            {label, f"41101{label}", f"41101 {label}"} if detailed == "insurance" and label == "保險收入" else {label})
+    def amounts(label, scale, alternatives=()):
+        names = {label, *alternatives}
+        row, = [r for r in table[2:] if tw.normalise(r[0]).replace("∕", "/").replace("／", "/") in names
                 and any(r[1:])]
         if len(row) != 1 + 2 * len(labels):
             raise ValueError("incomplete MOPS row")
@@ -66,9 +66,16 @@ def filing(text, code, year, q, *, detailed=False):
 
     if detailed == "insurance":
         # IFRS 17 insurance SERVICE RESULT is revenue less expenses. It is not revenue.
-        line = amounts("保險收入", 1000)
-        parent = amounts("本期淨利(淨損)" if individual else "母公司業主(淨利/損)", 1000)
-        return {label: {"insuranceRevenue": line[i], "netIncome": parent[i],
+        line = amounts("保險收入", 1000, ("41101保險收入",))
+        if individual:
+            parent = amounts("本期淨利(淨損)", 1000, ("本期淨利", "66000本期淨利", "66000本期淨利(淨損)"))
+        else:
+            parent = amounts("母公司業主(淨利/損)", 1000)
+        try:
+            op = amounts("營業利益(損失)", 1000, ("營業利益", "61000營業利益", "61000營業利益(損失)"))
+        except ValueError:
+            op = [None] * len(labels)
+        return {label: {"insuranceRevenue": line[i], "netIncome": parent[i], "operatingIncome": op[i],
                         "reportId": "A" if individual else "C"} for i, label in enumerate(labels)}
     revenue = amounts("營業收入合計", 1000)
     parent = amounts("本期淨利(淨損)" if individual else "母公司業主(淨利/損)", 1000)

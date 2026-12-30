@@ -53,12 +53,16 @@ def fill(documents, read, today, receipts):
         if not matches and read:
             try:
                 periods = read(code, year, quarter, detailed="insurance")
-                label = f"{roc}年第{quarter}季"
-                # A January–March column is a quarter; H1/9mo/FY never are.
-                if quarter == 1 and label not in periods:
-                    label = f"{roc}年01月01日至{roc}年03月31日"
-                record = periods[label]
-                if number(record["insuranceRevenue"]) and record["netIncome"] == income:
+                # MOPS can print either the quarter name or its exact start/end;
+                # H1/9mo/FY and the prior-year comparative can never match.
+                first = 3 * quarter - 2
+                exact = f"{roc}年{first:02d}月01日至{roc}年{end[5:7]}月{end[8:]}日"
+                labels = [label for label in (f"{roc}年第{quarter}季", exact) if label in periods]
+                record, = [periods[label] for label in labels]
+                label, = labels
+                op = cell(q["values"], "operatingIncome", i)
+                if (number(record["insuranceRevenue"]) and record["netIncome"] == income
+                        and (op is None or record.get("operatingIncome") == op)):
                     matches = [{"end": end, "netIncome": income, "value": record["insuranceRevenue"],
                                 "url": REPORT.replace("ajax_", ""), "reportId": record["reportId"],
                                 "company": code, "rocYear": roc, "season": quarter, "column": label}]

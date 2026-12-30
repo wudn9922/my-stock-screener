@@ -9,6 +9,7 @@ import unittest
 import _test_paths  # noqa: F401
 import build_financials as fin
 import build_financials_tw_finmind as fm
+import build_statement_gaps as gaps
 import recent_quarter_revenue as rev
 import recent_tw_insurance as tw
 import refresh_recent_revenue as cli
@@ -190,6 +191,21 @@ class RecentRevenue(unittest.TestCase):
         self.assertFalse(tw.fill(docs, lambda *args, **kw: {labels[1]: read[labels[1]]},
                                  date(2026,12,30), {})[0])
 
+    def test_dated_quarter_label_is_not_ytd_and_other_stored_anchors_must_tie(self):
+        labels = ["115年04月01日至115年06月30日", "115年01月01日至115年06月30日"]
+        html = page(2026, 2, labels, ([2357128, 4677048], [273659, 575556], [337750, 732712]))
+        html = (html.replace("合併綜合損益表", "個別綜合損益表").replace("REPORT_ID=C", "REPORT_ID=A")
+                .replace("母公司業主（淨利∕損）", "66000 本期淨利")
+                .replace("營業收入合計", "41101 保險收入").replace("基本每股盈餘", "61000 營業利益"))
+        filing = comparison.filing(html, "1234", 2026, 2, detailed="insurance")
+        d = doc("2852.TW", "TW", ends=[ENDS[1]], revenue=[None], income=[273659000])
+        ds = {"2852": ("2852.TW", d)}
+        d["quarterly"]["values"]["operatingIncome"] = [0]
+        self.assertFalse(tw.fill(ds, lambda *a, **kw: filing, date(2026,12,30), {})[0])
+        d["quarterly"]["values"]["operatingIncome"] = [337750000]
+        self.assertEqual(tw.fill(ds, lambda *a, **kw: filing, date(2026,12,30), {})[0], {"2852"})
+        self.assertEqual(value(d), 2357128000)
+
     def test_published_no_revenue_blank_survives_yahoo_not_a_later_filed_zero(self):
         r = tw.load_receipts()["usa"]["SANA"]
         for source in ("yahoo", "sec"):
@@ -232,6 +248,25 @@ class RecentRevenue(unittest.TestCase):
             found = cli.taiwan_q4_inventory(Path(tmp), Evidence(), 2025)
             self.assertIn("有年報", found["2237"])
             self.assertIn("不能用全年減上半年", found["2237"])
+
+    def test_published_reader_receives_distinct_reasons_not_a_numeric_zero(self):
+        with TemporaryDirectory() as root:
+            folder = Path(root)/"financials"
+            folder.mkdir()
+            keys = {"SANA":"filed-no-revenue", "TEST":"recent-revenue-unverified"}
+            (folder/"index.json").write_text(json.dumps({
+                fin.SEC_GAPS_KEY: {"items": {k: {"on":"2026-12-30", "gaps":{"not-reported":[f"q:{END}:revenue"]}}
+                                            for k in keys}},
+                "recentRevenueGaps": {k: {END: code} for k, code in keys.items()}}))
+            for k in keys:
+                d = doc(k, ends=[END], revenue=[None], income=[-23])
+                d["version"] = 1
+                d["quarterly"]["src"] = ["sec"]
+                (folder/(k+".json")).write_text(json.dumps(d))
+            report = gaps.build(Path(root), date(2026,12,30))
+            for k, code in keys.items():
+                self.assertEqual(report["companies"][k]["gaps"], {code:[f"q:{END}:revenue"]})
+                self.assertEqual(json.loads((folder/(k+".json")).read_bytes())["quarterly"]["values"]["revenue"], [None])
 
     def test_offline_driver_twice_and_zero_overwrite(self):
         class Bulk:
