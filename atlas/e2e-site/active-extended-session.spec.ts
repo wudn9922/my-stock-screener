@@ -495,3 +495,47 @@ test('a verified New York holiday does not refresh public quotes at weekday fall
   expect(snapshots).toBe(1);
   expect(protectedRequests).toBe(0);
 });
+
+test('batch45: the signed-in five-stock board distinguishes pending rows from an empty premarket response', async ({ page }, info) => {
+  const at = '2026-12-30T12:31:00Z'; // 07:31 in New York
+  const symbols = ['OKTA', 'PANW', 'CSCO', 'CRWD', 'S'];
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page, 'ANT', at);
+  await page.route('**/report/trending-stocks.json', route => route.fulfill({
+    json: { version: 1, source: 'line', fetchedAt: at, sentAt: at, symbols },
+  }));
+  const attempts: string[] = [];
+  function daily(symbol: string) {
+    const data = yahooChart(symbol, '1d'), row = data.chart.result[0]!;
+    row.timestamp = ['2026-12-28', '2026-12-29'].map(day => sec(day + 'T14:30:00Z'));
+    row.indicators.quote = [{ open: [240, 242], high: [244, 245], low: [238, 240], close: [240, 242.5], volume: [100, 200] }];
+    Object.assign(row.meta, { regularMarketPrice: 242.5, regularMarketTime: sec('2026-12-29T21:00:00Z') });
+    return data;
+  }
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has('quotes')) return route.fulfill({ json: { results: Object.fromEntries(symbols.map(s => [s, daily(s)])), errors: {} } });
+    const symbol = params.get('symbol')!;
+    if (!symbols.includes(symbol)) return route.fallback();
+    if (params.get('interval') !== '1m' || params.get('prepost') !== '1') return route.fulfill({ json: daily(symbol) });
+    attempts.push(symbol);
+    const data = yahooChart(symbol, '1m'), row = data.chart.result[0]!;
+    row.timestamp = symbol === 'OKTA' ? [sec(at) - 60] : [];
+    row.indicators.quote = symbol === 'OKTA' ? [{ open: [251], high: [251.5], low: [250.9], close: [251.24], volume: [0] }] : [];
+    Object.assign(row.meta, { dataGranularity: '1m', hasPrePostMarketData: true, exchangeTimezoneName: 'America/New_York' });
+    return route.fulfill({ json: data });
+  });
+  await page.goto('./?page=watchlist');
+  const rows = page.getByRole('list', { name: '自選行情列表' }).locator('.wb-row');
+  await expect(rows).toHaveCount(5);
+  await expect(rows.first().getByTestId('board-extended-quote')).toContainText('盤前參考 251.24');
+  await expect(page.getByTestId('board-live-time')).toHaveText('已收盤 · 12/29 收盤（紐約）');
+  expect(attempts).toEqual(['OKTA']);
+  if (info.project.name === 'desktop-chromium') {
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const png = await page.screenshot({ animations: 'disabled' });
+    const encoded = png.toString('base64');
+    console.log('B45G1_before_390_BYTES=' + png.length);
+    for (let i = 0; i < encoded.length; i += 3000) console.log('B45G1_before_390_' + i + '=' + encoded.slice(i, i + 3000));
+  }
+});
