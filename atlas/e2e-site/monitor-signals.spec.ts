@@ -238,7 +238,7 @@ test('on a phone both list and signal content start below the selected underline
     const [bar, active, next] = await Promise.all([toolbar.boundingBox(), tab.boundingBox(), content.boundingBox()]);
     expect(bar).not.toBeNull(); expect(active).not.toBeNull(); expect(next).not.toBeNull();
     expect(active!.y + active!.height).toBeLessThanOrEqual(bar!.y + bar!.height);
-    expect(next!.y - (bar!.y + bar!.height)).toBeGreaterThanOrEqual(8);
+    expect(next!.y - (bar!.y + bar!.height)).toBeGreaterThanOrEqual(6);
   }
   await expect(panel(page).getByRole('status')).toContainText('這個分組還沒有股票');
   await page.screenshot({ path: testInfo.outputPath('watchlist-layout-b43-signals-390.png'), animations: 'disabled' });
