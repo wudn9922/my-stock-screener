@@ -263,3 +263,32 @@ test('[B18 R1 R2] prior overseas session and same-day official TPEx close reach 
     await expect(index.locator('td').nth(1)).toContainText(symbol === '^TWOII' ? '2.06%' : '10.00%');
   }
 });
+
+test('大盤卡片分清楚當天收盤與前一天的日報評分', async ({ page }) => {
+  const now = Date.parse('2026-12-30T09:20:00Z');
+  await page.clock.setFixedTime(new Date(now));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockMarketLogin(page);
+  const report = buildReport(3);
+  const tw = (report.markets as { key: string; indices: Record<string, unknown>[]; lineText: string }[]).find(row => row.key === 'tw')!;
+  const index = tw.indices.find(row => row.symbol === '^TWII')!;
+  Object.assign(index, { asOf: '2026-12-29', close: 38773.48, maList: [23, 29, 62],
+    maValues: { 23: 38881.50, 29: 38765.78, 62: 42520.03 }, score: -2, scoreMax: 3, scoreLabel: '偏空' });
+  tw.lineText = '💡 台灣加權指數\n   ├ 均線: 偏空 (-2/3MA - 23/29/62)\n   └  多頭趨勢中的空頭走勢';
+  await mockSite(page, { report });
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    if (!new URL(route.request().url()).searchParams.get('quotes')?.split(',').includes('^TWII')) return route.fallback();
+    const row = parseMisRow({ c: 't00', ex: 'tse', n: '加權指數', z: '39075.91', o: '38800', h: '39100',
+      l: '38700', y: '38773.48', v: '-', d: '20261230', t: '13:30:00' }, '^TWII', now)!;
+    return route.fulfill({ json: { asOf: now / 1000, results: { '^TWII': misOnlyChart(row) }, errors: {} } });
+  });
+  await page.goto('./?page=markets&market=tw');
+  const card = page.getByRole('article', { name: '台灣加權指數', exact: true });
+  await expect(card.locator('.index-card-quote b')).toHaveText('39,075.91');
+  await expect(card.getByTestId('index-observation')).toContainText('收盤 12/30');
+  await expect(card.locator('.index-score')).toContainText('偏空');
+  await expect(card.locator('.ma-chip').first()).toContainText('+0.5%');
+  await expect(card.locator('.index-score')).toHaveText(/偏空\s*-2\/3\s*（12\/29 收盤）/);
+  await expect(page.locator('.line-card')).toContainText('偏空，3 條均線合計 -2 分（MA23、MA29、MA62）');
+  await expect(card.getByText('指標依 12/29 報告')).toBeVisible();
+});
