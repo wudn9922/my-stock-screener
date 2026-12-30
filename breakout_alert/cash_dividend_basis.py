@@ -28,6 +28,15 @@ def cash_factor(previous, amount):
     return (previous - amount) / previous
 
 
+def tw_tick(price, *, etf):
+    if etf:
+        return Decimal(".01" if price < 50 else ".05")
+    for ceiling, tick in ((10, ".01"), (50, ".05"), (100, ".1"), (500, ".5"), (1000, "1")):
+        if price < ceiling:
+            return Decimal(tick)
+    return Decimal(5)
+
+
 @dataclass(frozen=True)
 class CashAction:
     symbol: str
@@ -49,6 +58,8 @@ class CashAction:
     # Optional named, verified trading tick for the auction reference, never an
     # arbitrary epsilon. Non-TW-ordinary instruments need their own rule.
     tick: Decimal | None = None
+    opening: Decimal | None = None
+    total_value: Decimal | None = None
 
     def verified_factor(self, venue, previous_session):
         if self.kind == "rights_only":
@@ -85,6 +96,26 @@ class CashAction:
             if not _number(self.tick) or self.tick <= 0 or self.reference % self.tick:
                 return None
             agrees = abs(reference - self.reference) < self.tick / 2
+        elif self.reference_kind == "tpex_result":
+            if venue != "TPEX" or not self.symbol.endswith(".TWO"):
+                return None
+            etf = self.symbol.startswith("00")
+            if self.before % tw_tick(self.before, etf=etf):
+                return None
+            # The calculated reference is NOT a quote on the trading grid.
+            # A cent-rounded result needs separate six-decimal corroboration.
+            agrees = self.reference == reference
+            if self.total_value is not None:
+                if not _number(self.total_value) or abs(self.before - reference - self.total_value) >= Decimal(".0000005"):
+                    return None
+                agrees |= self.reference % Decimal(".01") == 0 and abs(reference - self.reference) < Decimal(".005")
+            if self.opening is not None:
+                if not _number(self.opening) or self.opening <= 0:
+                    return None
+                auction = cash_price / (1 + (self.free_shares or ZERO))
+                tick = tw_tick(auction, etf=etf)
+                if self.opening % tick or abs(auction - self.opening) >= tick / 2:
+                    return None
         elif self.reference_kind == "ex_reference":
             agrees = reference == self.reference
         else:
