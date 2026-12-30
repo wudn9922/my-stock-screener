@@ -1,5 +1,6 @@
 import { mockTwForecast } from './volume-forecast-fixture';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
@@ -261,5 +262,43 @@ test('[B18 R1 R2] prior overseas session and same-day official TPEx close reach 
     await expect(index.getByText(`收盤 ${date}`, { exact: true })).toHaveAttribute('title', new RegExp(`完成日 K 資料日 ${date}`));
     await expect(index).toContainText(symbol === '^TWOII' ? '286.55' : '110.00');
     await expect(index.locator('td').nth(1)).toContainText(symbol === '^TWOII' ? '2.06%' : '10.00%');
+  }
+});
+
+test('大盤卡片分清楚當天收盤與前一天的日報評分', async ({ page }, info) => {
+  const now = Date.parse('2026-12-30T09:20:00Z');
+  await page.clock.setFixedTime(new Date(now));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockMarketLogin(page);
+  const report = buildReport(3);
+  const tw = (report.markets as { key: string; indices: Record<string, unknown>[]; lineText: string }[]).find(row => row.key === 'tw')!;
+  const index = tw.indices.find(row => row.symbol === '^TWII')!;
+  Object.assign(index, { asOf: '2026-12-29', close: 38773.48, maList: [23, 29, 62],
+    maValues: { 23: 38881.50, 29: 38765.78, 62: 42520.03 }, score: -2, scoreMax: 3, scoreLabel: '偏空' });
+  tw.lineText = '💡 台灣加權指數\n   ├ 均線: 偏空 (-2/3MA - 23/29/62)\n   └  多頭趨勢中的空頭走勢';
+  await mockSite(page, { report });
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    if (!new URL(route.request().url()).searchParams.get('quotes')?.split(',').includes('^TWII')) return route.fallback();
+    const row = parseMisRow({ c: 't00', ex: 'tse', n: '加權指數', z: '39075.91', o: '38800', h: '39100',
+      l: '38700', y: '38773.48', v: '-', d: '20261230', t: '13:30:00' }, '^TWII', now)!;
+    return route.fulfill({ json: { asOf: now / 1000, results: { '^TWII': misOnlyChart(row) }, errors: {} } });
+  });
+  await page.goto('./?page=markets&market=tw');
+  const card = page.getByRole('article', { name: '台灣加權指數', exact: true });
+  await expect(card.locator('.index-card-quote b')).toHaveText('39,075.91');
+  await expect(card.getByTestId('index-observation')).toContainText('收盤 12/30');
+  await expect(card.locator('.index-score')).toContainText('偏空');
+  await expect(card.locator('.ma-chip').first()).toContainText('+0.5%');
+  await expect(card.locator('.index-score')).toHaveText('偏空 -2/3');
+  await expect(page.locator('.line-card')).toContainText('偏空 (-2/3MA - 23/29/62)');
+  if (info.project.name === 'desktop-chromium') {
+    await card.scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const shot = await card.screenshot({ path: info.outputPath('g4-index-score-before-390.png'), animations: 'disabled' });
+    await info.attach('g4-index-score-before-390.png', { body: shot, contentType: 'image/png' });
+    // Temporary transfer of this synthetic review screenshot; removed after it is committed.
+    console.log('B44G4_BEFORE_SHA ' + createHash('sha256').update(shot).digest('hex'));
+    const encoded = shot.toString('base64');
+    for (let i = 0; i < encoded.length; i += 1500) console.log('B44G4_BEFORE_' + i + ' ' + encoded.slice(i, i + 1500));
   }
 });
