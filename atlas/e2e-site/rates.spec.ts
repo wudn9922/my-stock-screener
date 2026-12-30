@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
@@ -191,12 +190,6 @@ test('batch17 G4 keeps the daily report date distinct from the Treasury observat
     await expect(page.locator('.rates-key')).toHaveCount(3);
     await header.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
     const png = await page.screenshot({ path: info.outputPath('world-layout-b44-treasury-390.png'), scale: 'css', animations: 'disabled' });
-    if (process.env.CI) {
-      const encoded = png.toString('base64');
-      console.log('B44G2:world-layout-b44-treasury-390:sha256=' + createHash('sha256').update(png).digest('hex'));
-      for (let offset = 0; offset < encoded.length; offset += 2048)
-        console.log('B44G2:world-layout-b44-treasury-390:' + offset + ':' + encoded.slice(offset, offset + 2048));
-    }
     await info.attach('group2-us-treasury-390.png', { body: png, contentType: 'image/png' });
   }
 });

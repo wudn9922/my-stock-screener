@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
@@ -73,12 +72,6 @@ test('world index archive restores guest period returns without replacing the da
     await expect(n225.locator('td').first()).toContainText('日報 2026-12-03');
     await table.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
     const png = await page.screenshot({ path: info.outputPath('world-layout-b44-indices-390.png'), scale: 'css', animations: 'disabled' });
-    if (process.env.CI) {
-      const encoded = png.toString('base64');
-      console.log('B44G2:world-layout-b44-indices-390:sha256=' + createHash('sha256').update(png).digest('hex'));
-      for (let offset = 0; offset < encoded.length; offset += 2048)
-        console.log('B44G2:world-layout-b44-indices-390:' + offset + ':' + encoded.slice(offset, offset + 2048));
-    }
     await info.attach('group2-global-indices-390.png', { body: png, contentType: 'image/png' });
   }
 });
