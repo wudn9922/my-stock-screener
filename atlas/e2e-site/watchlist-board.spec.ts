@@ -101,7 +101,16 @@ for (const mode of ['guest', 'rejected-token', 'signed-in'] as const) {
       await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-12-21');
       await expect(rows(page).first().locator('.wb-quote-date')).toHaveText('日線 12/21');
       await expect(rows(page).first().getByRole('img')).toHaveAccessibleName(/登入後可看盤中走勢/);
-      await expect(board(page).getByText('登入後可看盤中走勢', { exact: true })).toBeVisible();
+      await expect(prompt).toHaveAccessibleName('登入 LINE 後可看盤中走勢');
+      await expect(prompt.locator(':scope > b')).toHaveText('登入 LINE 後可看盤中走勢');
+      await expect(board(page).locator('.wb-login > small')).toHaveCount(0);
+      if (mode === 'guest') {
+        const login = prompt.getByRole('button', { name: '使用 LINE 登入', exact: true });
+        await expect(login).toBeVisible();
+        const labelBox = (await prompt.locator(':scope > b').boundingBox())!;
+        const buttonBox = (await login.boundingBox())!;
+        expect(buttonBox.y).toBeGreaterThanOrEqual(labelBox.y + labelBox.height);
+      }
     }
     expect(quoteBatches).toBe(mode === 'guest' ? 0 : 1);
   });
@@ -796,4 +805,35 @@ test('six empty device groups guide the user to add stocks without claiming the 
   await expect(board(page).getByText(/這台裝置還沒有自選清單/)).toHaveCount(0);
   await board(page).getByRole('button', {name:'前往清單加入股票'}).click();
   await expect(page).toHaveURL(/page=console.*view=lists/);
+});
+
+test('batch43 guest LINE 熱門 at 390px has a single login prompt above the button', async ({ page }, info) => {
+  // Same market clock and deterministic NVDA bars as the batch43 before/after review.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install({ time: new Date('2026-12-29T12:20:00-05:00') });
+  await mockSite(page);
+  await trending(page, ['NVDA']);
+  await archives(page, ['NVDA'], symbol => dailyBars(symbol, 2).map((bar, i) => ({
+    ...bar, time: Date.parse(['2026-12-24', '2026-12-28'][i]! + 'T14:30:00Z') / 1000,
+  })));
+  await page.goto('./?page=watchlist');
+  await expect(source(page, 'LINE 熱門')).toHaveAttribute('aria-pressed', 'true');
+  const prompt = board(page).getByRole('group', { name: '登入 LINE 後可看盤中走勢', exact: true });
+  const heading = prompt.locator(':scope > b');
+  const login = prompt.getByRole('button', { name: '使用 LINE 登入', exact: true });
+  await expect(heading).toHaveText('登入 LINE 後可看盤中走勢');
+  await expect(heading).toBeVisible();
+  await expect(login).toBeVisible();
+  await expect(board(page).locator('.wb-login > small')).toHaveCount(0);
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page).first().locator('.wb-quote > b')).toHaveText('555.54');
+  await expect(rows(page).first().locator('.wb-quote-date')).toHaveText('日線 12/28');
+  await settleLayout(page);
+  const headingBox = (await heading.boundingBox())!, loginBox = (await login.boundingBox())!;
+  expect(loginBox.y).toBeGreaterThanOrEqual(headingBox.y + headingBox.height);
+  expect(Math.abs(headingBox.x + headingBox.width / 2 - loginBox.x - loginBox.width / 2)).toBeLessThanOrEqual(2);
+  await page.screenshot({
+    path: info.outputPath('pr1213-quote-guest-after.png'), scale: 'css',
+    clip: { x: 0, y: 0, width: 390, height: 420 },
+  });
 });

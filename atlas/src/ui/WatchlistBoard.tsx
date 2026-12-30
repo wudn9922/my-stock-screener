@@ -29,14 +29,14 @@ import './watchlistBoard.css';
 import { MonitorSignals } from './MonitorSignals';
 import { monitorMembership } from '../report/monitorSignals';
 import { loadFailureReason } from '../market-data/loadFailureReason';
-import { isMarketLoginRequired, marketProxyAccess, type MarketAccessSnapshot } from '../market-data/marketProxyAccess';
+import { isMarketLoginRequired, MARKET_LOGIN_MESSAGE, marketProxyAccess, type MarketAccessSnapshot } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from './MarketLogin';
 import { WatchlistDetailTable } from './WatchlistDetailTable';
 import { watchlistPrint } from './watchlistSession';
 import { getChartStore } from '../app/chartStore';
 import { accessState } from '../auth/access';
 import { canPersist, getStorageContextKey } from '../auth/storage';
-import { buildUnifiedLists, type UnifiedList } from '../lists/unifiedLists';
+import { buildUnifiedLists, countDeviceLists, type UnifiedList } from '../lists/unifiedLists';
 import { settingsApi, type ParameterGroup } from '../cloud/settingsApi';
 import { WatchlistSessionSpark } from './WatchlistSessionSpark';
 import { StockChartList } from './StockChartList';
@@ -304,16 +304,6 @@ function useTrending(wanted: boolean) {
 
 type BoardSource = Pick<UnifiedList, 'key' | 'kind' | 'name' | 'symbols'>;
 
-// Local equivalent of group 2's countDeviceLists until its independent PR lands.
-function countDeviceLists(lists: readonly Pick<UnifiedList, 'key' | 'kind' | 'symbols'>[]) {
-  const unique = [...new Map(lists.map(list => [list.key, list])).values()];
-  return {
-    lists: unique.length,
-    groups: unique.filter(list => list.kind === 'group').length,
-    favorites: new Set(unique.filter(list => list.kind === 'favorites').flatMap(list => list.symbols)).size,
-  };
-}
-
 export function deviceBoardLists(lists: readonly BoardSource[]) {
   const unique = [...new Map(lists.map(list => [list.key, list])).values()];
   return {
@@ -524,7 +514,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
         <span>{listDate ? `名單日 ${formatDateTime(listDate, false)} · ` : ''}{statusSymbol ? (inSession ? (liveNeedsLogin ? '登入後盤中每分鐘更新' : '盤中每分鐘更新') : '收盤後顯示收盤價') : '依清單市場顯示行情'}</span>
       </p>
       {charts && parameterError && <p role="status">{parameterError}</p>}
-      {!charts && !empty && (liveNeedsLogin || (loginRequired && access.status === 'signed-out')) && <div className="wb-login"><MarketLoginPrompt compact />{liveNeedsLogin && <small>登入後可看盤中走勢</small>}</div>}
+      {!charts && !empty && (liveNeedsLogin || (loginRequired && access.status === 'signed-out')) && <div className="wb-login"><MarketLoginPrompt compact compactMessage={liveNeedsLogin && !loginRequired ? MARKET_LOGIN_MESSAGE.replace(/可查看$/, '可看盤中走勢') : undefined} /></div>}
       {empty ? <div className="wb-empty"><div role="status">{empty}</div>{inlineRestore && <CloudRestoreNotice inline />}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
         parameters={parameters} groupPeriods={tab === 'list' ? activeList?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
         <div className={compact?undefined:'wb-grid '+mode}>
