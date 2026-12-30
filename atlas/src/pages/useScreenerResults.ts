@@ -92,9 +92,9 @@ export function useScreenerResults({
   // Source-wide loading/failure is not a per-stock missing value: no result can be verified yet.
   const monthlyRevenueBlocked = market === 'TW' && needsMonthlyRevenue(filters) && !monthlyRevenue;
   const [insiderAttempt, setInsiderAttempt] = useState(0);
-  const insiderBuys = useInsiderBuys(market === 'US' && (sheetOpen || !!filters.insiderCluster), insiderAttempt);
+  const insiderBuys = useInsiderBuys(market === 'US' && (sheetOpen || !!filters.insider), insiderAttempt);
   const insiderSourceStatus = insiderBuysUnavailable({ market, insiderBuys });
-  const insiderBlocked = !!filters.insiderCluster && insiderSourceStatus !== null;
+  const insiderBlocked = !!filters.insider && insiderSourceStatus !== null;
   const [patternsAttempt, setPatternsAttempt] = useState(0);
   const chartPatterns = useChartPatterns(sheetOpen || !!filters.kp, patternsAttempt);
   const patternsStatus = chartPatternsUnavailable({ market, chartPatterns });
@@ -161,7 +161,7 @@ export function useScreenerResults({
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(
     (draft: FilterState) => (market === 'TW' && needsMonthlyRevenue(draft) && !monthlyRevenue) ||
-      (draft.insiderCluster && insiderSourceStatus !== null) || (draft.kp && patternsStatus !== null) || growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
+      (draft.insider && insiderSourceStatus !== null) || (draft.kp && patternsStatus !== null) || growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
       ? null
       : filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
     [market, monthlyRevenue, insiderSourceStatus, patternsStatus, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],

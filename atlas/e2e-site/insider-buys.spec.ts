@@ -39,9 +39,10 @@ test('filters US rows by current cluster status and does not show unfiltered row
   await expect(page.locator('.screener-row')).toHaveCount(3);
   await page.getByRole('button', { name: '篩選條件', exact: true }).click();
   const sheet = page.getByRole('dialog', { name: '篩選條件' });
-  const toggle = page.getByRole('switch', { name: '近 30 天內部人集體買進' });
-  await sheet.locator('label.fs-switch').filter({ has: toggle }).click();
-  await expect(toggle).toBeChecked();
+  await sheet.getByRole('button', { name: '籌碼', exact: true }).click();
+  const cluster = sheet.getByRole('group', { name: '內部人買進' }).getByRole('button', { name: '近 30 天內部人集體買進' });
+  await cluster.click();
+  await expect(cluster).toHaveAttribute('aria-pressed', 'true');
   await sheet.getByRole('button', { name: '套用（1 檔）' }).click();
   await expect(page.locator('.screener-row')).toHaveCount(1);
   await expect(page.locator('.screener-row')).toContainText('AAPL');
@@ -130,9 +131,10 @@ test('limited SEC coverage filters verified peers, not an issuer with its own un
   await page.getByRole('button', { name: '篩選條件', exact: true }).click();
   const sheet = page.getByRole('dialog', { name: '篩選條件' });
   await expect(sheet.getByText('少數申報未確認，僅列已確認達標股票。', { exact: false })).toBeVisible();
-  const toggle = page.getByRole('switch', { name: '近 30 天內部人集體買進' });
-  await sheet.locator('label.fs-switch').filter({ has: toggle }).click();
-  await expect(toggle).toBeChecked();
+  await sheet.getByRole('button', { name: '籌碼', exact: true }).click();
+  const cluster = sheet.getByRole('group', { name: '內部人買進' }).getByRole('button', { name: '近 30 天內部人集體買進' });
+  await cluster.click();
+  await expect(cluster).toHaveAttribute('aria-pressed', 'true');
   await sheet.getByRole('button', { name: '套用（1 檔）' }).click();
   await expect(page.locator('.screener-row')).toHaveCount(1);
   await expect(page.locator('.screener-row')).toContainText('AAPL');
