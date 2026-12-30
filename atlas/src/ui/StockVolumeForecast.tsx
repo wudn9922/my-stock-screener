@@ -1,10 +1,11 @@
-import { Fragment, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useId, useRef, useState } from 'react';
 import type { DailyClosingVolume } from '../market-data/stockClosingQuote';
 import type { VolumeForecast } from '../market-data/VolumeEstimator';
 import { specialDayLabel } from '../market-data/MarketSpecialDayCalendar';
 import { multiple, sampleSize, volumeComparison, volumeNotes } from '../../../supabase/functions/_shared/volumeForecastText';
 import { compactShareCount, formatDateTime, formatMarketVolumeDetail, formatPercent, marketVolumeUnit } from './format';
 import { ResearchNote } from './research/Common';
+import { useDismissOutside } from './dismissOutside';
 import './stockVolumeForecast.css';
 
 type ForecastProps = { symbol: string; forecast: VolumeForecast | null };
@@ -97,16 +98,7 @@ export function StockVolumeForecastChip({ symbol, forecast: f, dailyClose }: For
   const host = useRef<HTMLDivElement>(null);
   const id = useId();
   const open = mode !== 'closed';
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: PointerEvent) => {
-      if (e.target instanceof Node && !host.current?.contains(e.target)) setMode('closed');
-    };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setMode('closed'); };
-    document.addEventListener('pointerdown', outside, true);
-    document.addEventListener('keydown', key);
-    return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', key); };
-  }, [open]);
+  useDismissOutside(open, () => [host.current], () => setMode('closed'));
   // Only replace an empty readout; verified RTH estimates, special sessions, ratios and actuals keep their own scope.
   const fallback = dailyClose && (!f || (f.status === 'unavailable' && f.currentCumVolume === null && !volumeComparison(f))) ? dailyClose : undefined;
   if (!f && !fallback) return null;

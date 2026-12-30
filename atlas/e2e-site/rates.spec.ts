@@ -47,6 +47,7 @@ test.describe('US yield provenance outside Taiwan', () => {
     await expect(meta).toContainText('美國 10 年期殖利率觀測日 2026/10/09');
     await expect(meta.locator('time')).toHaveAttribute('datetime', '2026-10-10T22:15:00Z');
     await expect(meta).toContainText('Atlas 快照 2026/10/11 06:15（台北時間）');
+    await page.getByText('資料來源與備註', { exact: true }).click();
     await expect(page.getByRole('link', { name: '聯準會 H.15' })).toHaveAttribute('href', 'https://www.federalreserve.gov/releases/h15/current/');
     await expect(page.getByRole('link', { name: 'FRED 10 年期利率' })).toHaveAttribute('href', 'https://fred.stlouisfed.org/series/DGS10');
   });

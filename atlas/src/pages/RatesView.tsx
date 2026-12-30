@@ -73,9 +73,6 @@ export default function RatesView({ openChart }: RatesViewProps) {
         {data.generatedAt && Number.isFinite(snapshotTime) && <> · Atlas 快照 <time dateTime={data.generatedAt}>{taipeiSnapshotTime.format(snapshotTime)}</time>（台北時間）</>}
         {data.sources.etfAsOf && data.sources.etfAsOf !== data.asOf && <> · ETF 資料日 {slashDate(data.sources.etfAsOf)}</>}
       </p>
-      <p className="rates-meta">
-        <a href="https://www.federalreserve.gov/releases/h15/current/" target="_blank" rel="noreferrer">聯準會 H.15</a> 於美國營業日美東 16:15 發布。Atlas 隨日報讀取 <a href="https://fred.stlouisfed.org/series/DGS10" target="_blank" rel="noreferrer">FRED 10 年期利率</a>，不是即時報價。
-      </p>
       {(rates.stale || outdated || data.missing.length > 0) && (
         <div className="rates-alert" role="status">
           <AlertTriangle size={15} aria-hidden="true" />
@@ -100,6 +97,9 @@ export default function RatesView({ openChart }: RatesViewProps) {
           <div className="rates-disclosure-body">
         <p>
           來源：{data.sources.rates ?? 'FRED'}（美國聯準會 H.15 資料）{data.sources.etf ? `；${data.sources.etf}` : ''}。
+        </p>
+        <p>
+          <a href="https://www.federalreserve.gov/releases/h15/current/" target="_blank" rel="noreferrer">聯準會 H.15</a> 於美國營業日美東 16:15 發布。Atlas 隨日報讀取 <a href="https://fred.stlouisfed.org/series/DGS10" target="_blank" rel="noreferrer">FRED 10 年期利率</a>，不是即時報價。
         </p>
         {visibleNotes.length > 0 && (
           <ul>

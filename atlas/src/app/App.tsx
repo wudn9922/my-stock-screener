@@ -14,6 +14,7 @@ import { chartRefreshFeedback } from './chartRefreshFeedback';
 import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
+import { useDismissOutside } from '../ui/dismissOutside';
 import { useLiveExtendedQuote } from '../ui/useLiveExtendedQuote';
 import { requestExtendedRefresh } from '../market-data/extendedQuotes';
 import { quoteStatus, staleDailyBarStatus, taiwanSessionQuoteLabel } from '../market-data/quoteStatus';
@@ -1005,6 +1006,8 @@ export function App({
   const priceDay = inactiveTaiwan ? inactiveTaiwan.lastTradedDay : valuationDay ? calendarDate(valuationDay, market) : null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
+  useDismissOutside(active && extendedOpen, () => [...document.querySelectorAll('#extended-quote-details,[aria-controls="extended-quote-details"]')],
+    () => setExtendedDetails(undefined), true);
   useEffect(() => {
     if (!symbolReady || fund || (market.market === 'TW' && !catalogSettled) || providerId === 'demo') return;
     let live = true;
@@ -2427,7 +2430,7 @@ export function App({
         </div>
       )}
       {active && !symbolNotFound && listPickerOpen && <ListPicker key={symbol} symbol={symbol} appStore={store} onClose={closeListPicker} onManage={onManageLists} />}
-      {active && quickEditing && selectedDrawing && <ConsoleDialog title="修改畫線" onClose={() => setQuickEditing(false)}>
+      {active && quickEditing && selectedDrawing && <ConsoleDialog title="修改畫線" keepEdits onClose={() => setQuickEditing(false)}>
         <button type="button" autoFocus className="ghost-button" style={{ minHeight: 44 }} onClick={() => setQuickEditing(false)}>取消</button>
         <DrawingSettings store={store} drawing={selectedDrawing} onCancelGesture={() => engine.current?.controller?.cancel()} onSaved={() => setQuickEditing(false)} />
       </ConsoleDialog>}
