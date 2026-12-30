@@ -284,17 +284,17 @@ function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, rati
     };
   }, [chart, hasValues, paint, market, listed, daily]);
   useLayoutEffect(() => {
-    // Two bands (holdings over net bars) need room. On a phone with a P/E pane as well, price stays the clear majority.
+    // Two bands (holdings over net bars) need room. With volume and P/E panes as well, price stays the clear majority.
     const pane = histogram.current?.series.getPane();
     if (!pane) return;
     let share = 0;
     const fit = () => {
-      const next = !compact ? 0.3 : chart.panes().length > 3 ? 0.27 : 0.34;
+      const next = chart.panes().length > 3 ? 0.27 : compact ? 0.34 : 0.3;
       // Only another pane changes the share, so a height the user dragged survives a resize.
       if (next !== share) pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (share = next));
     };
     fit();
-    const price = compact && chart.panes()[0]!.getHTMLElement();
+    const price = chart.panes()[0]!.getHTMLElement();
     if (!price) return;
     const observer = new ResizeObserver(fit);
     observer.observe(price);
