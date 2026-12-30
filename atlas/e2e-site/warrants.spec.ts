@@ -72,7 +72,7 @@ test('the MIS session and each failed book show distinct, safe reasons with an o
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
   await expect(page.getByText(/證交所 MIS · 交易時段即時掛價/)).toBeVisible();
-  await expect(page.getByText(/0 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/已查 7／7 · 0 檔可比較 · 7 檔沒有回應/)).toBeVisible();
   await expect(page.getByText('報價來源忙碌，請稍後重試')).toBeVisible();
   await expect(list(page).locator('p.muted')).toHaveText([
     '證交所回應逾時', '報價請求排隊逾時', '證交所回傳錯誤', '無法解析證交所報價', '無法連線至證交所', '來源暫不可用', '來源暫不可用',
@@ -188,7 +188,13 @@ test('batch 24 guest filters by the dated public close without requesting or rev
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
   await expect(page.getByText('標的價 1,100.00 · 依 12/21 收盤價（日報） · 資料日 2026-12-21')).toBeVisible();
-  await expect(page.getByText(/交易所主檔出表日 上市 2026-12-20 · 上櫃 2026-12-20.*週一至週五 20:24/)).toBeVisible();
+  await expect(page.getByText(/交易所主檔出表日 上市 2026-12-20 · 上櫃 2026-12-20/)).toBeVisible();
+  // The schedule, the query order and the formula wait behind one tap.
+  await expect(page.getByText(/週一至週五 20:24/)).toBeHidden();
+  await page.getByText('查詢與報價說明', { exact: true }).click();
+  await expect(page.getByText(/週一至週五 20:24/)).toBeVisible();
+  await expect(page.getByText(/^價差率 =/)).toBeVisible();
+  await page.getByText('查詢與報價說明', { exact: true }).click();
   await expect(page.getByLabel('價內外程度')).toBeEnabled();
   await expect(page.getByLabel('買賣價差率上限')).toBeDisabled();
   await expect(list(page)).toHaveCount(2);
@@ -302,13 +308,13 @@ test('ranks every matching warrant across sequential quote batches before paging
   expect(requests.map(request => request.length)).toEqual([40]);
 
   await page.clock.fastForward(4_100);
-  await expect(page.getByText('依所有已查可比較權證的價差率跨頁排序。')).toBeVisible();
+  await expect(page.getByText('分批查詢中，排序涵蓋已取得的報價。')).toHaveCount(0);
   await expect(list(page).first()).toHaveAttribute('aria-label', '066229.TW');
   await expect(list(page).first()).toContainText('1.46%');
   await expect(list(page).first().getByText('1,285.70', { exact: true })).toBeVisible();
   await expect(list(page).first().getByText('可交易 30 天', { exact: true })).toBeVisible();
   await expect(list(page).first()).not.toContainText('含今日交易日');
-  await expect(page.getByText(/已查 44／44 · 44 檔有來源結果 · 41 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/已查 44／44 · 41 檔可比較$/)).toBeVisible();
   expect(requests.map(request => request.length)).toEqual([40, 4]);
   await expect(list(page).first().locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-12', { exact: true })).toBeVisible();
   expect(requests.flat()).not.toContain('066300.TW');
@@ -356,7 +362,8 @@ test('on Saturday only the last official close contributes to the spread and car
       '066186.TW': prior(CLOSE), '066187.TW': prior(CLOSE - 86400),
     }) }) : route.fallback());
   await page.goto('./?page=warrants&symbol=2330.TW');
-  await expect(page.getByText(/1 檔可比較 · 雙邊掛價 1 · 單邊 0/)).toBeVisible();
+  await expect(page.getByText(/· 1 檔可比較/)).toBeVisible();
+  await expect(page.locator('.warrant-source')).toContainText('雙邊掛價 1 · 單邊 0');
   await expect(page.getByText(/收盤快照 · 報價時間（台北）.*13:30:00/)).toBeVisible();
   await expect(row(page, '066186.TW')).not.toContainText('收盤快照');
   await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['0.68', '0.69', '1.46%']);
@@ -382,7 +389,7 @@ test('closed scan stays manual across market open; genuine no-book is not a sour
   await page.goto('./?page=warrants&symbol=2330.TW');
   await expect(page.getByText(/已查 40／45/)).toBeVisible();
   await page.clock.fastForward(4_100);
-  await expect(page.getByText(/已查 45／45 · 45 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/已查 45／45 · 0 檔可比較$/)).toBeVisible();
   await expect(page.getByText(/非交易時段／收盤快照/)).toBeVisible();
   await page.clock.fastForward(100_000);
   await page.getByRole('button', { name: '下一頁' }).click();
@@ -672,7 +679,7 @@ test('stops on 429 despite Retry-After and preserves partial results until manua
   await expect(page.getByText(/已查 40／41/)).toBeVisible();
   await page.clock.fastForward(4_100);
   await expect(page.getByText('報價來源忙碌，請稍後重試')).toBeVisible();
-  await expect(page.getByText(/已查 40／41 · 40 檔有來源結果 · 40 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/已查 40／41 · 40 檔可比較$/)).toBeVisible();
   await expect(page.getByRole('button', { name: '重新整理報價' })).toBeDisabled();
   await page.clock.fastForward(8_100);
   await expect(page.getByRole('button', { name: '重新整理報價' })).toBeEnabled();
@@ -846,19 +853,19 @@ test('a warrant source outage pauses the scan in place without treating absent p
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
   await expect(page.getByText('報價來源忙碌，請稍後重試')).toBeVisible();
-  await expect(page.getByText(/已查 0／61 · 0 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/已查 0／61 · 0 檔可比較$/)).toBeVisible();
   await expect(list(page).first().locator('.warrant-book dd')).toHaveText(['—', '—', '—']);
   await page.clock.fastForward(90_000);
   expect(requests.map(symbols => symbols.length)).toEqual([40]);
   await page.getByRole('button', { name: '重新整理報價' }).click();
-  await expect(page.getByText(/已查 40／61 · 0 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/已查 40／61 · 0 檔可比較 · 40 檔沒有回應$/)).toBeVisible();
   await expect(page.getByText('報價來源忙碌，請稍後重試')).toBeVisible();
   await page.clock.fastForward(90_000);
   expect(requests.map(symbols => symbols.length)).toEqual([40, 40]);
   await page.getByRole('button', { name: '重新整理報價' }).click();
-  await expect(page.getByText(/已查 40／61 · 40 檔有來源結果 · 0 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/已查 40／61 · 0 檔可比較$/)).toBeVisible();
   await page.clock.fastForward(4_100);
-  await expect(page.getByText(/已查 61／61 · 61 檔有來源結果 · 21 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/已查 61／61 · 21 檔可比較$/)).toBeVisible();
   expect(requests.map(symbols => symbols.length)).toEqual([40, 40, 40, 21]);
 });
 
@@ -883,7 +890,7 @@ test('a row-scoped MIS parse error leaves prices unknown and does not stop later
   });
   try {
     await page.goto('./?page=warrants&symbol=2330.TW');
-    await expect(page.getByText(/已查 40／44 · 39 檔有來源結果 · 38 檔可比較/)).toBeVisible();
+    await expect(page.getByText(/已查 40／44 · 38 檔可比較 · 1 檔沒有回應$/)).toBeVisible();
     await page.getByLabel('排序方式').selectOption('symbol');
     const unknown = row(page, warrants[0]!.symbol);
     await expect(unknown).toContainText('無法解析證交所報價');
@@ -892,7 +899,7 @@ test('a row-scoped MIS parse error leaves prices unknown and does not stop later
     await page.clock.fastForward(1_200);
     await expect.poll(() => requests.map(batch => batch.length)).toEqual([40, 4]);
     releaseSecond.resolve();
-    await expect(page.getByText(/已查 44／44 · 43 檔有來源結果 · 42 檔可比較/)).toBeVisible();
+    await expect(page.getByText(/已查 44／44 · 42 檔可比較 · 1 檔沒有回應$/)).toBeVisible();
     await expect(page.getByText('報價來源忙碌，請稍後重試')).toHaveCount(0);
     await page.getByRole('button', { name: '下一頁' }).click();
     await page.getByRole('button', { name: '下一頁' }).click();
@@ -1004,9 +1011,11 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
   await expect(page.getByPlaceholder('輸入台股代號或名稱')).toBeVisible();
   await expect(page.getByRole('region', { name: '權證篩選' })).toContainText('台積電 2330');
   await anyRemaining(page); // Deliberately inspect near-expiry books below the new 30-session default.
-  await expect(page.getByText(/14 檔可比較 · 雙邊掛價 18 · 單邊 2 · 價差異常 4/)).toBeVisible();
+  await expect(page.getByText(/14 檔可比較 .*價差異常 4/)).toBeVisible();
+  await expect(page.locator('.warrant-source')).toContainText('雙邊掛價 18 · 單邊 2');
   await expect(page.getByText(/主檔出表日 上市 2026-12-12 · 上櫃 2026-12-12.*最新掛牌可能尚未納入/)).toBeVisible();
-  await expect(page.getByText(/收盤快照 · 報價時間（台北）.*13:30:00 · 更新時間（台北）.*14:00:00/)).toBeVisible();
+  await expect(page.getByText(/收盤快照 · 報價時間（台北）.*13:30:00$/)).toBeVisible();
+  await expect(page.locator('.warrant-source')).toContainText(/更新時間（台北）.*14:00:00/);
   await expect(list(page).first()).toContainText('可交易 2 天');
   await expect(list(page).first()).not.toContainText('含今日交易日');
   await expect(list(page).first()).toContainText('0.010');
@@ -1055,7 +1064,7 @@ test('sorts and filters by actual warrant spreads while keeping good books from 
   await expect(list(page).first()).toHaveAttribute('aria-label', '066186.TW');
   await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['20.00', '20.20', '1.00%']);
   await expect(row(page, '066188.TW')).toContainText('無法解析證交所報價');
-  await expect(page.getByText(/已查 5／5 · 4 檔有來源結果 · 2 檔可比較/)).toBeVisible();
+  await expect(page.getByText(/已查 5／5 · 2 檔可比較 · 1 檔沒有回應/)).toBeVisible();
   await expect(page.getByText('報價來源忙碌，請稍後重試')).toHaveCount(0);
 
   await order.selectOption({ label: '買賣價差（小到大）' });

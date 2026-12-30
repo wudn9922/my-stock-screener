@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { useDismissOutside } from './dismissOutside';
 
 /**
  * Header controls open their details in a floating panel
@@ -26,24 +27,19 @@ export function StockStatsMenu({ label, children, trigger, triggerLabel, tabStyl
     const top = Math.max(8, Math.min(bounds.bottom + 6, bottom - 100));
     setPosition({ position: 'fixed', top, left: Math.max(12, Math.min(bounds.left, window.innerWidth - width - 12)), right: 'auto', width, maxHeight: Math.max(0, bottom - top - 12) });
   }, [inline]);
+  useDismissOutside(open, () => [root.current], () => setOpen(false), inline);
   useEffect(() => {
     if (!open) return;
+    // Tabbing out closes it too.
     const outside = (event: Event) => {
       // Dialogs opened from the panel are portaled to <body>; clicks there must not close it.
       const target = event.target as Node;
       if (!root.current?.contains(target) && !(target instanceof Element && target.closest('dialog'))) setOpen(false);
     };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !document.querySelector('dialog[open]')) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside);
     document.addEventListener('focusin', outside);
-    document.addEventListener('keydown', escape);
     window.addEventListener('resize', placePanel);
     return () => {
-      document.removeEventListener('pointerdown', outside);
       document.removeEventListener('focusin', outside);
-      document.removeEventListener('keydown', escape);
       window.removeEventListener('resize', placePanel);
     };
   }, [open, placePanel]);

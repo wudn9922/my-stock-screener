@@ -17,15 +17,33 @@ const fitsTwoRows = (height: number) => height >= LEGEND_Y + rowHeight() * 2 + 1
 
 /** Reserve CSS pixels, not a percentage of the pane: a second line takes the same space on
  * a short phone pane as on a tall one. Leave a plot on a manually collapsed pane. */
-export function belowForeignLegend(height: () => number, mayWrap: boolean,
-  base: AutoscaleInfoProvider = original => original()): AutoscaleInfoProvider {
+const legendSpace = (height: number, mayWrap: boolean) =>
+  Math.min(LEGEND_Y + rowHeight() * (mayWrap && fitsTwoRows(height) ? 2 : 1) + 4, Math.max(0, height * 0.75));
+
+const EDGE = 6, BAND_GAP = 6, SPLIT_FROM = 34;
+/** Where each series may draw, in CSS pixels from the pane's edges. The holding line keeps to a band above
+ * the net bars: over them it hides exactly the small days it runs along. A collapsed pane is not split. */
+export function foreignBands(height: number, legend: 'none' | 'one' | 'two', withHolding: boolean) {
+  const above = legend === 'none' ? Math.min(EDGE, height * 0.1) : legendSpace(height, legend === 'two');
+  const below = Math.min(EDGE, height * 0.1), room = height - above - below;
+  const whole = { above, below };
+  if (!withHolding || room < SPLIT_FROM) return { holding: whole, net: whole };
+  const line = Math.max(12, (room - BAND_GAP) * 0.36);
+  return { holding: { above, below: height - above - line }, net: { above: above + line + BAND_GAP, below } };
+}
+
+/** The values a band shows now; empty (Infinity, -Infinity) without any on screen. */
+export type Shown = { min: number; max: number };
+export const nothingShown = (): Shown => ({ min: Infinity, max: -Infinity });
+
+/** Keep a series inside its band; the same whatever the crosshair shows, so moving it never shifts the data. */
+export function inForeignBand(band: () => { above: number; below: number }, base: AutoscaleInfoProvider = original => original(),
+  shown?: Shown): AutoscaleInfoProvider {
   return original => {
     const info = base(original);
+    if (shown) { shown.min = info?.priceRange?.minValue ?? Infinity; shown.max = info?.priceRange?.maxValue ?? -Infinity; }
     if (!info?.priceRange) return info;
-    const h = height();
-    const rows = mayWrap && fitsTwoRows(h) ? 2 : 1;
-    const above = Math.min(LEGEND_Y + rowHeight() * rows + 4, Math.max(0, h * 0.75));
-    return { ...info, margins: { above: Math.max(above, info.margins?.above ?? 0), below: info.margins?.below ?? 0 } };
+    return { ...info, margins: band() };
   };
 }
 const fullDate = (date: string) => date.replaceAll('-', '/');
@@ -48,6 +66,20 @@ export function datedFlow(point?: { date: string; value: number }) {
 /** Axis labels for series already plotted in lots. */
 export const lotAxisFormat = { type: 'custom' as const, minMove: 1, formatter: (value: number) =>
   isCompactForeignFlow() ? compactAxisCount(Math.round(value) || 0) : plain.format(Math.round(value) || 0) };
+
+/** An axis spans the whole pane, so it would also number the other series' band. Blank those labels.
+ * A band can be too short to hold a tick: then its nearest one stays, never a negative holding. */
+export function bandAxisFormat(shown: readonly Shown[], holding: boolean) {
+  const { formatter } = lotAxisFormat;
+  return { ...lotAxisFormat, formatter: (value: number) => holding && value < 0 ? '' : formatter(value),
+    tickmarksFormatter: (values: readonly number[]) => {
+      const min = Math.min(...shown.map(range => range.min)), max = Math.max(...shown.map(range => range.max));
+      const slack = Math.max(0, max - min) * 0.1;
+      const away = (value: number) => holding && value < 0 ? Infinity : Math.max(0, min - value, value - max);
+      const nearest = Math.min(...values.map(away));
+      return values.map(value => away(value) <= Math.max(slack, nearest) && away(value) < Infinity ? formatter(value) : '');
+    } };
+}
 
 /** A legend drawn inside the foreign pane, so the amount under the crosshair is visible on a
  * phone without a DOM row that could reflow the chart. `onText` mirrors it for assistive tech. */

@@ -1,3 +1,4 @@
+import { HelpDisclosure } from './HelpDisclosure';
 import { useEffect, useState } from 'react';
 import { fetchSignalOutcomes, type SignalOutcomes } from '../report/signalOutcomes';
 import type { UniverseMarketKey } from '../report/universe';
@@ -49,7 +50,7 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
   return <details className="card breakout-card signal-outcomes" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>訊號事後表現</summary>
     <div className="bo-body">
-      <p className="bo-note">公開全市場訊號，與目前個人篩選條件無關。每檔每交易日各算一筆；以訊號日收盤至後續收盤的分割調整價格計算，不含股息及交易成本。</p>
+      <p className="bo-note">全市場訊號，與你目前的篩選條件無關；報酬不含股息及交易成本。</p>
       {error ? <p role="status">{error}</p> : !data ? <p role="status">載入中…</p> : !entry ? <p role="status">此市場尚未開始累積。</p> : <>
         <p className="bo-note">行情觀察至 {entry.observedThrough} · 訊號窗口基準 {entry.asOf} · 大盤：{market === 'TW' ? '加權指數' : 'S&P 500 價格指數（^GSPC），全市場相對強弱則以 SPY（ETF）為基準'}</p>
         {!!entry.missingDailyScanDates?.length && <p className="bo-note">
@@ -119,7 +120,7 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
             </dl>
           </section>;
         })}
-        <p className="bo-note">各天期獨立成熟；未到指定交易日不計勝率。大盤按相同訊號日期與天期配對平均。成熟不足 {data.minSample} 筆不顯示勝率與報酬；未記錄日期不視為零訊號。</p>
+        <HelpDisclosure label="計算說明">每檔每交易日各算一筆；以訊號日收盤至後續收盤的分割調整價格計算。各天期獨立成熟；未到指定交易日不計勝率。大盤按相同訊號日期與天期配對平均。成熟不足 {data.minSample} 筆不顯示勝率與報酬；未記錄日期不視為零訊號。</HelpDisclosure>
       </>}
     </div>
   </details>;

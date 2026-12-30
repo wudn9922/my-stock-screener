@@ -1,3 +1,5 @@
+import { dismissOutside } from '../ui/dismissOutside';
+
 /** Keep whole indicator values on screen. Additional configured studies are
  * available through an explicit +N, never a severed number or ellipsis. */
 export function fitInspectionChips(strip: HTMLElement) {
@@ -74,7 +76,8 @@ export function bindInspectionDetails(host: HTMLElement, header: HTMLElement) {
   let detail: HTMLElement | null = null;
   let titled: HTMLElement | null = null;
   const clearTitle = () => { if (titled) titled.removeAttribute('title'); titled = null; };
-  const dismiss = () => { detail?.remove(); detail = null; };
+  let release: (() => void) | undefined;
+  const dismiss = () => { detail?.remove(); detail = null; release?.(); release = undefined; };
   const cancel = () => { clearTimeout(hold); hold = undefined; start = null; };
   // A tooltip/list and a pending long press belong to the current inspection,
   // even though the accessible detail is mounted beside the plot overlay.
@@ -86,6 +89,8 @@ export function bindInspectionDetails(host: HTMLElement, header: HTMLElement) {
     detail.className = 'inspection-field-detail'; detail.setAttribute('role','status');
     detail.textContent = text;
     frame.append(detail);
+    // A press inside the frame is handled below, where it may open another field.
+    release = dismissOutside({ parts: () => [frame], close: dismiss });
   };
   const field = (event: PointerEvent) => {
     // The legend is always shown over the price pane, not only while inspecting.

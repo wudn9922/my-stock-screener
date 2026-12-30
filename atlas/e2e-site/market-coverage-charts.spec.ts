@@ -350,8 +350,8 @@ test('batch 13 global indices preserve the section title, sticky name and announ
   await expect(page.getByRole('heading', { name: '市場 · 全球', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: '世界指數', level: 2 })).toBeVisible();
   const table = page.getByRole('region', { name: '世界指數表現' });
-  await expect(table.getByRole('status').filter({ hasText: '預設今年報酬由高到低' })).toBeVisible();
-  await expect(table.getByText('可左右滑動查看全部欄位，指數名稱固定在左側。')).toBeVisible();
+  await expect(table.getByRole('status').filter({ hasText: '目前依 今年排序（降序）' })).toBeVisible();
+  await expect(table.getByText('可左右滑動查看全部欄位。')).toBeVisible();
   const scroller = table.getByRole('region', { name: '世界指數比較表，可左右捲動' });
   const cell = scroller.locator('tbody th[scope=row]').first();
   await expect(cell).toBeVisible();

@@ -15,6 +15,7 @@ function ImageViewer({ image, ageLabel, onClose }: { image: NewsImage; ageLabel:
   const viewport = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const touches = useRef(new Map<number, { x: number; y: number }>());
+  const pressed = useRef({ x: 0, y: 0 });
   const pinch = useRef<{ distance: number; zoom: number } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [failed, setFailed] = useState(false);
@@ -31,7 +32,13 @@ function ImageViewer({ image, ageLabel, onClose }: { image: NewsImage; ageLabel:
     </div>
     {failed ? <p className="news-viewer-error" role="status">{image.source} 截圖載入失敗，請關閉後查看其他截圖。</p> :
     <div ref={viewport} className="news-viewer-scroll" onWheel={event => setZoom(n => clamp(n + (event.deltaY < 0 ? .25 : -.25)))}
+      onClick={event => {
+        // The viewport captures the pointer, so ask what is really under a tap that did not drag the picture.
+        if (Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) < 10 &&
+          document.elementFromPoint(event.clientX, event.clientY) === event.currentTarget) onClose();
+      }}
       onPointerDown={event => {
+        pressed.current = { x: event.clientX, y: event.clientY };
         const el = event.currentTarget;
         el.setPointerCapture(event.pointerId);
         touches.current.set(event.pointerId, { x: event.clientX, y: event.clientY });

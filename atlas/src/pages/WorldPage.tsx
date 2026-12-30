@@ -388,7 +388,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
           />
           {loadingCount > 0 && <span className="overlay-loading">載入中 {indices.length - loadingCount}/{indices.length}</span>}
         </div>
-        <p className="source-note">依日曆回溯，採起算日當天或之前最近可用收盤；各指數起點可能不同。</p>
+        <p className="source-note">各指數起點可能不同。</p>
         <ul className="series-legend" aria-label="圖例（點選顯示或隱藏）">
           {indices.map((index, position) => {
             // Collapsed: the first rows plus every series currently drawn.
@@ -438,9 +438,9 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         )}
       </section>
       <section className="card world-table-card" aria-label="世界指數表現">
-        <p className="source-note">這是收盤快照，不是即時報價。亞洲市場已確認的當日收盤優先，未確認時沿用日報或日 K 並標資料日；收盤與 1 日漲跌日期相同時只標一次；週、月、今年報酬使用歷史日 K。</p>
-        <p className="world-order" role="status">目前依 {COLUMNS.find(column => column.key === sort.key)?.label}排序（{sort.direction === 'asc' ? '升序' : '降序'}） · 預設今年報酬由高到低</p>
-        <p className="world-scroll-hint">可左右滑動查看全部欄位，指數名稱固定在左側。</p>
+        <p className="source-note">這是收盤快照，不是即時報價。</p>
+        <p className="world-order" role="status">目前依 {COLUMNS.find(column => column.key === sort.key)?.label}排序（{sort.direction === 'asc' ? '升序' : '降序'}）</p>
+        <p className="world-scroll-hint">可左右滑動查看全部欄位。</p>
         <div className="table-scroll" role="region" tabIndex={0} aria-label="世界指數比較表，可左右捲動">
           <table className="data-table">
             <thead>
@@ -519,6 +519,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
           </table>
         </div>
         <HelpDisclosure label="報酬計算說明">
+          <p>亞洲市場已確認的當日收盤優先，未確認時沿用日報或日 K 並標資料日；收盤與 1 日漲跌日期相同時只標一次。比較圖依日曆回溯，採起算日當天或之前最近可用收盤。</p>
           報酬率以每日收盤價計算（1週／1月取該日或之前最近一個交易日；今年＝相對去年最後一個交易日）。週、月、今年報酬和收盤快照不同日時，另列報酬計算到哪一天。封存日期比日報新時，收盤與 1 日漲跌優先採用封存日 K，缺值的欄位沿用日報。趨勢標籤來自每日報告。{trendBasis}
         </HelpDisclosure>
       </section>
