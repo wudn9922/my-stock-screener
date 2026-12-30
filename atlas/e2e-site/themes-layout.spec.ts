@@ -1,6 +1,6 @@
 import { batch44G3Picture } from './batch44-g3-picture';
 import { readFileSync } from 'node:fs';
-import { expect, type Locator } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { expectNoSideScroll, picturePage } from './layout';
 import { mockSite } from './mocks';
