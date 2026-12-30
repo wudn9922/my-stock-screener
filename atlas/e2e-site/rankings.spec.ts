@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
-import { mockSite } from './mocks';
+import { buildReport, mockSite } from './mocks';
 
 const days = { asOf: '2026-10-08', from: ['2026-09-30', '2026-09-07', '2026-07-10'] };
 const stock = (points: number) => ({ pct: 32.1, trend: [30, null, 32.1], changes: [[points / 5, 3, 1], [points, 15, 4], [points * 2, 40, 12]] });
@@ -66,4 +66,37 @@ test('says the foreign ranking is not published yet instead of showing an empty 
   await open(page, '?page=rankings', 404);
   await expect(page.getByText('外資排行尚未產生')).toBeVisible();
   await expect(page.locator('.rankings-row')).toHaveCount(0);
+});
+
+test('filters Taiwan rows by 13 weeks of steady foreign buying and never shows unfiltered rows', async ({ page }) => {
+  const report = buildReport(3);
+  const group = (report.groups as { market: string; key: string; items: unknown[] }[]).find(entry => entry.market === 'TW')!;
+  group.items = [['9933.TW', '中鼎'], ['2330.TW', '台積電'], ['7777.TW', '新股']].map(([symbol, name]) => ({
+    symbol, name, status: 'matched', close: 100, changePct: 1, maList: [20], maValues: { 20: 95 }, metrics: { turnover20: 1e9 }, asOf: report.reportDate,
+  }));
+  await mockSite(page, { report });
+  let available = true;
+  const steady = (figures: [number, number] | null) => ({ ...stock(1), steady: figures });
+  await page.route('**/report/tw-foreign-ranking.json', route => available ? route.fulfill({ json: { ...foreign,
+    stocks: { '9933.TW': steady([2.4, 0.95]), '2330.TW': steady([0.3, 0.9]), '7777.TW': steady(null) } } }) : route.fulfill({ status: 503 }));
+  await page.goto(`./?page=screener&group=${group.key}`);
+  await expect(page.locator('.screener-row')).toHaveCount(3);
+  await page.getByRole('button', { name: '篩選條件', exact: true }).click();
+  const sheet = page.getByRole('dialog', { name: '篩選條件' });
+  await sheet.getByRole('button', { name: '籌碼', exact: true }).click();
+  await expect(sheet).toContainText('1 檔的紀錄未滿 13 週');
+  await sheet.getByRole('group', { name: '外資買進' }).getByRole('button', { name: '外資 13 週穩定買進' }).click();
+  await sheet.getByRole('button', { name: '套用（1 檔）' }).click();
+  await expect(page.locator('.screener-row')).toHaveCount(1);
+  await expect(page.locator('.screener-row')).toContainText('中鼎');
+  await expect(page.locator('.screener-row')).toContainText('外資 +2.40 點');
+  expect(new URL(page.url()).searchParams.get('f')).toBe('fb:13');
+  available = false;
+  await page.reload();
+  const alert = page.getByRole('alert').filter({ hasText: '外資持股資料尚未產生或暫時無法取得' });
+  await expect(alert).toBeVisible();
+  await expect(page.locator('.screener-row')).toHaveCount(0);
+  available = true;
+  await alert.getByRole('button', { name: '重新載入' }).click();
+  await expect(page.locator('.screener-row')).toHaveCount(1);
 });

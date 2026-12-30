@@ -90,7 +90,7 @@ export function ScreenerResultSummary({
 }) {
   const { market, manualList, manualSource, hotData, isHot, universeMarketData } = source;
   const { groupItems, viewItems, items, chips, counts, showStatusViews, activeView, monthlyMissingReasons,
-    growthKeepMissing, resultsBlocked, insiderBlocked, monthlyRevenueBlocked, growthBlocked,
+    growthKeepMissing, resultsBlocked, insiderBlocked, foreignBlocked, monthlyRevenueBlocked, growthBlocked,
     ambushUnavailable, monthlyRevenue, growth, observationDate, pills } = results;
   return (
     <>
@@ -133,7 +133,7 @@ export function ScreenerResultSummary({
       {chips.length > 0 && (
         <div className="active-filters" role="group" aria-label="已套用的篩選條件">
           <span className="active-filters-count" aria-live="polite">
-            {resultsBlocked ? (insiderBlocked ? '內部人買進條件尚未驗證' : monthlyRevenueBlocked ? '月營收條件尚未驗證' : growthBlocked ? '財報成長條件尚未驗證' : ambushUnavailable ? '潛伏流動性條件尚未驗證' : '估值條件尚未驗證') : monthlyMissingReasons.length && filters.keepMissing
+            {resultsBlocked ? (insiderBlocked ? '內部人買進條件尚未驗證' : foreignBlocked ? '外資買進條件尚未驗證' : monthlyRevenueBlocked ? '月營收條件尚未驗證' : growthBlocked ? '財報成長條件尚未驗證' : ambushUnavailable ? '潛伏流動性條件尚未驗證' : '估值條件尚未驗證') : monthlyMissingReasons.length && filters.keepMissing
               ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非營收達標）</>
               : growthKeepMissing
                 ? <>依缺值設定保留 <b>{items.length.toLocaleString('en-US')}</b> / {viewItems.length.toLocaleString('en-US')}（非全數有數值達標）</>

@@ -1,3 +1,4 @@
+import { foreignSteadyPill, foreignSteadyStatus } from '../report/foreignRanking';
 import { insiderClusterStatus, insiderConditionStatus } from '../report/insiderBuys';
 import { matchingPatterns, patternDetail } from '../report/chartPatterns';
 import { monthlyYoYs } from '../report/monthlyRevenue';
@@ -53,6 +54,7 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
     if (state.insider === 'buy') return status ? '近 90 天有董事或主管買進' : '近 90 天沒有董事或主管買進';
     return status ? '近 30 天達集體買進' : '近 30 天未達集體買進';
   }
+  if (chip.id === 'fbuy') return foreignSteadyPill(context.foreignRanking, item.symbol)?.title ?? '外資持股紀錄未滿 13 週';
   if (chip.id === 'kp') return matchingPatterns(context.chartPatterns, context.market, item.symbol, { kinds: [], stage: null }).map(patternDetail).join('；') || '目前沒有型態';
   if (chip.id === 'mrev' && state.mrev) return monthlyYoYs(context.monthlyRevenue, item.symbol, state.mrev.months).map(value => number(value, '%')).join('／');
   if (chip.id === 'mrev3') return `近三月累計營收年增 ${number(context.monthlyRevenue?.items[item.symbol]?.yoy3, '%')}`;
@@ -105,6 +107,7 @@ export function explainWatchlistChanges(visit: WatchlistVisit, list: SavedWatchl
     const conditions = chips.map(chip => ({
       label: chip.label, value: chip.unavailable ?? actualValue(chip, item, state, context),
       passed: (chip.id === 'insider' && insiderClusterStatus(context.insiderBuys, item.symbol) === null)
+        || (chip.id === 'fbuy' && foreignSteadyStatus(context.foreignRanking, item) === null)
         ? null : passing.get(chip.id)?.has(symbol) ?? null,
     }));
     const failed = conditions.filter(condition => condition.passed === false);

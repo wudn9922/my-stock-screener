@@ -610,6 +610,39 @@ class RunTests(unittest.TestCase):
             self.assertEqual(after["stocks"]["2330.TW"]["holders"], before["stocks"]["2330.TW"]["holders"])
             self.assertNotIn("holders", after["stocks"]["2317.TW"])
 
+    def test_stocks_that_join_the_list_later_get_the_older_sessions_filled_in(self):
+        with tempfile.TemporaryDirectory() as root:
+            make_site(root)
+            self.run_main(root, fixture_fetch("2025-10-13"), now=datetime(2025, 10, 13, 12, 0, tzinfo=timezone.utc))
+            path = os.path.join(root, "out", "tw-chips.json")
+            old = self.load(root)
+            for symbol in ("2317.TW", "6488.TWO"):
+                del old["stocks"][symbol]["foreign"]  # as if both joined after 10/13
+            old["stocks"]["2330.TW"]["foreign"]["series"] = [70.0]
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(old, handle)
+
+            def fetch(url):
+                return (fixture_fetch("2025-10-13") if any(day in url for day in ("20251013", "2025/10/13", "114/10/13")) else fixture_fetch())(url)
+
+            code, out, _ = self.run_main(root, fetch)
+            self.assertEqual(code, 0, out)
+            stocks = self.load(root)["stocks"]
+            for symbol in ("2317.TW", "6488.TWO"):
+                self.assertNotIn(None, stocks[symbol]["foreign"]["series"])
+                self.assertEqual(len(stocks[symbol]["foreign"]["series"]), 2)
+            self.assertEqual(stocks["2330.TW"]["foreign"]["series"], [70.0, 73.27])  # an existing figure is never replaced
+            self.assertIn("補上後來加入名單的股票", out)
+
+    def test_refill_reads_thin_sessions_newest_first_within_its_limit(self):
+        history = chips.History()
+        days = [f"2025-09-{day:02d}" for day in range(1, 21)]
+        for at, day in enumerate(days):
+            history.add(day, {str(1000 + code): 1.0 for code in range(100 if at >= 15 else 96 if at == 14 else 50)})
+        targets = chips.refill_targets(history)
+        self.assertEqual([day.isoformat() for day in targets], days[4:14][::-1])
+        self.assertEqual(chips.refill_targets(chips.History()), [])
+
     def test_unchanged_second_run_does_not_rewrite(self):
         with tempfile.TemporaryDirectory() as root:
             make_site(root)

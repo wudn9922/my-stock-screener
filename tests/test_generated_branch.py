@@ -283,8 +283,8 @@ class GeneratedStorageTests(unittest.TestCase):
         ranking = json.loads((out / "report/tw-foreign-ranking.json").read_bytes())
         self.assertEqual(ranking["days"]["twse"], {"asOf": axis[-1], "from": [axis[1], None, None]})
         self.assertEqual(ranking["stocks"], {"2330.TW": {
-            "pct": 71.5, "changes": [[1.0, 3, 1], None, None], "trend": [70, 70.4, 71.5]}, "1101.TW": {
-            "pct": 23, "changes": [[5.0, 5, 0], None, None], "trend": [10, 20, 23]}})
+            "pct": 71.5, "changes": [[1.0, 3, 1], None, None], "steady": None, "trend": [70, 70.4, 71.5]}, "1101.TW": {
+            "pct": 23, "changes": [[5.0, 5, 0], None, None], "steady": None, "trend": [10, 20, 23]}})
 
         from rankings import write_rankings
         with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()) as output:
