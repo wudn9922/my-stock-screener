@@ -94,6 +94,7 @@ export function SymbolSearch({
   const [ipos, setIpos] = useState<{ companies: IpoCompany[]; reason?: string }>({ companies: INITIAL_IPOS, reason: '已核對的申報紀錄；正在查詢 IPO 更新檔。' });
   const [selectedIpo, setSelectedIpo] = useState<IpoCompany | null>(null);
   const [listedUs, setListedUs] = useState<ReadonlySet<string>>(() => new Set());
+  const [favoriteNames, setFavoriteNames] = useState<ReadonlyMap<string, string>>(() => new Map());
   useEffect(() => {
     if (!open) return;
     const abort = new AbortController();
@@ -162,11 +163,28 @@ export function SymbolSearch({
     });
     return { ...groups, names };
   }, [recent, lists, localSymbols]);
+  const missingUsFavoriteNames = idle.favorites
+    .filter(row => recentNeedsName(row) && !favoriteNames.has(row.symbol)
+      && !bareTaiwanCode(row.symbol) && localBadge(row.symbol) === '美股')
+    .map(row => row.symbol).join(',');
+  useEffect(() => {
+    if (!open || trimmed || !missingUsFavoriteNames) return;
+    let active = true;
+    const symbols = new Set(missingUsFavoriteNames.split(','));
+    // Reuse the stock directory already requested for IPO reconciliation. The
+    // report's small local symbol set does not include every US watchlist ticker.
+    void dataSources().then(module => module.recentSearchDirectory(false)).then(rows => {
+      if (!active) return;
+      const matches = rows.filter(row => row.market === 'US' && symbols.has(row.symbol) && !recentNeedsName(row));
+      if (matches.length) setFavoriteNames(previous => new Map([...previous, ...matches.map(row => [row.symbol, row.name] as const)]));
+    }, () => undefined);
+    return () => { active = false; };
+  }, [open, trimmed, missingUsFavoriteNames]);
   const results = useMemo<SearchResult[]>(() => {
     if (unsupportedMainlandSymbol(trimmed)) return [];
     if (!trimmed) {
       const rows = (items: LocalSymbol[], kind: 'recent' | 'list') => items.map(row => ({
-        ...row, name: stockDisplayName(row.symbol, row.name), kind,
+        ...row, name: stockDisplayName(row.symbol, kind === 'list' && recentNeedsName(row) ? favoriteNames.get(row.symbol) ?? row.name : row.name), kind,
         badge: kind === 'recent' ? '最近' : [...(idle.names.get(row.symbol) ?? [])].join('、'),
       }));
       return [...rows(idle.recent, 'recent'), ...rows(idle.favorites, 'list'), ...(ipoExpanded ? ipoResults.slice(0, 3) : [])];
@@ -201,7 +219,7 @@ export function SymbolSearch({
     if (!ipoResults.some(item => item.symbol.toUpperCase() === upper) && !seen.has(upper) && isCanonicalSymbol(upper) && !/^\d+$/.test(upper))
       merged.push({ symbol: upper, name: '直接開啟代號', badge: isIndexSymbol(upper) ? '指數' : '代號', kind: 'direct' });
     return merged.slice(0, 20);
-  }, [trimmed, idle, localSymbols, remote, ipoResults, ipoExpanded]);
+  }, [trimmed, idle, localSymbols, remote, ipoResults, ipoExpanded, favoriteNames]);
   const currentRemote = remote?.query === trimmed ? remote : null;
   const pending = !!trimmed && !unsupportedMainlandSymbol(trimmed) && !currentRemote?.complete;
   const mayAutoSelect = (result: SearchResult) => result.kind !== 'direct';
@@ -323,7 +341,7 @@ export function SymbolSearch({
       </span>
       <span className="result-text">
         <b>{unlistedIpo(result) ? result.name : displayTicker(result.symbol)}</b>
-        <small>{unlistedIpo(result) ? '代號未定' : result.name}</small>
+        {!(result.kind === 'list' && recentNeedsName(result)) && <small>{unlistedIpo(result) ? '代號未定' : result.name}</small>}
       </span>
       <span className={result.kind === 'list' ? 'result-badge result-list-name' : 'result-badge'} title={result.kind === 'list' ? result.badge : undefined}>{result.badge}</span>
     </li>
@@ -376,7 +394,9 @@ export function SymbolSearch({
             {(trimmed ? results : results.slice(0, idle.recent.length)).map(option)}
           </ul>
           {!trimmed && !!idle.favorites.length && <>
-            <div className="search-section-title">自選</div>
+            <div className="search-section-title">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Star size={14} aria-hidden="true" /> 自選</span>
+            </div>
             <ul id={listId + '-favorites'} role="listbox" aria-label="自選股票">
               {results.slice(idle.recent.length, idle.recent.length + idle.favorites.length)
                 .map((row, i) => option(row, idle.recent.length + i))}

@@ -143,6 +143,25 @@ for (const delayed of [false, true]) {
   });
 }
 
+test('batch 44 distinguishes the earlier listed master from the OTC edition', async ({ page }) => {
+  await page.clock.install({ time: Date.parse('2026-12-30T17:00:00+08:00') });
+  await mockSite(page); await mockWarrantCalendar(page);
+  await page.route('**/report/warrants/*.json', route => {
+    const underlying = route.request().url().includes('2317.TW') ? '2317.TW' : '2330.TW';
+    return route.fulfill({ json: {
+      ...file(underlying, [warrant('066186', 'call', '2027-04-12')]),
+      asOf: { TWSE: underlying === '2330.TW' ? '2026-12-28' : '2026-12-29', TPEx: '2026-12-29' },
+    } });
+  });
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  const source = page.locator('.warrant-source');
+  await expect(source).toContainText('上市 2026-12-28 · 上櫃 2026-12-29');
+  await expect(source).toContainText('上市主檔尚未更新');
+  await page.goto('./?page=warrants&symbol=2317.TW');
+  await expect(source).toContainText('上市 2026-12-29 · 上櫃 2026-12-29');
+  await expect(source).not.toContainText('上市主檔尚未更新');
+});
+
 const BATCH24_DAY = '2026-12-22', BATCH24_CLOSE_DAY = '2026-12-21';
 const BATCH24_TIME = Date.parse(BATCH24_DAY + 'T13:00:00+08:00');
 const closeReport = (symbol = '2330.TW', asOf = BATCH24_CLOSE_DAY) => ({

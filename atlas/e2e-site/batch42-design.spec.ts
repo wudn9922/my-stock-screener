@@ -140,7 +140,7 @@ test('idle search shows personal suggestions before a collapsed IPO section; typ
   await page.getByRole('button', { name: '建立手動清單', exact: true }).click();
   await page.getByRole('textbox', { name: '手動清單名稱' }).fill('每日看盤');
   await page.getByRole('combobox', { name: '手動清單市場' }).selectOption('US');
-  await page.getByRole('textbox', { name: '手動清單股票' }).fill('AAPL,NVDA,MSFT,NVO,TSM,COST');
+  await page.getByRole('textbox', { name: '手動清單股票' }).fill('AAPL,NVDA,MSFT,NVO,COST,TSM');
   await page.getByRole('button', { name: '套用手動清單', exact: true }).click();
   await expect(page.getByRole('textbox', { name: '手動清單名稱' })).toHaveCount(0);
   const input = await openSearch(page);
@@ -154,6 +154,13 @@ test('idle search shows personal suggestions before a collapsed IPO section; typ
   await expect(favorites.locator('.lucide-star')).toHaveCount(5);
   await expect(favorites.getByText('每日看盤', { exact: true })).toHaveCount(5);
   await expect(favorites.locator('.lucide-clock')).toHaveCount(0);
+  const favoriteHeading = page.locator('.search-section-title').filter({ hasText: /^自選$/ });
+  await expect(favoriteHeading.locator('.lucide-star')).toBeVisible();
+  await expect(favoriteHeading.locator('.lucide-clock')).toHaveCount(0);
+  // AAPL is resolved by the shared stock directory; an unknown label may not repeat its ticker.
+  await expect(favorites.getByRole('option').filter({ hasText: 'AAPL' })).toContainText('Apple Inc.');
+  const withoutName = favorites.getByRole('option').filter({ hasText: 'COST' });
+  await expect(withoutName.locator('.result-text')).toHaveText('COST');
   await expect(page.getByRole('listbox', { name: '搜尋結果' }).getByRole('option')
     .filter({ hasText: '台積電' }).locator('.lucide-clock')).toBeVisible();
   const disclosure = page.getByRole('button', { name: '近期 IPO', exact: true });
