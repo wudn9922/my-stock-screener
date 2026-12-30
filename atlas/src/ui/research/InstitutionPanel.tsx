@@ -7,7 +7,6 @@ import {
   pct,
   Provenance,
   ReadingValue,
-  ResearchDisclosure,
   ResearchNote,
   Stat,
   Status,
@@ -20,12 +19,10 @@ const roles = {
 };
 export function InstitutionPanel({ symbol }: { symbol: string }) {
   return (
-    <ResearchDisclosure
-      key={symbol}
-      title="法人買賣超 · 法人買超日價格區間（估計）"
-    >
-      <InstitutionData symbol={symbol} />
-    </ResearchDisclosure>
+    <section key={symbol} className="card data-research" aria-label="法人買賣超">
+      <h3>法人買賣超</h3>
+      <div className="research-content"><InstitutionData symbol={symbol} /></div>
+    </section>
   );
 }
 function InstitutionData({ symbol }: { symbol: string }) {
@@ -50,7 +47,6 @@ function InstitutionData({ symbol }: { symbol: string }) {
   return (
     <>
       <Provenance data={data} />
-      {data.marketPriceSource && <Provenance data={data.marketPriceSource} />}
       <div className="research-controls">
         <label>
           法人
@@ -67,7 +63,6 @@ function InstitutionData({ symbol }: { symbol: string }) {
           </select>
         </label>
       </div>
-      <p className="source-note">股數以絕對值判斷單位：滿 1 張四捨五入至整張，不足 1 張以股顯示；估計與圖形仍使用原始股數。</p>
       <dl className="research-stats">
         <Stat label="資料日買進" value={amount(last?.[role].buy)} />
         <Stat label="資料日賣出" value={amount(last?.[role].sell)} />
@@ -101,6 +96,7 @@ function InstitutionData({ symbol }: { symbol: string }) {
         pointReading={pointReading}
         bars
       />
+      {data.marketPriceSource && <Provenance data={data.marketPriceSource} label="收盤價來源" />}
       <details>
         <summary>每日明細與法人分類</summary>
         <div className="research-table">
@@ -128,13 +124,13 @@ function InstitutionData({ symbol }: { symbol: string }) {
           </table>
         </div>
         <p className="source-note">
-          外資＝不含外資自營商之外陸資＋外資自營商；投信獨立；自營商＝自行買賣＋避險。各分項依官方股數核對合計，不由外資持股比率變動推算。淨額占量比優先使用同日官方成交股數，缺少時才採既有日K量。最新外資自營商淨額{" "}
+          滿 1 張四捨五入至整張，不足 1 張以股顯示；估計與圖形使用原始股數。外資＝不含外資自營商之外陸資＋外資自營商；投信獨立；自營商＝自行買賣＋避險。各分項依官方股數核對合計，不由外資持股比率變動推算。淨額占量比優先使用同日官方成交股數，缺少時才採既有日K量。最新外資自營商淨額{" "}
           {amount(last?.foreignDealer.net)}
           ，自營商自行買賣 {amount(last?.dealerOwn.net)}
           、避險 {amount(last?.dealerHedge.net)}。
         </p>
       </details>
-      <h3>法人買超日價格區間（估計）</h3>
+      <h4>法人買超日價格區間（估計）</h4>
       <label>
         估計窗口{" "}
         <select

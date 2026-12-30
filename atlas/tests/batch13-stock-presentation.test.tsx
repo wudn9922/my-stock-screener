@@ -6,7 +6,8 @@ import { StockHeaderSymbol, StockHeaderStar, StockHeaderShare } from '../src/ui/
 import { indexPreviewPriceFormat, indexPreviewVolumeFormat } from '../src/ui/MiniChart';
 import { ForeignPaneLegend } from '../src/ui/ForeignPaneLegend';
 import { showForeignFlow } from '../src/ui/ForeignFlowRegion';
-import { holdingAxisFormat, sparseHoldingScale } from '../src/ui/ForeignOwnershipTrend';
+import { sparseHoldingScale } from '../src/ui/ForeignOwnershipTrend';
+import { bandAxisFormat } from '../src/ui/ForeignPaneLegend';
 import { averageText, cagrText } from '../src/ui/financials/financialsView';
 import { SameTimeVolumePanel } from '../src/ui/research/SameTimeVolumePanel';
 import type { MarketDataProvider } from '../src/market-data/MarketDataProvider';
@@ -50,8 +51,8 @@ it('B25–26: distinguishes regular trading, a pending close and two verified al
 });
 
 it('B27: absolute holdings never borrow the signed flow formatter or a negative tick', () => {
-  expect(holdingAxisFormat.formatter(-500)).toBe('');
-  expect(holdingAxisFormat.formatter(17_489_871.123)).toBe('17,489,871');
+  expect(bandAxisFormat([], true).formatter(-500)).toBe('');
+  expect(bandAxisFormat([], true).formatter(17_489_871.123)).toBe('17,489,871');
   expect(sparseHoldingScale(() => ({ priceRange: { minValue: 0, maxValue: .3 } }))?.priceRange?.minValue).toBe(0);
 });
 

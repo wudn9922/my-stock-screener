@@ -552,6 +552,7 @@ class Storage:
         return commit
 
     def assemble(self, main, generated, dest):
+        from rankings import write_rankings  # Not at the top: q4-8k runs this file without its other neighbours.
         dest = Path(dest).resolve()
         if dest.exists():
             raise ValueError("Assembly destination must not exist")
@@ -563,11 +564,11 @@ class Storage:
             entries.update({p: e for p, e in overlay.items() if p.startswith("docs/")})
         dest.mkdir(parents=True)
         self.write_blobs(entries, dest, "docs/")
-        slices = write_stock_slices(dest / "report")
+        derived = write_stock_slices(dest / "report") + write_rankings(dest / "report")
         size = sum(p.stat().st_size for p in dest.rglob("*") if p.is_file())
         if size >= 1_000_000_000:
             raise ValueError(f"Pages artifact {size} bytes exceeds the 1 GB limit")
-        report = f"Pages: {len(entries) + slices} files, {size:,} bytes ({size / 2**20:.2f} MiB); limit 1,000,000,000 bytes"
+        report = f"Pages: {len(entries) + derived} files, {size:,} bytes ({size / 2**20:.2f} MiB); limit 1,000,000,000 bytes"
         print(report)
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:

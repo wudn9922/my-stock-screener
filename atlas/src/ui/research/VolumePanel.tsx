@@ -80,23 +80,8 @@ export function VolumeAnalysis({ data, confirmed = false }: { data: VolumeResear
             : "門檻範圍內";
   return (
     <>
-      <section className="volume-analysis-ratios" aria-label="上漲／下跌放量與縮量比例">
-        <VolumeRatios features={data.features}>
-          <p>
-            分母為有效上漲／下跌日；無有效上漲或下跌日為
-            N/A。放量／縮量只比較當日與前一個交易日的成交量；相同成交量不歸入任一類。
-          </p>
-          <p>
-            固定使用既有已收盤日
-            K；零量、缺值、停牌相鄰日、已知公司行動及未確認的大幅跳價不產生價量訊號。價格採來源拆股還原、未還原股息；成交量調整無法獨立核實，除權息／拆股仍可能影響比較。
-          </p>
-          {data.risks.map((risk) => (
-            <p key={risk}>{risk}</p>
-          ))}
-        </VolumeRatios>
-      </section>
       <section className="volume-analysis-anomaly" aria-label="異常量">
-        <h3>異常量</h3>
+        <h3>當天量能</h3>
         <dl className="research-stats">
           <Stat
             label="異常量 RVOL20"
@@ -109,6 +94,7 @@ export function VolumeAnalysis({ data, confirmed = false }: { data: VolumeResear
             </>}
           />
         </dl>
+        <ResearchNote title="調整門檻與計算方式">
         <div className="research-controls">
           <label>
             異常放量 RVOL ≥
@@ -141,9 +127,23 @@ export function VolumeAnalysis({ data, confirmed = false }: { data: VolumeResear
           </label>
         </div>
         {errors && <p className="research-error" id={feedbackId} role="alert">{errors}</p>}
-        <ResearchNote title="異常量計算說明">
           <p>異常量 RVOL20 比較當日前 20 個有效成交日均量，不含未來資料。</p>
         </ResearchNote>
+      </section>
+      <section className="volume-analysis-ratios" aria-label="上漲／下跌放量與縮量比例">
+        <VolumeRatios features={data.features}>
+          <p>
+            分母為有效上漲／下跌日；無有效上漲或下跌日為
+            N/A。放量／縮量只比較當日與前一個交易日的成交量；相同成交量不歸入任一類。
+          </p>
+          <p>
+            固定使用既有已收盤日
+            K；零量、缺值、停牌相鄰日、已知公司行動及未確認的大幅跳價不產生價量訊號。價格採來源拆股還原、未還原股息；成交量調整無法獨立核實，除權息／拆股仍可能影響比較。
+          </p>
+          {data.risks.map((risk) => (
+            <p key={risk}>{risk}</p>
+          ))}
+        </VolumeRatios>
       </section>
       <VolumeSource data={data} confirmedDay={confirmed ? data.latest.date : undefined} />
     </>

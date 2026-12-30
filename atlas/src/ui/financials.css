@@ -382,71 +382,8 @@
 .fin-metric {
   padding: 10px 14px 14px;
 }
-.fin-headline {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.fin-big {
-  font-size: 28px;
-  font-weight: 700;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
-}
-.fin-big-unit {
-  font-size: 13px;
-  color: var(--text-2);
-}
-.fin-period {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-}
-.fin-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-.fin-chip {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-2);
-  background: var(--surface-3);
-  white-space: nowrap;
-}
-.fin-chip.up {
-  color: var(--up-text);
-  background: var(--up-soft);
-}
-.fin-chip.down {
-  color: var(--down-text);
-  background: var(--down-soft);
-}
-.fin-chip.warn {
-  color: var(--warn);
-  background: var(--warn-soft);
-}
-.fin-chip.basis {
-  color: var(--text-3);
-  background: transparent;
-  border: 1px solid var(--border-strong);
-}
 .fin-sub {
   margin: 6px 0 0;
-  font-size: 12px;
-  color: var(--text-3);
-}
-.fin-chart-title {
-  margin: 12px 0 2px;
   font-size: 12px;
   color: var(--text-3);
 }
@@ -800,9 +737,6 @@
   }
   .fin-card-head {
     padding: 0 12px;
-  }
-  .fin-big {
-    font-size: 26px;
   }
 }
 .fin-quality-panel .fin-revisions-title {
@@ -1315,13 +1249,7 @@
 /* Keep the reading position below asynchronous Taiwan reports. These are
    minimums: zoomed text and disclosures opened by the reader may still grow. */
 .fin-monthly-card[data-reserve] {
-  min-block-size: 30.5rem;
-}
-.fin-report-skeleton {
-  margin: .75rem 1rem;
-  block-size: 7rem;
-  border-radius: var(--radius-sm);
-  background: linear-gradient(180deg, var(--surface-2), transparent);
+  min-block-size: 28rem;
 }
 
 /* Secondary financial controls use the same readable size and touch area. */
@@ -1360,7 +1288,9 @@
 
 /* -- Adjusted EPS and analyst estimates (US) */
 .fin-cards + .analyst-eps,
-.fin-table-card + .analyst-eps {
+.fin-table-card + .analyst-eps,
+.fin-folds + .analyst-eps,
+.fin-folds + .fin-monthly-card {
   margin-top: 14px;
 }
 .analyst-eps table {
@@ -1428,3 +1358,13 @@
 .analyst-eps .chip-def {
   margin: 10px 14px 12px;
 }
+
+/* 總覽: the key metrics take the whole row, so their tiles sit side by side instead of in one tall column. */
+.fin-folds-wide { grid-template-columns: minmax(0, 1fr); }
+.fin-monthly-card { padding: 12px 14px; }
+.fin-monthly-card > h2 { margin: 0; font-size: 15px; }
+.fin-monthly-card > p { margin: 6px 0; font-size: 14px; line-height: 1.6; }
+.fin-monthly-card > .fin-monthly-source { margin-bottom: 0; font-size: 12px; color: var(--text-3); }
+.fin-peers.research-disclosure { margin-top: 14px; }
+.fin-peers.research-disclosure > summary { display: flex; align-items: center; }
+.fin-peers.research-disclosure > summary > span { margin: 0 0 0 8px; }

@@ -10,6 +10,7 @@ import { useCompactLayout } from './useCompactLayout';
 import { TimeChart, type ChartLine, type ChartScale } from './rates/TimeChart';
 import { expiredWarningSummary } from './marketPresentation';
 import { RetailLeverageLine } from './RetailLeverageLine';
+import { HelpDisclosure } from './HelpDisclosure';
 import { SignalTile } from './SignalOverview';
 import { signalCardId } from './signalOverviewSlot';
 import './breakoutWarning.css';
@@ -252,18 +253,19 @@ export function WarningBody({ data, market, marketKey = market === data.markets.
       <div className="bw-score"><b>{status}</b>{activeCount > 0 && <span>{activeCount}／{methods.length} {countLabel}</span>}<span>日頻資料日 <MarketDate value={market.asOf} /></span></div>
       {!compact && retainedNotice && <p className="bw-retained">{retainedNotice}</p>}
       <p className="bw-purpose"><b>不是賣出訊號。</b>{v2
-        ? `全市場突破的成功率跌到自己近兩年最低一成時，之後大約 ${activeDays} 個交易日內，大盤較深回檔和轉成空頭走勢的比例較高；過了這段時間，就大致回到一般水準。融資與大盤跌幅只是背景資訊，不改變提醒等級。`
-        : '全市場突破的成功率跌到自己近兩年最低一成時，之後一段時間大盤出現較深回檔的比例較高；但回測中提醒之後的報酬並沒有比較差。'}</p>
+        ? `提醒之後大約 ${activeDays} 個交易日內，大盤較深回檔的比例較高，之後大致回到一般水準。`
+        : '提醒之後一段時間，大盤較深回檔的比例較高；但回測中報酬並沒有比較差。'}</p>
       {methods.map(([key, m]) => <MethodBlock key={key} methodKey={key} method={m} data={data} market={market}
         marketKey={marketKey} v2={v2} activeDays={activeDays} />)}
       {v2 && marketKey === 'tw' && <LongHistory market={market} />}
-      <div className="bw-notes">
+      <div className="bw-notes"><HelpDisclosure label="計算與資料說明">
+        <p>提醒：全市場突破的成功率跌到自己近兩年最低一成。{v2 && '提醒期內大盤轉成空頭走勢的比例也較高。融資與大盤跌幅只是背景資訊，不改變提醒等級。'}</p>
         {market.note && <p>{market.note}</p>}
         {market.liquidity && <p>{liquidityDescription(market.liquidity)}</p>}
         <p>達成率：訊號日落在參考日前 {p.windowDays - 1}～{p.observationDays} 個交易日、已滿 {p.observationDays} 日的突破，{p.observationDays} 日內最低價都守住才算成功（與突破卡片「固定五日守住」相同）；少於 {p.minSignals} 筆留空。分位：與自己過去 {p.percentileWindow} 個交易日相比（至少 {p.percentileMinValid} 個有效值），只用當日以前資料。</p>
         <p>是否偏低以未四捨五入的分位判定，顯示 P{p.lowPercentile} 時不一定偏低。{v2 && '提醒期另依最近一次提醒起算的交易日數判定。'}提醒間隔不到 {p.episodeGapDays} 個交易日的算同一次；最低價以提醒當天收盤為基準，看之後 {p.horizonDays} 個交易日。正值表示期間最低價仍高於起點。</p>
         <p>樣本少（2021 年起），提醒多集中在 2022 年空頭；歷史突破取自永久封存的股票，包含封存後下市的，但不含更早下市的，仍有存活者偏差。資料來自 GitHub 永久 K 線封存，通常比當日行情晚一個交易日。現行名單共 {market.stocks.toLocaleString('zh-TW')} 檔，成功讀取 {(market.stocks - market.failedStocks).toLocaleString('zh-TW')} 檔{market.failedStocks ? `，${market.failedStocks} 檔沒有可讀取的封存` : ''}。這裡統計可讀取的歷史封存，不要求資料日有成交；下方每週六更新的「全市場突破條件達成率」另採自己的週報資料日，市場寬度與週報都從現行名單中，只計資料日有有效日線且成交量大於零的股票。</p>
-      </div>
+      </HelpDisclosure></div>
     </div>}
   </>;
 }

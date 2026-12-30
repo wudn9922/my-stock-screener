@@ -169,7 +169,7 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   const chip = page.getByTestId('stock-volume-forecast');
   await expect(chip).toHaveAttribute('data-status','post_close');
   await expect(chip).toContainText('收盤量較昨 +100.0%');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const volume = page.getByRole('region', { name: '價量', exact: true });
   await expect(volume).toContainText('日 K 資料日 2026-11-05（已確認收盤）');
   await expect(volume).toContainText('6.17');
@@ -181,12 +181,14 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   await expect(allDay).not.toContainText('預估全日量');
   const anomaly = volume.getByRole('region', { name: '異常量' });
   await expect(anomaly).toBeVisible();
+  await anomaly.getByText('調整門檻與計算方式', { exact: true }).click();
   await expect(anomaly.getByLabel('異常放量門檻')).toBeVisible();
   const widths = await anomaly.evaluate(el => ({ own: el.clientWidth, parent: el.parentElement!.clientWidth, overflow: el.scrollWidth - el.clientWidth }));
   expect(widths.own).toBeGreaterThan(widths.parent * 0.8);
   expect(widths.overflow).toBeLessThanOrEqual(1);
   await info.attach('volume-controls-responsive.png', { body: await anomaly.screenshot(), contentType: 'image/png' });
 
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   await expect(page.getByTestId('research-return-range')).toHaveText('起點 2026/11/03 · 至 2026/11/05');
   await expect(page.locator('.analysis-caption')).toContainText('2 個共同交易日 · 藍：台積電／金：加權指數');

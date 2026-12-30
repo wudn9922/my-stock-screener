@@ -53,7 +53,7 @@ export function ChartDateJump({ enabled, onJump, onLocated }: {
         close();
         onLocated(outcome(target, date));
       }}>
-        <p>只定位目前週期已載入的 K 線。範圍內沒有該日期的 K 線時，定位至前一個可用日期。</p>
+        <p>只找目前已載入的 K 線；當天沒有就跳到前一個交易日。</p>
         <label>圖表日期
           <input type="date" value={date} onChange={event => { setDate(event.currentTarget.value); setResult(null); }} />
         </label>

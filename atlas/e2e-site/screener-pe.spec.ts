@@ -125,7 +125,7 @@ test('[VALUATION-BASIS] US TTM sign evidence agrees across filtering, chart and 
   await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toContainText('近四季 EPS 來源不一致');
   await expect(page.getByTestId('valuation').locator('div').filter({ hasText: 'TTM' }).locator('dd')).toHaveText('—');
 
-  await page.goto('./?page=financials&symbol=FLY');
+  await page.goto('./?page=financials&symbol=FLY&part=valuation');
   const river = page.locator('details[data-group="pe-river"] > summary');
   await expect(river).toContainText('近四季本益比：—（近四季 EPS 來源不一致）');
 });
