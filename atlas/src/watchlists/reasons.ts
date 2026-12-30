@@ -5,7 +5,7 @@ import type { GroupItem } from '../report/schema';
 import type { SavedWatchlist, WatchlistVisit } from './model';
 import { activeChips, applyFilters, formatAmount, qualityLabel, recentExcludedEps, epsAccelStatus, epsStreak, filterAvailability, gateTally, growthRecordFor, maDeviation, parseFilters, removeFilter, screenerMa, type FilterChip, type FilterContext, type FilterState } from '../pages/screenerFilters';
 import { screenerPeValue } from '../fundamentals/peFigures';
-import { formatMarketVolume, formatPercent } from '../ui/format';
+import { formatMarketVolume, formatPercent, formatRatio } from '../ui/format';
 
 export interface ChangeReason {
   title: string;
@@ -44,8 +44,10 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
   if (chip.id === 'rng') return `20 日區間寬度 ${number(metrics?.range20, '%')}`;
   if (chip.id === 'pe') {
     const figures = context.pe?.[item.symbol];
+    const value = screenerPeValue(figures);
+    const shown = context.market === 'TW' && value != null ? formatRatio(value).replace(/\.0$/, '') + ' 倍' : number(value, ' 倍');
     return figures?.peTtmLoss ? '近四季虧損，本益比不適用'
-      : figures?.peTtmMissing ? figures.reason ?? '近四季 EPS 資料不足' : `本益比 ${number(screenerPeValue(figures), ' 倍')}`;
+      : figures?.peTtmMissing ? figures.reason ?? '近四季 EPS 資料不足' : `本益比 ${shown}`;
   }
   if (chip.id === 'insider' && state.insider) {
     const status = insiderConditionStatus(context.insiderBuys, item.symbol, state.insider);
