@@ -310,7 +310,7 @@ async function batch44Spread(page: Page) {
   await page.clock.setFixedTime(new Date('2027-01-05T09:00:00Z'));
   await bondSources(page);
   const data = JSON.parse(history);
-  const days = Array.from({ length: 262 }, (_, i) => new Date(Date.UTC(2022, 0, 3 + i * 7)).toISOString().slice(0, 10));
+  const days = Array.from({ length: 158 }, (_, i) => new Date(Date.UTC(2022, 0, 3 + i * 7)).toISOString().slice(0, 10));
   data.asOf = days.at(-1);
   data.weekly = {
     dates: days,
