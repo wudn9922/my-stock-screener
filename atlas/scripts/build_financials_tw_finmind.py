@@ -1236,6 +1236,8 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, intere
                 # A later FinMind read must retain not just the 41101 amount but
                 # the original filing/column that documents its IFRS 17 basis.
                 item["extra"]["insuranceRevenueProof"] = copy.deepcopy(original_revenue)
+                if stored_period["extra"].get("yearBasis"):
+                    item["extra"]["yearBasis"] = dict(stored_period["extra"]["yearBasis"])
             if mops_values:
                 item["values"].update(mops_values)
                 if item["src"] != "mops":

@@ -131,7 +131,7 @@ export function buildView(
         window,
         latestIndex,
         yoy: latestIndex === null ? null : changes[latestIndex]!,
-        cagr: ratio ? null : windowCagr(comparable, ends, window, kind === 'quarterly' ? quarters : undefined, id),
+        cagr: ratio ? null : windowCagr(comparable, ends, window, kind === 'quarterly' ? quarters : undefined, id, ctx.series),
         average: ratio ? windowAverage(values, window) : null,
       };
     }
