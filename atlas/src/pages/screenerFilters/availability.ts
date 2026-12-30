@@ -109,7 +109,7 @@ export function filterAvailability(items: readonly GroupItem[], context: FilterC
           : '這個群組的股票沒有可用的本益比河流',
     eps: fundamentals((record) => someNumber(record.epsYoY, record.epsTurnQ)),
     rev: fundamentals((record) => someNumber(record.revYoY)),
-    insiderCluster: insiderBuysUnavailable(context),
+    insider: insiderBuysUnavailable(context),
     kp: chartPatternsUnavailable(context),
     mrev: context.market !== 'TW' ? '美股不適用' : context.monthlyRevenue === undefined ? '月營收資料載入中…' : !context.monthlyRevenue ? '月營收資料尚未產生或暫時無法取得' : items.some(item => monthlyYoYs(context.monthlyRevenue, item.symbol, 12).some(v => v !== null)) ? null : '此群組沒有可用月營收年增率',
     mrev3: context.market !== 'TW' ? '美股不適用' : context.monthlyRevenue === undefined ? '月營收資料載入中…' : !context.monthlyRevenue ? '月營收資料尚未產生或暫時無法取得' : items.some(item => context.monthlyRevenue?.items[item.symbol]?.yoy3 != null) ? null : '此群組沒有可用近三月累計營收年增率',
@@ -131,14 +131,14 @@ export function trendFlagUnavailable(flag: TrendFlag, availability: FilterAvaila
 }
 
 export function insiderBuysUnavailable(context: Pick<FilterContext, 'market' | 'insiderBuys'>): string | null {
-  if (context.market !== 'US') return '內部人集體買進條件僅適用美股';
+  if (context.market !== 'US') return '內部人買進條件僅適用美股';
   if (context.insiderBuys === undefined) return '內部人買進資料載入中…';
   if (!context.insiderBuys) return 'SEC 內部人買進資料尚未產生或暫時無法取得';
   if (canFilterInsiderBuys(context.insiderBuys)) return null;
   const reason = context.insiderBuys.filterCoverage?.reason;
-  if (reason === 'index-gap') return 'SEC 每日申報索引尚有缺日，暫停集體買進篩選';
-  if (reason === 'filing-limit') return 'SEC 未核實申報過多，暫停集體買進篩選';
-  return 'SEC 內部人申報尚未齊備，暫停集體買進篩選';
+  if (reason === 'index-gap') return 'SEC 每日申報索引尚有缺日，暫停內部人買進篩選';
+  if (reason === 'filing-limit') return 'SEC 未核實申報過多，暫停內部人買進篩選';
+  return 'SEC 內部人申報尚未齊備，暫停內部人買進篩選';
 }
 
 export function chartPatternsUnavailable(context: Pick<FilterContext, 'market' | 'chartPatterns'>): string | null {

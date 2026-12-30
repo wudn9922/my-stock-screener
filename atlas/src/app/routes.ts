@@ -10,10 +10,11 @@ import type { Timeframe } from '../market-data/MarketDataProvider';
  * `?page=markets&market=tw`, `?page=world` (US Treasuries and rates, the default; aliases `?page=rates`, `?page=bonds`,
  * old `&view=rates`), `?page=world&view=indices` (world indices),
  * `?page=themes&theme=ai-chips` (`&market=tw` for the Taiwan themes; the US ones are the default; `&v=map` for the heatmap view), `?page=screener&market=us` or `?page=screener&group=tw_g1`, `?page=chart&symbol=2330.TW&tf=1D`, `?page=console&view=status` (a 我的 sub-view),
+ * `?page=rankings` (Taiwan foreign holdings; `&market=us` for US insider purchases),
  * `?page=financials&symbol=AAPL&p=q` (not in the bottom bar; opened from the chart header). Legacy report links (`?symbol=…&tf=…`) open the chart.
  * LINE LIFF wraps the original path and query in `liff.state`, which is unwrapped first.
  */
-export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants', 'mexc'] as const;
+export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'rankings', 'warrants', 'mexc'] as const;
 export type Page = (typeof PAGES)[number];
 
 /** 我的 sub-views (`?page=console&view=status`); desktop presents the corresponding settings as tabs. */
@@ -30,6 +31,8 @@ export type Route =
   | { page: 'world'; view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds' }
   /** `market` is only present for Taiwan (`'tw'`); omitted means the US themes. `v: 'map'` shows the heatmap; omitted means the list. */
   | { page: 'themes'; theme?: string; market?: 'tw'; v?: 'map' }
+  /** Taiwan foreign holdings; `'us'` shows US insider purchases. */
+  | { page: 'rankings'; market?: 'us' }
   /** `view: 'near'` is the 快突破 list; it keeps only the market. */
   | { page: 'screener'; market?: 'tw' | 'us'; group?: string; f?: string; view?: 'near' }
   | { page: 'console'; view?: ConsoleView }
@@ -68,6 +71,8 @@ const pageAliases: Record<string, Page> = {
   chart: 'chart',
   financials: 'financials',
   financial: 'financials',
+  rankings: 'rankings',
+  ranking: 'rankings',
   warrants: 'warrants',
   mexc: 'mexc',
 };
@@ -103,6 +108,7 @@ export function defaultRoute(page: Page): Route {
       return { page };
     case 'financials':
     case 'mexc':
+    case 'rankings':
     case 'warrants':
       return { page };
   }
@@ -212,6 +218,8 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
     // US rates (including the old `view=rates`) remains the default `{ page: 'world' }`.
     const view = resolved?.page === 'world' && resolved.view ? resolved.view : params.get('view')?.trim().toLowerCase();
     route = view === 'indices' || view === 'commodities' || view === 'fx' || view === 'jp-bonds' ? { page, view } : { page };
+  } else if (page === 'rankings') {
+    route = { page, ...(params.get('market')?.trim().toLowerCase() === 'us' ? { market: 'us' as const } : {}) };
   } else if (page === 'warrants') {
     route = { page, ...(symbol && /^(?:[0-9]{4,6}[A-Z]?\.TWO?|\^[A-Z0-9]{1,12}|IX[0-9]{4})$/.test(symbol) ? { symbol } : {}) };
   } else if (page === 'financials') {
@@ -260,6 +268,7 @@ export function serializeRoute(route: Route): string {
       }
     }
   }
+  if (route.page === 'rankings' && route.market) params.set('market', route.market);
   if (route.page === 'warrants' && route.symbol) params.set('symbol', route.symbol);
   if (route.page === 'financials') {
     if (route.symbol) params.set('symbol', route.symbol);

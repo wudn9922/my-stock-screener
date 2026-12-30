@@ -108,6 +108,7 @@
     "push-chart-navigation.spec.ts",
     "network-boundary.spec.ts",
     "insider-buys.spec.ts",
+    "rankings.spec.ts",
     "chart-patterns.spec.ts",
     "near-breakouts.spec.ts",
     "analyst-eps.spec.ts"
