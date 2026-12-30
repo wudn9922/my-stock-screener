@@ -1,3 +1,4 @@
+import { captureBatch45, fixedBatch45Phone } from './batch45-market-card-fixture';
 import { inspectCandle } from '../e2e-support/inspect-candle';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
@@ -222,4 +223,17 @@ test('the administrator console index editor uses the same index_configs set and
   await expect(chips(page)).toHaveText(['SMA 10']);
   await page.waitForTimeout(1500);
   expect(cloud.writes).toHaveLength(1);
+});
+
+test('a single-MA market card shows the reported position', async ({ page }, info) => {
+  await fixedBatch45Phone(page, info);
+  const report = buildReport(1);
+  const market = (report.markets as { key: string; indices: { name: string }[] }[]).find(item => item.key === 'jp')!;
+  const index = market.indices[0]!;
+  Object.assign(index, { asOf: '2026-12-30', close: 61_060.46, maList: [24], maValues: { 24: 60_000 }, score: 1, scoreMax: 1, scoreLabel: '看多' });
+  await mockSite(page, { report });
+  await page.goto('./?page=markets&market=jp');
+  const card = page.getByRole('article', { name: index.name, exact: true });
+  await expect(card.locator('.index-score')).toContainText('均線 MA24：在上方');
+  await captureBatch45(card, page, info, 'single-ma');
 });

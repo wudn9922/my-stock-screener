@@ -1,3 +1,4 @@
+import { captureBatch45, fixedBatch45Phone } from './batch45-market-card-fixture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
@@ -151,4 +152,18 @@ test('margin temperature retains a selected date across ranges and resets exclud
   await expectSelection(2, 2, 6, 888, false);
   await range.selectOption('10y');
   await expectSelection(4, 4, 6, 888, false);
+});
+
+test('the margin temperature card distinguishes a cold balance from the heat percentile', async ({ page }, info) => {
+  await fixedBatch45Phone(page, info);
+  await mockSite(page);
+  const latest = { date: '2026-12-29', close: 39_075.91, pct: 76.1, mdd: -32.5, hot: false, cold: true };
+  await page.route('**/report/margin-temperature.json', route => route.fulfill({
+    json: { version: 1, asOf: latest.date, provisional: false, scope: 'TWSE listed', latest, rows: [latest] },
+  }));
+  await page.goto('./?page=markets&market=tw');
+  const card = page.getByTestId('margin-temperature-card');
+  await expect(card.locator('.mt-status-tags')).toContainText('過冷提醒');
+  await expect(card.locator('.mt-gauge-head b')).toHaveText(['76.1%', '-32.5%']);
+  await captureBatch45(card, page, info, 'margin-cold');
 });

@@ -1,3 +1,4 @@
+import { captureBatch45, fixedBatch45Phone } from './batch45-market-card-fixture';
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
@@ -190,4 +191,21 @@ test('historical breadth date selection exposes each moving average sample size'
   await expect(card.locator('[aria-live="polite"]')).toContainText('（189／450 檔）');
   await expect(card.locator('[aria-live="polite"]')).toContainText('站上均線檔數／當日有成交且具足夠日 K 的可計算檔數');
   expect(await card.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+});
+
+test('a finished breadth signal and a still-held signal show their plan on market overview', async ({ page }, info) => {
+  await fixedBatch45Phone(page, info);
+  const signal = breadthSignalsFixture('target');
+  const exit = signal.markets.us.lowSignal.indices[0]!;
+  signal.markets.us.lowSignal.indices[0] = { ...exit, trade: { ...exit.trade!, daysHeld: 24, expires: null } };
+  signal.markets.us.lowSignal.indices.push(signalIndex('active', '^DJI', '道瓊工業指數'));
+  await mockSite(page);
+  await page.route('**/report/breadth.json', route => route.fulfill({ json: breadthFixture() }));
+  await page.route('**/report/breadth-signals.json', route => route.fulfill({ json: signal }));
+  await page.goto('./?page=markets&market=us');
+  const finished = page.getByRole('article', { name: 'S&P 500抓低點訊號' });
+  const active = page.getByRole('article', { name: '道瓊工業指數抓低點訊號' });
+  await expect(finished.getByText('已停利', { exact: true })).toBeVisible();
+  await expect(active.getByText('持有中', { exact: true })).toBeVisible();
+  await captureBatch45(finished, page, info, 'breadth-exit');
 });
