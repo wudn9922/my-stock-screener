@@ -35,7 +35,7 @@ export function maBarScale(items: readonly GroupItem[]) {
 function MaBar({ distance, period, scale = 20 }: { distance: number | null; period?: number; scale?: number }) {
   const width = distance === null ? 0 : (Math.min(Math.abs(distance), scale) / scale) * 50;
   return (
-    <span className={`row-ma-bar ${toneClass(distance)}`} aria-hidden="true">
+    <span className={`row-ma-bar ${toneClass(distance, 1)}`} aria-hidden="true">
       <span className="ma-bar-track">
         <span className="ma-bar-fill" style={{ width: `${width}%` }} />
       </span>
@@ -180,7 +180,7 @@ export function Row({
         ))}
         {compact && !shownPills.length && <MaBar distance={distances[0]?.distance ?? null} scale={barScale} period={cards ? distances[0]?.period : undefined} />}
         {compact && distances.map(({ period, distance }) => (
-          <span key={period} aria-hidden={cardLink || undefined} className={`ma-pill ${toneClass(distance)}`} title={`收盤相對 MA${period} 的乖離`}>
+          <span key={period} aria-hidden={cardLink || undefined} className={`ma-pill ${toneClass(distance, 1)}`} title={`收盤相對 MA${period} 的乖離`}>
             {cards ? '距 ' : ''}MA{period} {distance === null ? '—' : formatPercent(distance, 1)}
           </span>
         ))}

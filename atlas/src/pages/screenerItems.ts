@@ -221,16 +221,16 @@ export function metricPill(
     case 'ema20': {
       const reference = fixedMAs ? screenerMa(item, fixedMAs) : { distance: m?.ema20 ?? null, label: 'EMA20' };
       if (reference.distance === null) return null;
-      return { text: `${reference.label} ${formatPercent(reference.distance, 1)}`, title: `收盤相對 ${reference.label} 的乖離`, tone: toneClass(reference.distance) };
+      return { text: `${reference.label} ${formatPercent(reference.distance, 1)}`, title: `收盤相對 ${reference.label} 的乖離`, tone: toneClass(reference.distance, 1) };
     }
     case 'ma50': {
       const distance = maDeviation(item, 50);
       if (distance === null) return null;
-      return { text: `MA50 ${formatPercent(distance, 1)}`, title: '收盤相對 MA50 的乖離', tone: toneClass(distance) };
+      return { text: `MA50 ${formatPercent(distance, 1)}`, title: '收盤相對 MA50 的乖離', tone: toneClass(distance, 1) };
     }
     case 'r21':
       if (m?.r21 == null) return null;
-      return { text: `${MONTH_RETURN} ${formatPercent(m.r21, 1)}`, title: MONTH_RETURN_PERIOD, tone: toneClass(m.r21) };
+      return { text: `${MONTH_RETURN} ${formatPercent(m.r21, 1)}`, title: MONTH_RETURN_PERIOD, tone: toneClass(m.r21, 1) };
     case 'eps':
     case 'rev':
     case 'epsY':

@@ -4,7 +4,7 @@ import { touchSequence } from '../e2e-support/candle-touch';
 import { indexCharts } from '../e2e-support/index-chart-fixture';
 import { settleLayout } from './layout';
 import { archives } from './archive-fixture';
-import { dailyBars, mockSite } from './mocks';
+import { buildReport, dailyBars, mockSite } from './mocks';
 
 const frames = (page: Page) => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
@@ -167,4 +167,27 @@ test('NVDA daily right-edge tick never prints a clipped year at phone and deskto
     const { ticks, width } = await measured();
     return ticks.filter(tick => tick.left < width && tick.right > width + 0.1).map(tick => tick.label);
   }).toEqual([]);
+});
+
+test('index MA chips are neutral only when their displayed percent rounds to zero', async ({ page }) => {
+  const report = buildReport(3);
+  const tw = (report.markets as { key: string; indices: { close: number; maList: number[]; maValues: Record<number, number> }[] }[])
+    .find(market => market.key === 'tw')!;
+  const index = tw.indices[0]!;
+  index.maList = [23, 29, 61];
+  index.maValues = {
+    23: index.close / (1 - 0.0004),
+    29: index.close / (1 + 0.0004),
+    61: index.close / (1 + 0.001),
+  };
+  await mockSite(page, { report });
+  await page.goto('./?page=markets&market=tw');
+  const card = page.getByRole('article', { name: '台灣加權指數', exact: true });
+  const chip = (period: number) => card.locator('.ma-chip').filter({ hasText: new RegExp('MA' + period + '\\b') }).locator('em');
+  await expect(chip(23)).toHaveText('0.0%');
+  await expect(chip(23)).toHaveClass('flat');
+  await expect(chip(29)).toHaveText('0.0%');
+  await expect(chip(29)).toHaveClass('flat');
+  await expect(chip(61)).toHaveText('+0.1%');
+  await expect(chip(61)).toHaveClass('up');
 });

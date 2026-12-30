@@ -104,7 +104,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
                 <span key={period} className="ma-chip">
                   <i style={{ background: indicatorColors[i % indicatorColors.length] }} aria-hidden="true" />
                   <span className="ma-chip-label"><span className="ma-chip-prefix">距 </span>MA{period}</span>
-                  {distance !== null && <em className={toneClass(distance)}>{formatPercent(distance, 1)}</em>}
+                  {distance !== null && <em className={toneClass(distance, 1)}>{formatPercent(distance, 1)}</em>}
                 </span>
               );
             })
