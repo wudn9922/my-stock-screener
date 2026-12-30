@@ -52,6 +52,8 @@ test('the dividend note closes on a press anywhere on the chart, which does noth
   await note.click();
   await expect(note).toBeVisible();
   await closesByPressingTheChart(page, note);
+  // A mouse resting on the chart shows the ordinary crosshair; once it leaves, nothing stays pinned.
+  if (!test.info().project.use.hasTouch) await page.mouse.move(1, 1);
   await expect(page.getByTestId('chart')).not.toHaveAttribute('data-inspecting');
   // The press that closed it is used up; the next one reaches the chart as usual.
   await page.waitForTimeout(500);
