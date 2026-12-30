@@ -45,6 +45,15 @@ describe('automatic stop', () => {
     expect(stop(flat(30, { 20: { low: 96 } }), { drawn: { swingLow: 95 } })).toMatchObject({ rule: 'swingLow', price: '95', reason: '圖上水平線' });
     expect(stop(flat(30, { 28: { low: 97 } }), { drawn: { boxBottom: 94 } })).toMatchObject({ rule: 'boxBottom', price: '94' });
   });
+  it('short: every rule mirrored above the entry', () => {
+    const short = (bars: Bar[], options: Partial<AutoStopOptions> = {}) => stop(bars, { side: 'short', ...options });
+    expect(short(flat(), { entry: '98' })).toMatchObject({ rule: 'breakout', level: 99, price: '100.485', reason: expect.stringContaining('跌破') });
+    expect(short(flat(), { ma: { value: 101, label: 'EMA 20' } })).toMatchObject({ rule: 'ma', price: '102.515' });
+    expect(short(flat(), { ma: { value: 99.5, label: 'EMA 20' } })).not.toMatchObject({ rule: 'ma' });
+    expect(short(flat(30, { 20: { high: 104 } }))).toMatchObject({ rule: 'swingLow', price: '104', reason: '最近的波段高點' });
+    expect(short(flat(30, { 28: { high: 103 } }))).toMatchObject({ rule: 'boxBottom', price: '103', reason: '近 20 日最高價' });
+    expect(short(flat(), { entry: '100.5' })).toMatchObject({ rule: 'atr', price: '104.5', reason: expect.stringContaining('加 2 倍 ATR') });
+  });
   it('rounds down to a Taiwan tick', () => {
     expect(stop(flat(), { ma: { value: 99, label: 'EMA 20' }, tickRule: 'tw-stock' })).toMatchObject({ price: '97.5' });
   });

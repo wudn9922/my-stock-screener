@@ -58,6 +58,8 @@
   color: var(--position-short);
 }
 .mexc-futures { margin: 0 0 10px; padding: 0; border: 0; }
+/* Title, note and time share one line on a phone, so two whole contracts stay above the navigation. */
+.mexc-futures header { gap: 0 8px; margin-bottom: 4px; }
 .mexc-futures header small { font-size: 10px; }
 .mexc-futures > p { margin: 4px 0; font-size: 11px; }
 .mexc-futures-positions { grid-template-columns: minmax(0, 1fr); gap: 4px; }
@@ -92,3 +94,6 @@
 .mexc-position-grid { line-height: 1.15; }
 /* Keep five normal positions above the navigation even at a 664px viewport. */
 .mexc-futures article { padding: 4px 8px; }
+.mexc-futures .mexc-position-entry { margin: 3px 0 0; font-size: 11px; line-height: 1.2; color: var(--text-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.mexc-position-entry b { color: var(--text); font-weight: 650; }
+.mexc-position-entry small { font-size: 9px; }

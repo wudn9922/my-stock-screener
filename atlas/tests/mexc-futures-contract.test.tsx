@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { validateMexcFutures } from '../../supabase/functions/user-settings/mexcFuturesContract';
 import { MexcFuturesPanel, futuresReturn } from '../src/holdings/MexcFuturesPanel';
-import { completePositions } from '../src/holdings/mexcPositions';
+import { completePositions, contractSize } from '../src/holdings/mexcPositions';
 import { parseMexcCatalog } from '../src/holdings/mexcCatalog';
 
 const sample = () => ({
@@ -121,4 +121,18 @@ describe('positions the exchange answered only in part', () => {
       contractSizes: { TSTOCK_USDT: '0.1', BTC_USDT: 0.0001, ETH_USDT: '-1', SOL_USDT: '0' } }, Date.parse('2026-12-25T12:00:00Z'));
     expect([...catalog!.contractSizes]).toEqual([['TSTOCK_USDT', '0.1']]);
   });
+});
+
+it('shows the entry amount and the margin apart in the compact row, and never guesses an unknown size', () => {
+  const text = (futures: ReturnType<typeof sample>) => renderToStaticMarkup(<MexcFuturesPanel futures={futures} />).replace(/<[^>]+>/g, '');
+  const data = sample();
+  data.positions[0]!.size = '0.002';
+  expect(text(data)).toContain('進場金額 120.00，其中保證金 20.00 USDT');
+  expect(text({ ...data, positions: [{ ...data.positions[0]!, size: null as never }] })).toContain('進場金額 —，其中保證金 20.00 USDT');
+});
+it('finds the coins in one contract from the position, else from the catalogue', () => {
+  const position = { symbol: 'BTC_USDT', size: '0.0005', contracts: '5' };
+  expect(contractSize(position)).toBe('0.0001');
+  expect(contractSize({ ...position, size: null }, new Map([['BTC_USDT', '0.0001']]))).toBe('0.0001');
+  expect(contractSize({ ...position, size: null })).toBeNull();
 });

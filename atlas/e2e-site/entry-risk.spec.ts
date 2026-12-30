@@ -10,11 +10,16 @@ const suggested: unknown = JSON.parse(readFileSync(new URL('../tests/fixtures/ma
 
 const plan = (page: Page) => page.getByRole('region', { name: '進場計畫' });
 const row = (page: Page, label: string) => plan(page).locator('dl > div').filter({ has: page.getByText(label, { exact: true }) });
+const tool = (page: Page) => page.getByRole('dialog', { name: /進場模擬計算器/ });
+const openWindow = async (page: Page) => {
+  await page.getByRole('button', { name: '進場模擬計算器', exact: true }).click();
+  await expect(tool(page)).toBeVisible();
+};
 async function openTool(page: Page, symbol: string) {
   await page.goto(`./?page=chart&symbol=${symbol}&tf=1D&view=research`);
-  await page.getByText('進場模擬計算器', { exact: true }).click();
+  await openWindow(page);
 }
-const adjust = (page: Page) => page.locator('.risk-entry').getByText('調整條件', { exact: true }).click();
+const adjust = (page: Page) => tool(page).getByText('調整條件', { exact: true }).click();
 
 test('訪客：打開就有進場價與停損價，只需填一次總資金；改過的數字可一鍵回到自動值', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-10-09T06:00:00Z'));
@@ -33,7 +38,7 @@ test('訪客：打開就有進場價與停損價，只需填一次總資金；�
   await expect(row(page, '投入金額')).toContainText('19,219.20 USD');
   await expect(row(page, '打到停損會虧')).toContainText('997.44 USD');
   await expect(row(page, '2R 參考價')).toContainText('110');
-  await expect(page.locator('.risk-entry')).toContainText('5,792.64 USD');
+  await expect(tool(page)).toContainText('5,792.64 USD');
   await expect(page.getByRole('button',{name:/加碼|下單/})).toHaveCount(0);
   await page.getByLabel('停損價').fill('100');
   await expect(row(page, '可買')).toHaveCount(0);
@@ -44,12 +49,11 @@ test('訪客：打開就有進場價與停損價，只需填一次總資金；�
   await expect(page.getByLabel('總資金（USD）')).toHaveValue('100000');
 });
 
-test('2330: folding the calculator keeps the draft; a guest reload keeps nothing', async ({ page }) => {
+test('2330: closing the window by button, Esc or a tap outside keeps the draft; a guest reload keeps nothing', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-10-09T06:00:00Z'));
   await mockSite(page);
   await archives(page, ['2330.TW']);
   await openTool(page, '2330.TW');
-  const toggle = page.getByText('進場模擬計算器', { exact: true });
   const capital = page.getByLabel('總資金（TWD）'), entry = page.getByLabel('進場價');
   await capital.fill('10000000');
   await adjust(page);
@@ -58,14 +62,24 @@ test('2330: folding the calculator keeps the draft; a guest reload keeps nothing
   await page.getByLabel('均線價位').fill('2000');
   await expect(row(page, '停損價')).toContainText('1,970');
   await expect(row(page, '可買')).toContainText('1 張（1,000 股）');
-  await toggle.click();
-  await expect(plan(page)).toBeHidden();
-  await toggle.click();
-  await expect(capital).toHaveValue('10000000');
-  await expect(entry).toHaveValue('2010');
+  const close: (() => Promise<void>)[] = [
+    () => tool(page).getByRole('button', { name: '關閉計算器' }).click(),
+    () => page.keyboard.press('Escape'),
+    () => page.mouse.click(5, 5),
+  ];
+  for (const leave of close) {
+    await leave();
+    await expect(plan(page)).toBeHidden();
+    // Still the same stock page, with the keyboard back on the button that opened the window.
+    await expect(page).toHaveURL(/symbol=2330\.TW.*view=research/);
+    await expect(page.getByRole('button', { name: '進場模擬計算器', exact: true })).toBeFocused();
+    await openWindow(page);
+    await expect(capital).toHaveValue('10000000');
+    await expect(entry).toHaveValue('2010');
+  }
   await expect(row(page, '可買')).toContainText('1 張（1,000 股）');
   await page.reload();
-  await toggle.click();
+  await openWindow(page);
   await expect(capital).toHaveValue('');
   await adjust(page);
   await expect(page.getByLabel('停損方式')).toHaveValue('auto');
@@ -96,7 +110,7 @@ test('研究頁：收盤價自動帶入，整張買不起時改零股並說明',
   });
   await openTool(page, '2330.TW');
   await expect(row(page, '進場價')).toContainText('10/08 收盤價');
-  await expect(page.locator('.risk-entry')).toContainText('日 K 到 10/08');
+  await expect(tool(page)).toContainText('日 K 到 10/08');
   await adjust(page);
   const ma = page.getByLabel('日均線');
   await expect(ma.locator('option:checked')).toHaveText(/EMA 20（圖表預設/);
@@ -178,13 +192,13 @@ test('擁有者的台股：不用輸入就用永豐總資金算出完整計畫�
   await expect(row(page, '總資金')).toContainText('300,000 TWD');
   await expect(row(page, '總資金')).toContainText('凱基證券 · 估算（沒有連結對帳單');
   await page.reload();
-  await page.getByText('進場模擬計算器', { exact: true }).click();
+  await openWindow(page);
   await expect(row(page, '總資金')).toContainText('300,000 TWD');
   await adjust(page);
   await sources.selectOption('manual');
   await page.getByLabel('總資金（TWD）').fill('500000');
   await page.reload();
-  await page.getByText('進場模擬計算器', { exact: true }).click();
+  await openWindow(page);
   await expect(page.getByLabel('總資金（TWD）')).toHaveValue('500000');
   await page.getByRole('button', { name: '全部回到自動值' }).click();
   await expect(row(page, '總資金')).toContainText('1,020,000 TWD');
@@ -212,7 +226,7 @@ test('擁有者的美股：國泰沒有現金起點時說明原因，改用以�
   await openTool(page, 'AAPL');
   await expect(row(page, '總資金')).toContainText('9,900.00 USD');
   await expect(row(page, '總資金')).toContainText('MEXC · 估算（1 USDT ＝ 0.9900 USD');
-  await expect(page.locator('.risk-entry')).toContainText('國泰證券：尚未設定券商現金起點');
+  await expect(tool(page)).toContainText('國泰證券：尚未設定券商現金起點');
   await expect(row(page, '可買')).toContainText('股');
   await adjust(page);
   await expect(page.getByLabel('總資金來源').getByRole('option', { name: /國泰證券（無法使用）/ })).toHaveJSProperty('disabled', true);

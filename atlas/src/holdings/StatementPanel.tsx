@@ -99,8 +99,8 @@ export function StatementPanel({ accountId, status, result, onChanged }: {
       <h3>Email 對帳單同步 · {brokerName(link.broker)} {marketLabel(link.market)}</h3>
       <p className="holdings-muted">
         {link.broker === 'sinopac'
-          ? '每天由 Gmail 自動送出券商 PDF 對帳單：成交加減到這個帳戶，報告附的庫存會把股數校正成券商的數字（含配股），不在庫存裡的股票會移除。'
-          : '每天由 Gmail 自動送出券商 PDF 對帳單，讀到的買賣會加減到這個帳戶；配股、分割等請用「修正持股」調整。'}
+          ? '每天自動讀 Gmail 裡的券商對帳單，成交會加減到這個帳戶；股數以對帳單庫存為準，不在庫存裡的股票會移除。'
+          : '每天自動讀 Gmail 裡的券商對帳單，買賣會加減到這個帳戶；配股、分割請用「修正持股」。'}
       </p>
       <p role="status">{link.pending ? `${link.pending} 筆成交待套用` : '沒有待套用的成交'}</p>
       {error && <p role="alert">{error}</p>}

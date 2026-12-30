@@ -1,6 +1,8 @@
 import type { MexcFutures } from '../../../supabase/functions/user-settings/mexcFuturesContract';
 import { Money, decimalText } from './model';
 
+export type MexcPosition = Extract<MexcFutures, { status: 'ok' }>['positions'][number];
+
 /** Fill what the exchange did not return in time, from exact figures only: published contract sizes, then the
  * account's own unrealized total when a single position is still unknown. Anything else stays unknown. */
 export function completePositions(futures: MexcFutures, contractSizes?: ReadonlyMap<string, string>): MexcFutures {
@@ -17,4 +19,9 @@ export function completePositions(futures: MexcFutures, contractSizes?: Readonly
     unknown[0]!.unrealized = decimalText(
       positions.reduce((rest, p) => rest.minus(p.unrealized ?? 0), new Money(futures.account.unrealized)));
   return { ...futures, positions };
+}
+
+/** Coins in one contract: from the position itself, else from the exchange's catalog. */
+export function contractSize(p: Pick<MexcPosition, 'symbol' | 'size' | 'contracts'>, contractSizes?: ReadonlyMap<string, string>): string | null {
+  return p.size !== null && new Money(p.contracts).gt(0) ? decimalText(new Money(p.size).div(p.contracts)) : contractSizes?.get(p.symbol) ?? null;
 }

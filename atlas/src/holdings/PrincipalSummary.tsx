@@ -28,7 +28,7 @@ function OpeningCash({currency,disabled,initialize}: {
   }}>
     <label>輸入券商目前的現金餘額（{currency}，不含持股）<input inputMode="decimal" value={cash} disabled={disabled || busy}
       onChange={event=>{setCash(event.target.value);receipt.current=null;setError('');}} /></label>
-    <p className="holdings-muted">只填還沒買股票的錢，持股成本會自動加進{capitalName(currency)}。有還沒交割的成交時，請先扣掉買進、加上賣出的金額。如果手上的數字是現金加持股的總資金，請改填在帳戶設定的「{capitalName(currency)}」。</p>
+    <p className="holdings-muted">只填還沒買股票的錢（未交割的買進先扣、賣出先加），持股成本會自動加上。手上的數字若已含持股，請改填帳戶設定的「{capitalName(currency)}」。</p>
     <button className="primary-button" disabled={disabled || busy || !cash.trim()}>設定現金起點</button>
     {error && <p role="alert">{error}</p>}
   </form>;
@@ -40,7 +40,7 @@ const startedFromCash = (account: HoldingAccount) => account.cashAdjustments?.fi
 function CashWasTotal({ amount, disabled, onConfirm }: { amount: string; disabled: boolean; onConfirm: (total: string) => Promise<void> }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState(false);
   return <div className="holdings-toolbar">
-    <p className="holdings-muted">你填的現金是 {formatAmount(amount)}，持股成本是另外加上去的。如果這個數字已經包含持股，按一下就會改正，現金會變成總資金減去持股成本。</p>
+    <p className="holdings-muted">你填的現金是 {formatAmount(amount)}，持股成本另外加。如果這個數字已含持股，按一下就會改正。</p>
     <button type="button" className="primary-button" disabled={disabled || busy} onClick={async () => {
       setBusy(true); setError(false);
       try { await onConfirm(amount); } catch { setError(true); } finally { setBusy(false); }
@@ -69,16 +69,16 @@ export function PrincipalSummary({ account, metrics, initialize, confirmBoundary
       {setTotal && typedCash && Number(typedCash) > 0 && <CashWasTotal amount={typedCash} disabled={disabled} onConfirm={setTotal} />}
       {metrics.belowCost && <p role="note" className="holdings-error">{metrics.ledgerStatus==='unlinked'?`${name}小於持股成本`:'券商現金餘額為負，帳戶總值已反映此金額。'}</p>}
       {metrics.incomplete && <p className="holdings-muted">持股估值尚未完整，暫不計算{rate}。</p>}
-      {metrics.sharing > 0 && <p className="holdings-muted">已包含共用這筆資金的其他 {metrics.sharing} 個台股帳戶；那些帳戶的賣出獲利不會自動計入，可在這個帳戶用調整現金補上。</p>}
-      {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單；只有確認賣價並完成匯入的賣出損益會自動計入。{rate}依帳戶總值與{name}計算，未連結帳戶依可見現貨估值。</p> : <>
+      {metrics.sharing > 0 && <p className="holdings-muted">已包含共用這筆資金的其他 {metrics.sharing} 個台股帳戶；它們的賣出獲利要用「調整現金」補上。</p>}
+      {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單；只計入匯入時確認過賣價的賣出損益。{rate}依帳戶總值與{name}計算。</p> : <>
         {metrics.ledgerSince && <p className="holdings-muted">現金帳起算：<time dateTime={metrics.ledgerSince}>{
           new Date(metrics.ledgerSince).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})
-        }</time> 台北。{name}＝起算時的現金＋持股成本；之後調整現金時選「存入或提出」會同步增減{name}，選「股息、利息或費用」則算進報酬。只計入起算後已套用的交易；起算當日若只有交易日期，可在下方核對是否已含在起始餘額。</p>}
+        }</time> 台北。{name}＝起算時的現金＋持股成本；存入或提出會增減{name}，股息、利息和費用算進報酬。</p>}
         {metrics.ledgerStatus==='verified' ? <p className="holdings-muted">{rate}＝（帳戶總值－{name}）÷ {name}。</p>
           : <p className="holdings-muted">{metrics.ledgerStatus==='loading' ? '正在核對對帳單現金帳…'
             : metrics.ledgerStatus==='basis' ? '還沒有券商現金餘額作為起點，因此現金與帳戶總值顯示「—」。' + (metrics.sharing > 0 ? `請在帳戶設定重新儲存一次${name}。` : '輸入一次即可開始記帳。')
             : metrics.ledgerStatus==='waiting-trades' ? '起算後尚無已套用的成交。'
-            : metrics.ledgerStatus==='unreconciled' ? '庫存成本、交易順序或起算日待核對，不把手動持股修正視為買賣。'
+            : metrics.ledgerStatus==='unreconciled' ? '庫存成本、交易順序或起算日待核對。'
             : '無法確認對帳單現金帳，暫不提供帳戶總值。'}</p>}
       </>}
       {metrics.pendingOpening?.length && metrics.ledgerSince && confirmBoundary ? <section aria-label="核對起算日成交">
@@ -106,7 +106,7 @@ export function PrincipalGroupSummary({ currency, metrics }: { currency: string;
           {metrics.realized !== null && metrics.ledgerStatus === 'unlinked' && <p>已實現損益（手動記錄） {formatAmount(metrics.realized)} {currency}</p>}
           {metrics.incomplete && <p className="holdings-muted">持股估值尚未完整，暫不計算{returnName(currency)}。</p>}
           <p className="holdings-muted">{metrics.ledgerStatus === 'unlinked' ? `按同幣別帳戶總值與${capitalName(currency)}計算。`
-            : '含可核對的已實現與未實現盈虧；沒有足夠資料時不顯示合計報酬率。僅同幣別現貨。'}</p>
+            : '含已實現與未實現盈虧，只算同幣別現貨。'}</p>
         </>
       )}
     </div>
