@@ -59,7 +59,7 @@ test('daily volatility and independent volume analysis stay beside recommendatio
     const tools = document.querySelector('[data-testid="volatility-toggle"]')!.getBoundingClientRect();
     const tabs = document.querySelector('[data-testid="ma-recommendation-toggle"]')!.getBoundingClientRect();
     return {
-      volume: document.querySelector('[data-testid="stock-tab-volume"]')!.getBoundingClientRect().top,
+      analysis: document.querySelector('[data-testid="stock-tab-analysis"]')!.getBoundingClientRect().top,
       volatility: document.querySelector('[data-testid="stock-volatility"]')!.getBoundingClientRect().top,
       tabsOverlap: Math.max(0, Math.min(tools.right, tabs.right) - Math.max(tools.left, tabs.left)) *
         Math.max(0, Math.min(tools.bottom, tabs.bottom) - Math.max(tools.top, tabs.top)),
@@ -70,12 +70,12 @@ test('daily volatility and independent volume analysis stay beside recommendatio
   if (await page.getByTestId('stock-more-toggle').isVisible()) {
     await expect(page.locator('.ws-more-list').getByTestId('volatility-toggle')).toBeVisible();
     await expect(page.locator('.ws-more-list').getByTestId('ma-recommendation-toggle')).toBeVisible();
-  } else expect(Math.abs(geometry.volatility - geometry.volume)).toBeLessThanOrEqual(12);
+  } else expect(Math.abs(geometry.volatility - geometry.analysis)).toBeLessThanOrEqual(12);
   expect(geometry.tabsOverlap).toBe(0);
   expect(geometry.overflow).toBeLessThanOrEqual(0);
   await closeStockMenu(page);
-  // 價量 opens analysis directly; recommendations remain a separate header menu.
-  await page.getByTestId('stock-tab-volume').click();
+  // 分析 opens 價量 analysis directly; recommendations remain a separate header menu.
+  await page.getByTestId('stock-tab-analysis').click();
   await expect(page.getByRole('region', { name: '價量', exact: true })).toBeVisible();
   await expect(page.getByTestId('stock-tab-volume')).toHaveAttribute('aria-current', 'page');
   await expect(page.getByRole('region', { name: '價量', exact: true }).getByTestId('ma-recommendation')).toHaveCount(0);

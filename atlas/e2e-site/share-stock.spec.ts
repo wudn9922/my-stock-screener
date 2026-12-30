@@ -28,6 +28,7 @@ async function share(page: Page, research = false) {
   await mockSite(page);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D&account=never-share&list=private-list');
   if (research) {
+    await page.getByTestId('stock-tab-analysis').click();
     await page.getByTestId('stock-tab-research').click();
     await page.getByLabel('比較基準', { exact: true }).selectOption('^TWOII');
     await page.getByLabel('相對強弱期間').selectOption('252');
@@ -68,6 +69,7 @@ test('without native share the canonical URL is copied and confirmed', async ({ 
   await expect.poll(() => page.evaluate(() => (window as Window & { __copied?: string }).__copied))
     .toBe(new URL(expectedPath, page.url()).href);
   await expect(page.locator('.notice[role="status"]')).toContainText('已複製個股連結');
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   await page.getByTestId('stock-tab-chart').click();
   await expect(page.locator('.notice[role="status"]')).toContainText('已複製個股連結');

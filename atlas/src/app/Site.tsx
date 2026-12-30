@@ -1,4 +1,4 @@
-import { MarketsPage, WorldPage, ThemesPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
+import { MarketsPage, WorldPage, ThemesPage, RankingsPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { takeConsoleListScroll } from './consoleListScroll';
 import { Plus, Search, Settings, X } from 'lucide-react';
@@ -246,9 +246,9 @@ export function Site() {
     [openChart],
   );
   // 「K線｜財務」 round trips keep the financials display choices without adding them to the chart URL.
-  const financialsMemory = useRef<Pick<Extract<Route, { page: 'financials' }>, 'p' | 'view' | 'statement'>>({});
+  const financialsMemory = useRef<Pick<Extract<Route, { page: 'financials' }>, 'p' | 'view' | 'statement' | 'part'>>({});
   useEffect(() => {
-    if (route.page === 'financials') financialsMemory.current = { p: route.p, view: route.view, statement: route.statement };
+    if (route.page === 'financials') financialsMemory.current = { p: route.p, view: route.view, statement: route.statement, part: route.part };
   }, [route]);
   const onChartState = useCallback(
     (symbol: string, tf: Timeframe) => {
@@ -274,7 +274,7 @@ export function Site() {
     if (route.page === 'chart' && route.view === 'research')
       syncRoute({ ...route, benchmark: undefined, sessions: undefined, ...researchComparison(route.symbol, options.benchmark, options.sessions) }, navId);
   };
-  // Previous/next in the list: same timeframe, same K線／價量／研究 view (or the financials page); the entry is
+  // Previous/next in the list: same timeframe, same K線／籌碼／分析 view (or the financials page); the entry is
   // replaced so Back still returns to the list.
   const stepList = useCallback((item: ChartListItem) => {
     const state = listState(window.history.state);
@@ -348,10 +348,11 @@ export function Site() {
   const keptContent = (shown: Route): ReactNode => {
     switch (shown.page) {
       case 'markets': return <MarketsPage {...pageProps} market={shown.market} />;
+      case 'rankings': return <RankingsPage {...pageProps} market={shown.market} />;
       case 'warrants': return <WarrantsPage {...pageProps} symbol={shown.symbol} />;
       case 'world': return <WorldPage {...pageProps} view={shown.view} />;
       case 'themes': return <ThemesPage {...pageProps} theme={shown.theme} market={shown.market} view={shown.v} />;
-      case 'screener': return <ScreenerPage {...pageProps} group={shown.group} market={shown.market} f={shown.f} />;
+      case 'screener': return <ScreenerPage {...pageProps} group={shown.group} market={shown.market} f={shown.f} view={shown.view} />;
       case 'watchlist': return <ConsolePage {...pageProps} section="lists" list={shown.list} />;
       case 'console':
         return <ConsolePage {...pageProps} section="settings" view={shown.page === 'console' ? shown.view : undefined} />;
@@ -381,6 +382,8 @@ export function Site() {
           <span className="brand-sub">股市報告</span>
         </a>
         <h1 className="site-page-title">{pageTitleOf(route)}</h1>
+        {/* Phones and tablets: a page's own switch (選股) sits beside the title and takes no row from its list. */}
+        <div id="site-title-nav" />
         {!mobile && (
           <div className="site-search">
             <SymbolSearch mode="dropdown" includeTaiwanFunds localSymbols={localSymbols} onSelect={onSearchSelect} />
@@ -394,7 +397,7 @@ export function Site() {
             <Search size={21} aria-hidden="true" />
           </button>}
           {reportDate && (route.page !== 'world' || route.view === 'indices') && (
-            <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
+            <span className="report-date" hidden={route.page === 'themes' || route.page === 'rankings' || route.page === 'warrants'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
               報告日 {formatDateTime(reportDate, false)}
             </span>
           )}
@@ -451,7 +454,7 @@ export function Site() {
           <RouteBoundary key={route.page}>
             {listNav}
             <Suspense fallback={pageFallback}>
-              <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view} statement={route.statement}
+              <FinancialsPage {...pageProps} navigate={navigateStock} symbol={route.symbol} p={route.p} tf={route.tf} view={route.view} statement={route.statement} part={route.part}
                 onExit={chartBack}
                 onManageLists={manageLists}
                 onStockView={changeStockView} />

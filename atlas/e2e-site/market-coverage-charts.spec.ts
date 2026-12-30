@@ -7,7 +7,7 @@ import { accessEnvelope, installLineAccount, mockDeviceAccount, mockEmptyCloudDr
 import { formatMarketVolume } from '../src/ui/format';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 
-test('world index archive restores guest period returns without replacing the daily report quote', async ({ page }) => {
+test('world index archive restores guest period returns without replacing the daily report quote', async ({ page }, info) => {
   await page.clock.setFixedTime(new Date('2026-12-04T07:00:00Z'));
   const report = buildReport(1);
   const indices = report.worldIndices as Array<Record<string, unknown>>;
@@ -33,7 +33,8 @@ test('world index archive restores guest period returns without replacing the da
   });
   await page.goto('./?page=world&view=indices');
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225).toContainText('資料至 2026-12-02');
+  await expect(n225.getByRole('rowheader')).toContainText('週月年報酬算到 2026-12-02');
+  await expect(n225.getByRole('rowheader').locator('time')).toHaveAttribute('datetime', '2026-12-02');
   await expect(n225.locator('.world-chart-link')).toHaveAttribute('title', /日報 2026-12-03.*道氏波段.*30、5 根日 K.*756 根/);
   await expect(n225.locator('td').first().getByText('日報 2026-12-03')).toBeVisible();
   const table = page.getByRole('region', { name: '世界指數表現' });
@@ -65,6 +66,14 @@ test('world index archive restores guest period returns without replacing the da
   await expect(page).toHaveURL(/\?page=world&view=indices$/);
   expect(archivePaths.filter(path => path.includes('N225')).sort()).toEqual(['global/%5EN225/2025.csv', 'global/%5EN225/2026.csv', 'index/global/%255EN225.json']);
   expect(requested).not.toContain('^N225');
+  if (info.project.name === 'mobile-chromium') {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expect(n225.locator('td').first()).toContainText('日報 2026-12-03');
+    await table.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
+    const png = await page.screenshot({ path: info.outputPath('world-layout-b44-indices-390.png'), scale: 'css', animations: 'disabled' });
+    await info.attach('group2-global-indices-390.png', { body: png, contentType: 'image/png' });
+  }
 });
 
 
@@ -94,7 +103,7 @@ test('world index uses a newer archived close and one-day return with the actual
     await expect(page.getByRole('row', { name: /日經225/ })).toHaveCount(0);
   } finally { release(); }
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225).toContainText('資料至 2026-12-11');
+  await expect(n225.getByRole('rowheader')).not.toContainText(/資料至|週月年報酬算到/);
   await expect(n225.locator('td').nth(0)).toHaveText(/105\.00\s*日 K 2026-12-11$/);
   await expect(n225.locator('td').nth(1)).toHaveText('+5.00%');
   await expect(n225.locator('td').nth(2)).toHaveText('+5.00%');
@@ -256,6 +265,7 @@ test('published whole-market RS leads comparison and stays independent of compar
     TW: { scope: 'full', benchmark: '^TWII', asOf: '2026-10-29', rows: [['2330.TW', 87, '2026-10-29']] },
   } } });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   const panel = page.getByRole('region', { name: '個股與大盤強弱比較' });
   const rs = panel.getByTestId('stock-rs');
@@ -280,6 +290,7 @@ test('unavailable whole-market RS is explicit while the original comparison stil
   await mockSite(page);
   await page.route('**/report/universe.json', route => route.fulfill({ status: 404 }));
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   await expect(page.getByTestId('stock-rs')).toContainText('全市場 RS 尚無可用資料');
   await expect(page.getByTestId('stock-rs').locator('b')).toHaveText('—');
@@ -341,8 +352,8 @@ test('batch 13 global indices preserve the section title, sticky name and announ
   await expect(page.getByRole('heading', { name: '市場 · 全球', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: '世界指數', level: 2 })).toBeVisible();
   const table = page.getByRole('region', { name: '世界指數表現' });
-  await expect(table.getByRole('status').filter({ hasText: '預設今年報酬由高到低' })).toBeVisible();
-  await expect(table.getByText('可左右滑動查看全部欄位，指數名稱固定在左側。')).toBeVisible();
+  await expect(table.getByRole('status').filter({ hasText: '目前依 今年排序（降序）' })).toBeVisible();
+  await expect(table.getByText('可左右滑動查看全部欄位。')).toBeVisible();
   const scroller = table.getByRole('region', { name: '世界指數比較表，可左右捲動' });
   const cell = scroller.locator('tbody th[scope=row]').first();
   await expect(cell).toBeVisible();

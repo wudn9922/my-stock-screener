@@ -50,6 +50,14 @@ describe('F4 accounting, no market-value-only fallback',()=>{
     const result=accountPrincipal(account,[],new Set(),source(trade(),sell(),sell()));
     expect(result).toMatchObject({cash:'1020000',realized:'20000',total:'1020000',percent:'2',verifiedAccountTotal:'1020000'});
   });
+  it('does not count a manually imported sale again when a linked broker proves the trade',()=>{
+    const manual:HoldingAccount={...account,cashAdjustments:[
+      {id:noteId,amount:'120000',note:'【匯入成交】匯入時賣出 2330.TW 1 張 @ 120',at:'2026-12-21T06:00:00.000Z'},
+      {id:other,amount:'-100000',note:'【匯入成本】已釋出持股成本 2330.TW',at:'2026-12-21T06:00:00.000Z'},
+    ]};
+    expect(accountPrincipal(manual,[],new Set(),source(trade(),sell()))).toMatchObject({
+      cash:'1020000',realized:'20000',total:'1020000',principal:'1000000',percent:'2'});
+  });
   it('preserves opening equity and realizes average cost on the partial sale',()=>{
     const opened:HoldingAccount={...account,principalOpening:[['2330.TW','1000','100']]};
     expect(accountPrincipal(opened,rows(holding('1000')),new Set(),source()))

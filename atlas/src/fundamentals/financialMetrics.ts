@@ -313,7 +313,14 @@ export const raw = (field: RawField) => (ctx: MetricContext, index: number) => {
     ? missing(FIELD_LABELS[field], [], `缺${FIELD_LABELS[field]}`)
     : result(value, `財報原始數字（${FIELD_LABELS[field]}）`, []);
 };
-export const revenue = raw('revenue');
+/** revenueScope of Taiwan insurers' quarters under IFRS 17 (recent_tw_insurance.py). */
+const INSURANCE_SCOPE = 'ifrs17-insurance';
+const INSURANCE_NOTE = '2026 年起適用保險合約新準則（IFRS 17），這裡是「保險收入」，和以前的營收算法不同，不直接比較';
+export const revenue = (ctx: MetricContext, index: number): MetricResult => {
+  const value = raw('revenue')(ctx, index);
+  return value.value !== null && ctx.series.yearBasis?.[index]?.revenueScope === INSURANCE_SCOPE
+    ? { ...value, notes: [...value.notes, INSURANCE_NOTE] } : value;
+};
 export const netIncome = raw('netIncome');
 export const operatingCashFlow = raw('operatingCashFlow');
 export const cash = raw('cash');
@@ -791,6 +798,12 @@ export interface ChangeResult {
   reason?: string;
 }
 
+/** Ratios over revenue: they move with the way revenue is counted, not only with the business. */
+const REVENUE_RATIOS = new Set(['grossMargin', 'operatingMargin', 'netMargin', 'fcfMargin']);
+const SCOPE_REASON = '營收的計算方式改變，不能直接比較';
+const sameRevenueScope = (series: FinancialSeries | undefined, a: number, b: number) =>
+  series?.yearBasis?.[a]?.revenueScope === series?.yearBasis?.[b]?.revenueScope;
+
 const PROFIT_LINES = new Set(['grossProfit', 'operatingIncome', 'nonOperatingIncome', 'pretaxIncome', 'netIncome', 'eps', 'epsAdjusted']);
 
 function signLabel(current: number, base: number, profit: boolean): ChangeResult['label'] {
@@ -818,8 +831,9 @@ export function yoy(values: readonly (number | null)[], ends: readonly string[],
     else if (proof && proof.end === (series.secEnd?.[index] ?? ends[index])
       && proof.baseEnd === (series.secEnd?.[baseIndex] ?? ends[baseIndex])
       && current === proof.value && base === proof.stored) base = proof.comparable;
-    else if (marks?.[index]?.revenueScope !== marks?.[baseIndex]?.revenueScope) base = null;
-  }
+    else if (!sameRevenueScope(series, index, baseIndex)) return { value: null, mode, label: null, baseIndex, reason: SCOPE_REASON };
+  } else if (REVENUE_RATIOS.has(line ?? '') && !sameRevenueScope(series, index, baseIndex))
+    return { value: null, mode, label: null, baseIndex, reason: SCOPE_REASON };
   if (current === null || base === null) return { value: null, mode, label: null, baseIndex, reason: '本期或去年同期缺值' };
   if (mode === 'diff') return { value: current - base, mode, label: null, baseIndex };
   const label = signLabel(current, base, unit === 'eps' || PROFIT_LINES.has(line ?? ''));
@@ -855,6 +869,7 @@ export function cagr(first: { value: number | null; end: string }, last: { value
 /**
  * CAGR over a window of period indices (ascending): latest non-null value against the earliest non-null
  * one. With `quarters`, the start must be the same fiscal quarter as the end (no seasonal distortion).
+ * Revenue starts at the earliest period counted the same way as the latest one.
  */
 export function windowCagr(
   values: readonly (number | null)[],
@@ -862,11 +877,13 @@ export function windowCagr(
   indices: readonly number[],
   quarters?: readonly (number | null)[],
   line?: MetricId,
+  series?: FinancialSeries,
 ): CagrResult {
   const present = indices.filter((index) => values[index] !== null && values[index] !== undefined);
   const lastIndex = present[present.length - 1];
   if (lastIndex === undefined) return { value: null, years: null, from: null, to: null, reason: '缺值' };
-  const firstIndex = present.find((index) => !quarters || quarters[index] === quarters[lastIndex]);
+  const firstIndex = present.find((index) => (!quarters || quarters[index] === quarters[lastIndex])
+    && (line !== 'revenue' || sameRevenueScope(series, index, lastIndex)));
   if (firstIndex === undefined || firstIndex === lastIndex)
     return { value: null, years: null, from: null, to: ends[lastIndex] ?? null, reason: '資料不足兩期' };
   return cagr({ value: values[firstIndex]!, end: ends[firstIndex]! }, { value: values[lastIndex]!, end: ends[lastIndex]! }, line);

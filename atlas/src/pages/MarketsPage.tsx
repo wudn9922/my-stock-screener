@@ -23,6 +23,7 @@ import { formatDateTime, formatPercent, formatPrice, maDistance, maValue, toneCl
 import { serializeRoute } from '../app/routes';
 import type { BarResult } from '../market-data/MarketDataProvider';
 import { indexCardPrice } from './indexCardPrice';
+import { readableScoreLines, reportScoreDate } from './indexScore';
 import { useLiveQuote } from '../ui/useLiveQuote';
 import { reportIndicatorDate } from './taiwanIndexObservation';
 import { marketIndexPeriods, useIndexMaParameters } from '../cloud/indexMaParameters';
@@ -44,11 +45,12 @@ function singleMaPosition(index: Pick<IndexStatus, 'close' | 'maValues'> & { maL
 
 // The daily summary describes the report close, not the intraday quote on the card.
 function marketSummary(text: string, indices: IndexStatus[]) {
-  return text.replace(/^(.*)\n([ \t]*├[ \t]*)均線[:：].*\(.*\/1MA - (\d+)\)$/gm, (original, title: string, prefix: string, period: string) => {
+  const single = text.replace(/^(.*)\n([ \t]*├[ \t]*)均線[:：].*\(.*\/1MA - (\d+)\)$/gm, (original, title: string, prefix: string, period: string) => {
     const index = indices.find(item => title.trim().endsWith(' ' + item.name) && item.maList[0] === Number(period));
     const position = index && singleMaPosition(index);
     return position ? `${title}\n${prefix}${position}` : original;
   });
+  return readableScoreLines(single);
 }
 
 function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: () => void }) {
@@ -65,6 +67,9 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
   const position = singleMaPosition(index);
   const distanceHint = indicatorDate
     ? '乖離依卡片顯示價格重算；均線值、趨勢與評分來自日報。' : undefined;
+  // index_trend.py neutralizes a line touched in at least 3 of the last 5 bars.
+  // Today's price and the report's final MA values alone cannot reproduce that score.
+  const scoreDate = reportScoreDate(reported.asOf);
   const observationId = useId();
   const tone = toneClass(index.changePct);
   // Phone and tablet draw ▲/▼ plus the unsigned value; the signed text stays for the desktop card.
@@ -112,10 +117,11 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
             <span className="muted-text">未設定均線（顯示預設 EMA20）</span>
           )}
         </span>
-        <span className="index-score">
+        <span className="index-score" title={position ? undefined : '日報的均線評分：高於均線加 1 分，低於均線減 1 分；貼近或反覆碰到均線不計分。'}>
           {position ? <b>{position}</b> : <>
             {index.scoreLabel && <b>{index.scoreLabel}</b>}
             {index.score !== null && index.scoreMax ? ` ${index.score > 0 ? '+' : ''}${index.score}/${index.scoreMax}` : ''}
+            {(index.scoreLabel || (index.score !== null && !!index.scoreMax)) && <small>（{scoreDate}）</small>}
           </>}
         </span>
       </div>

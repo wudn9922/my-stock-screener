@@ -20,6 +20,7 @@ import build_financials as fin
 from build_valuation_us import read_json, write_atomic
 import foreign_statements as foreign
 import sec_history_heal as history_heal
+import recent_quarter_revenue as recent
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = "statement-gaps.json"
@@ -30,6 +31,7 @@ SEMIANNUAL_PART = "semiannual-part"
 UNCONFIRMED = "SEC 的數字還不能確認"
 TEXTS = {
     **{code: audit.US_GAPS[code] for code in fin.SEC_GAPS_NONE},
+    **{code: text for text, code in recent.REASON_CODES.items()},
     **dict.fromkeys(fin.SEC_GAPS_HELD, UNCONFIRMED),
     WAITING: "等 SEC 更新",
     "filing-list-pending": "排隊核對申報清單與原件",
@@ -113,11 +115,22 @@ def build(report, today):
     if not isinstance(known, dict) and not isinstance(files, dict):
         return None
     companies, days = {}, []
-    for key, entry in (known or {}).items():
+    ledger = index.get("recentRevenueGaps") or {}
+    for key in sorted(set(known or {}) | set(ledger)):
+        entry = (known or {}).get(key, {"gaps": {}})
         if isinstance(entry, dict) and isinstance(entry.get("gaps"), dict) and key not in (files or {}):
-            state, document = fin.load_document(str(report / "financials" / f"{key}.json"), key) if entry["gaps"] else ("", None)
-            doc = document if state == "ok" else None
-            companies[key] = company(history_heal.verified_gap_groups(entry, doc), doc)
+            state, doc = fin.load_document(str(report / "financials" / f"{key}.json"), key) if (
+                entry["gaps"] or key in ledger) else ("", None)
+            doc = doc if state == "ok" else None
+            groups = dict(history_heal.verified_gap_groups(entry, doc))
+            if doc:
+                q = doc.get("quarterly") or {}
+                for i in recent.targets(doc):
+                    end = q["end"][i]
+                    code = (ledger.get(key) or {}).get(end)
+                    if code in recent.REASON_CODES.values():
+                        groups.setdefault(code, []).append(f"q:{end}:revenue")
+            companies[key] = company(groups, doc)
             days.append(entry.get("on"))
     for key, entry in (files or {}).items():
         if not isinstance(entry, dict):

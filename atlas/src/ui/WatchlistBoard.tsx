@@ -29,9 +29,15 @@ import './watchlistBoard.css';
 import { MonitorSignals } from './MonitorSignals';
 import { monitorMembership } from '../report/monitorSignals';
 import { loadFailureReason } from '../market-data/loadFailureReason';
-import { isMarketLoginRequired, marketProxyAccess, type MarketAccessSnapshot } from '../market-data/marketProxyAccess';
+import { isMarketLoginRequired, MARKET_LOGIN_MESSAGE, marketProxyAccess, type MarketAccessSnapshot } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from './MarketLogin';
 import { WatchlistDetailTable } from './WatchlistDetailTable';
+import { watchlistPrint } from './watchlistSession';
+import { getChartStore } from '../app/chartStore';
+import { accessState } from '../auth/access';
+import { canPersist, getStorageContextKey } from '../auth/storage';
+import { buildUnifiedLists, countDeviceLists, type UnifiedList } from '../lists/unifiedLists';
+import { settingsApi, type ParameterGroup } from '../cloud/settingsApi';
 import { WatchlistSessionSpark } from './WatchlistSessionSpark';
 import { StockChartList } from './StockChartList';
 import type { ParameterStock } from '../cloud/settingsApi';
@@ -108,6 +114,13 @@ function useNear<T extends Element>() {
 
 function supportsBoardExtended(symbol: string) {
   return getMarketProfile(symbol).market === 'US' && !isIndexSymbol(symbol) && !worldAssetFor(symbol) && isLiveSymbol(symbol);
+}
+
+/** Time and price must belong to the same verified regular trade, never a request or daily bucket. */
+export function boardIntradayPrint(symbol: string, quote: Quote | undefined, dailyBarTime: number | undefined, authorized: boolean, now: number) {
+  if (!authorized || isIndexSymbol(symbol) || worldAssetFor(symbol) || !isLiveSymbol(symbol)) return null;
+  const print = watchlistPrint(symbol, quote, now / 1000, dailyBarTime);
+  return print ? { ...print, label: '盤中 ' + formatDateTime(print.time).slice(-5) } : null;
 }
 
 type QuoteRowProps = { first: boolean; extendedLoginNote: string | null; row: BoardRow; onOpen: (row: BoardRow) => void; onLoginRequired?: () => void;
@@ -207,14 +220,20 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
   const extended = useLiveExtendedQuote(row.symbol, live && supportsExtended && access.status === 'ready' && !!defaultMarketProxyUrl(), 'board');
   const cachedDay = cachedQuote?.time == null ? null : calendarDate(cachedQuote.time, profile);
   const hidingOldDaily = calendarPending || watchlistDailyIsStale(cachedDay, cutoff);
+  const print = !calendarPending ? boardIntradayPrint(row.symbol, regularQuote, dailyBar?.time, access.status === 'ready', Date.now()) : null;
   const quote = hidingOldDaily ? null : cachedQuote;
+  const shownPrice = print?.price ?? quote?.close;
+  // Do not apply a daily return to a newer intraday price. Use the vendor's return only for that exact print.
+  const changePct = !print ? quote?.changePct : quote && cachedDay === print.day && quote.close === print.price
+    ? quote.changePct : regularQuote?.price === print.price && regularQuote.asOf === print.time && Number.isFinite(regularQuote.changePercent)
+      ? regularQuote.changePercent : null;
   const quoteDay = hidingOldDaily ? null : cachedDay;
-  const waitingForQuote = awaitingLive || (hidingOldDaily && !failure);
+  const waitingForQuote = !print && (awaitingLive || (hidingOldDaily && !failure));
   const quoteDayId = useId();
   const ticker = displayTicker(row.symbol);
   const rawName = row.name !== row.symbol ? row.name : resolvedName?.symbol === row.symbol ? resolvedName.name : null;
   const fullName = rawName ? stockDisplayName(row.symbol, rawName) : null;
-  const tone = toneClass(quote?.changePct);
+  const tone = toneClass(changePct);
   return (
     <li ref={ref}>
       <a
@@ -222,7 +241,7 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
         title={'日漲跌比對：' + historyNote}
         data-quote-history-window="6mo"
         href={`?page=chart&symbol=${encodeURIComponent(row.symbol)}`}
-        aria-describedby={quoteDay ? quoteDayId : undefined}
+        aria-describedby={print || quoteDay ? quoteDayId : undefined}
         aria-label={`${fullName ? `${fullName} ${ticker}` : ticker} 行情，開啟個股${supportsExtended && extendedLoginNote ? `；${extendedLoginNote}` : ''}`}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -234,14 +253,14 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
           <b>{ticker}</b>
           {fullName && <small title={fullName}>{fullName}</small>}
         </span>
-        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} showHistoryCaption={first} change={quote?.changePct}/>
+        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} showHistoryCaption={first} change={changePct}/>
         <span className={waitingForQuote ? 'wb-quote wb-quote-pending' : 'wb-quote'} aria-busy={waitingForQuote || undefined}
-          title={hidingOldDaily ? '等待較新的日線資料' : awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
-          {hidingOldDaily ? <b className="wb-quote-skeleton" aria-label="等待較新的日線資料">—</b> : <b>{formatPrice(quote?.close)}</b>}
+          title={print ? undefined : hidingOldDaily ? '等待較新的日線資料' : awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
+          {hidingOldDaily && !print ? <b className="wb-quote-skeleton" aria-label="等待較新的日線資料">—</b> : <b>{formatPrice(shownPrice)}</b>}
           <span className="wb-quote-detail">
-            {quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
+            {print ? <time id={quoteDayId} className="wb-quote-date" dateTime={new Date(print.time * 1000).toISOString()} title={formatDateTime(print.time) + ' 台北報價'}>{print.label}</time> : quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
             <small className={`wb-change ${tone}`}>
-              {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct).replace(/^[+-]/, '')}`}
+              {failure && !bars && !print ? '載入失敗' : changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(changePct).replace(/^[+-]/, '')}`}
             </small>
           </span>
           {supportsExtended && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} live={extended} signedOut={access.status === 'signed-out'} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
@@ -283,6 +302,48 @@ function useTrending(wanted: boolean) {
   return { state, retry: () => setAttempt((n) => n + 1) };
 }
 
+type BoardSource = Pick<UnifiedList, 'key' | 'kind' | 'name' | 'symbols'>;
+
+export function deviceBoardLists(lists: readonly BoardSource[]) {
+  const unique = [...new Map(lists.map(list => [list.key, list])).values()];
+  return {
+    ...countDeviceLists(unique),
+    populatedGroups: unique.filter(list => list.kind === 'group' && list.symbols.length > 0).length,
+    sources: unique.filter(list => list.kind === 'favorites' && list.symbols.length > 0)
+      .map(list => ({ ...list, symbols: [...new Set(list.symbols)] })),
+  };
+}
+
+/** Only read the active account while its list is actually open. Read saved chart state passively;
+ * initializing a chart would also start drawing sync, which the board does not need. */
+function useDeviceLists(enabled: boolean, stocks: readonly ParameterStock[]) {
+  const context = useSyncExternalStore(accessState.subscribe, getStorageContextKey, () => '');
+  const [state, setState] = useState<{ context: string; groups: ParameterGroup[]; favorites: string[]; failed: boolean }>();
+  useEffect(() => {
+    if (!enabled || !context || !canPersist()) return;
+    let active = true, sequence = 0;
+    const abort = new AbortController(), chart = getChartStore();
+    const groups = settingsApi<ParameterGroup[]>('groups.list', {}, abort.signal)
+      .then(value => ({ value, failed: false }), () => ({ value: [], failed: true }));
+    const read = async () => {
+      const id = ++sequence, snapshot = chart.getSnapshot();
+      const favorites = snapshot.ready
+        ? { value: snapshot.storageError ? [] : snapshot.app.watchlist, failed: !!snapshot.storageError }
+        : await chart.storage.load().then(({ app }) => ({ value: app.watchlist, failed: false }), () => ({ value: [], failed: true }));
+      const custom = await groups;
+      if (active && id === sequence && getStorageContextKey() === context)
+        setState({ context, favorites: favorites.value, groups: custom.value, failed: custom.failed || favorites.failed });
+    };
+    void read();
+    const unsubscribe = chart.subscribe(() => { void read(); });
+    return () => { active = false; abort.abort(); unsubscribe(); };
+  }, [enabled, context]);
+  const privateEnabled = !!context && canPersist();
+  const current = privateEnabled && context === state?.context ? state : undefined;
+  const data = current ? buildUnifiedLists({ watchlists: [], groups: current.groups, stocks, favorites: current.favorites, cloud: false }) : [];
+  return { ...deviceBoardLists(data), loading: enabled && privateEnabled && !current, failed: current?.failed };
+}
+
 /**
  * 自選 home: a quote board (saved list / LINE 熱門 / monitor signals with daily change and a
  * short path) above list management. Quotes never write to storage; cloud restore is an explicit action.
@@ -318,6 +379,10 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   // previously valid token rejected by the live batch (401). Archives can still succeed.
   const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, serverMarketAccess);
   const pageActive = usePageActive();
+  const device = useDeviceLists(pageActive && !holdingsActive && tab === 'list', parameters);
+  const [deviceKey, setDeviceKey] = useState('');
+  const selectedDevice = device.sources.find(source => source.key === deviceKey) ?? (!list ? device.sources[0] : undefined);
+  const activeList = selectedDevice ? undefined : list;
   const [checkedCalendar, setCheckedCalendar] = useState<string>();
   const [extendedMode, setExtendedMode] = useState(() => extendedWindowAt(Date.now() / 1000)?.mode);
   const now = Date.now();
@@ -359,7 +424,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   }, [hasLists]);
 
   const rows: BoardRow[] = tab === 'list'
-    ? savedListRows(list)
+    ? selectedDevice ? selectedDevice.symbols.map(symbol => ({ symbol, name: symbol })) : savedListRows(activeList)
     : trending?.status === 'ok'
         ? trending.data.symbols.map((symbol) => ({ symbol, name: symbol }))
         : [];
@@ -367,7 +432,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const [mode,setMode]=useState('default');
   const columns=useColumns();
   const [facts,setFacts]=useState(new Map<string,{item:GroupItem,pe:TtmPe}>());
-  const symbols=compact||charts||details?'':rows.map(r=>r.symbol).join(',');
+  const symbols=!pageActive||holdingsActive||tab==='signals'||compact||charts||details?'':rows.map(r=>r.symbol).join(',');
   useEffect(()=>{
     if(!symbols)return;
     let active=true;
@@ -392,10 +457,10 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const liveNeedsLogin = inSession && access.status === 'signed-out' && !!defaultMarketProxyUrl() && isLiveSymbol(statusSymbol);
   const quoteUpdatedAt = latestQuote?.retrievedAt ? latestQuote.retrievedAt * 1000 : liveAt;
   const lastDailyBar = statusSymbol ? liveQuotes().latest(statusSymbol)?.bars.at(-1) : undefined;
-  const inlineRestore = tab === 'list' && !hasLists;
-  const listDate = list && tab === 'list' ? listSnapshot(list)?.date : undefined;
+  const inlineRestore = tab === 'list' && !hasLists && !selectedDevice;
+  const listDate = activeList && tab === 'list' ? listSnapshot(activeList)?.date : undefined;
   // The chart's previous/next walks every row of this source (not only the first 20 shown).
-  const sourceName = tab === 'list' ? list?.name ?? '我的清單' : 'LINE 熱門美股';
+  const sourceName = tab === 'list' ? selectedDevice?.name ?? activeList?.name ?? '我的清單' : 'LINE 熱門美股';
   const listContext = chartList(sourceName, ordered);
   const openFromList = (options: OpenChartOptions) => openChart({ ...options, list: listContext });
   const open = (row: BoardRow) => openFromList({ symbol: row.symbol, ...(row.name !== row.symbol ? { name: row.name } : {}) });
@@ -405,7 +470,10 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
     empty = tab === 'list'
       ? hasLists
         ? <p>這份清單還沒有入選股票；下方「清單追蹤結果」載入後會自動更新。</p>
-        : <EmptyWatchlist onCreate={onCreate} navigate={navigate}/>
+        : device.loading ? <p>載入這台裝置的清單…</p>
+        : device.failed || (device.groups > 0 && parameterError) ? <p>無法確認這台裝置的全部清單，請到「我的 › 清單」查看。</p>
+        : device.groups > 0 && !parametersReady ? <p>載入群組股票…</p>
+        : <EmptyWatchlist groups={device.groups} populatedGroups={device.populatedGroups} onCreate={onCreate} navigate={navigate}/>
       : trending?.status === 'error'
           ? <><p>{trending.message}</p><button type="button" className="ghost-button" onClick={retry}>重試</button></>
           : <p>載入 LINE 熱門美股…</p>;
@@ -413,22 +481,26 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   return (<>
     {!holdingsActive && tab !== 'signals' && !inlineRestore && <CloudRestoreNotice />}
     <section inert={actionsOpen} aria-hidden={actionsOpen || undefined} className="watchlist-board" data-holdings-active={holdingsActive || undefined} aria-label="自選行情">
-      <div className="wb-toolbar">{!holdingsActive && <div className="wb-tabs" role="group" aria-label="行情來源">
+      <div className="wb-toolbar"><div className="wb-tabs" role="group" aria-label="行情來源">
         {([['list', '我的清單'], ['trending', 'LINE 熱門'], ['signals', '突破訊號']] as const).map(([key, label]) => (
           <button key={key} type="button" aria-pressed={!holdingsActive && tab === key} className={!holdingsActive && tab === key ? 'active' : ''} onClick={() => {
             chooseTab(key);
-            if (key === 'list' && lists[0] && list?.id !== lists[0].id) onSelectList(lists[0].id);
+            if (key === 'list' && !selectedDevice && lists[0] && list?.id !== lists[0].id) onSelectList(lists[0].id);
           }}>{label}</button>
         ))}
-      </div>}{viewSwitch}
+      </div>{viewSwitch}
       </div>
       {!holdingsActive && (tab === 'signals' ? <MonitorSignals openChart={openChart} navigate={navigate} membership={monitorMembership(parameters, parametersReady, parameterError)} /> : <>
       <div className="wb-list-toolbar">
       {tab === 'list' && hasLists && <div className="wb-list-picker" role="group" aria-label="我的自選清單">
-        <label><span className="sr-only">自選清單</span><select aria-label="選擇自選清單" value={list?.id ?? lists[0]!.id} onChange={event => onSelectList(event.target.value)}>
+        <label><span className="sr-only">自選清單</span><select aria-label="選擇自選清單" value={selectedDevice ? '' : list?.id ?? lists[0]?.id} onChange={event => { setDeviceKey(''); onSelectList(event.target.value); }}>
           {lists.map(entry => <option key={entry.id} value={entry.id}>{entry.name}（{entry.market === 'TW' ? '台股' : '美股'}）</option>)}
+          {selectedDevice && <option disabled value="">選擇其他清單</option>}
         </select></label>
       </div>}
+      {tab === 'list' && hasLists && device.sources.map(source => <button key={source.key} type="button" className="ghost-button"
+        aria-pressed={selectedDevice?.key === source.key} onClick={() => setDeviceKey(source.key)}>{source.name}（{source.symbols.length} 檔）</button>)}
+      {tab === 'list' && !hasLists && selectedDevice && <button type="button" className="ghost-button" onClick={onCreate}>建立手動清單</button>}
       {!compact && !charts && !details && rows.length > 0 && <label className="wb-columns">欄位 <select aria-label="自選欄位" value={mode} onChange={e=>{setMode(e.target.value);columns.reset()}}>
               <option value="default">預設</option><option value="technical">技術</option><option value="fundamental">基本面</option></select></label>}
       {rows.length > 0 && <button type="button" className="ghost-button wb-detail-toggle" aria-label={details ? '返回簡易行情' : '開啟行情明細'} aria-pressed={details} onClick={() => {setCharts(false); setDetails(v=>!v);}}>{details ? '簡易' : '明細'}</button>}
@@ -438,13 +510,13 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       {statusSymbol && quoteUpdatedAt > 0 && <time className="wb-live-time" data-testid="board-live-time" dateTime={new Date(quoteUpdatedAt).toISOString()}>{watchlistQuoteStatus(statusSymbol, latestQuote, lastDailyBar, quoteUpdatedAt, now)}</time>}
       </div>
       <p className="wb-caption">
-        <span>{tab === 'list' ? list ? `清單：${list.name}` : '我的清單' : 'LINE 熱門美股'}</span>
+        <span>{tab === 'list' ? selectedDevice || activeList ? `清單：${sourceName}` : '我的清單' : 'LINE 熱門美股'}</span>
         <span>{listDate ? `名單日 ${formatDateTime(listDate, false)} · ` : ''}{statusSymbol ? (inSession ? (liveNeedsLogin ? '登入後盤中每分鐘更新' : '盤中每分鐘更新') : '收盤後顯示收盤價') : '依清單市場顯示行情'}</span>
       </p>
       {charts && parameterError && <p role="status">{parameterError}</p>}
-      {!charts && !empty && (liveNeedsLogin || (loginRequired && access.status === 'signed-out')) && <div className="wb-login"><MarketLoginPrompt compact /></div>}
+      {!charts && !empty && (liveNeedsLogin || (loginRequired && access.status === 'signed-out')) && <div className="wb-login"><MarketLoginPrompt compact compactMessage={liveNeedsLogin && !loginRequired ? MARKET_LOGIN_MESSAGE.replace(/可查看$/, '可看盤中走勢') : undefined} /></div>}
       {empty ? <div className="wb-empty"><div role="status">{empty}</div>{inlineRestore && <CloudRestoreNotice inline />}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
-        parameters={parameters} groupPeriods={tab === 'list' ? list?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
+        parameters={parameters} groupPeriods={tab === 'list' ? activeList?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
         <div className={compact?undefined:'wb-grid '+mode}>
           {extendedLoginNote && <small className="wb-list-notes">{extendedLoginNote}</small>}
           {!compact && <>
@@ -462,7 +534,9 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   </>);
 }
 
-export function EmptyWatchlist({onCreate,navigate}:{onCreate:()=>void;navigate:(route:Route)=>void}){
+export function EmptyWatchlist({onCreate,navigate,groups=0,populatedGroups=0}:{onCreate:()=>void;navigate:(route:Route)=>void;groups?:number;populatedGroups?:number}){
+  if (groups > 0) return <><p>{populatedGroups ? `你有 ${groups} 個群組，其中 ${populatedGroups} 組已加入股票。` : `你有 ${groups} 個群組，但還沒有加入股票。`}</p>
+    <button type="button" className="ghost-button" onClick={onCreate}>建立手動清單</button> <button type="button" className="primary-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>前往清單加入股票</button></>;
   return <><p>這台裝置還沒有自選清單。可以到選股頁用篩選條件建立，或建立手動清單。</p>
           <button type="button" className="ghost-button" onClick={() => navigate({ page: 'screener' })}>到選股建立清單</button> <button type="button" className="primary-button" onClick={onCreate}>建立手動清單</button></>;
 }

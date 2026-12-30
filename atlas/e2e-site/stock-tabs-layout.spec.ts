@@ -50,22 +50,24 @@ for (const [device, width, height] of sizes) test(`volume tab on ${device}`, asy
     } catch { return route.fulfill({ status: 404 }); }
   });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const panel = page.getByRole('region', { name: '價量', exact: true });
   const today = panel.getByRole('region', { name: '盤中收盤成交量', exact: true });
+  const anomaly = panel.getByRole('region', { name: '異常量', exact: true });
   const ratios = panel.getByRole('region', { name: '上漲／下跌放量與縮量比例', exact: true });
   await expect(today).toContainText('累計至 10:30（台北）');
   await expect(ratios.locator('.research-stats dt')).toHaveCount(4);
   await expectNoSideScroll(page);
-  const [left, right] = [await box(today), await box(ratios)];
+  const [left, right, below] = [await box(today), await box(anomaly), await box(ratios)];
   if (width >= 768) {
-    // Side by side: today's volume, then the ratios, starting on the same line.
+    // Side by side: today's volume, then the day anomaly with the ratios under it, starting on the same line.
     expect(left.right).toBeLessThanOrEqual(right.left);
     expect(Math.abs(left.top - right.top)).toBeLessThanOrEqual(16);
     const heading = await box(ratios.getByRole('heading').first()), picker = await box(ratios.locator('.research-controls').first());
     expect(picker.left).toBeGreaterThanOrEqual(heading.right);
     expect(picker.top).toBeLessThan(heading.bottom);
   } else expect(right.top).toBeGreaterThanOrEqual(left.bottom);
+  expect(below.top).toBeGreaterThanOrEqual(right.bottom);
   if (width >= 1100) await expectHealthAligned(page, panel.locator('.stock-view-card').first());
   await picture(page, info.outputPath(`stock-volume-layout-${device}.png`));
 });
@@ -89,17 +91,23 @@ for (const [device, width, height] of sizes) test(`financials tab on ${device}`,
   await expect(overview).toContainText('產業：');
   await expect(changes).toContainText('毛利率 42.1% → 38.6%');
   const cards = page.locator('.fin-cards').first();
-  await expect(cards.locator(':scope > *').nth(1)).toBeVisible();
   await expectNoSideScroll(page);
   const [profile, digest] = [await box(overview), await box(changes)];
   if (width >= 1100) {
     expect(profile.right).toBeLessThanOrEqual(digest.left);
     expect(Math.abs(profile.top - digest.top)).toBeLessThanOrEqual(1);
+  } else expect(digest.top).toBeGreaterThanOrEqual(profile.bottom);
+  await picture(page, info.outputPath(`stock-financials-overview-${device}.png`));
+  await page.setViewportSize({ width, height });
+  await page.getByTestId('financials-part-reports').click();
+  await expect(cards.locator(':scope > *').nth(1)).toBeVisible();
+  await expectNoSideScroll(page);
+  if (width >= 1100) {
     // The charts of the first row reach the right edge: no blank column is left beside them.
     const row = await box(cards);
     const edges = await cards.locator(':scope > *').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().right));
     expect(Math.abs(Math.max(...edges) - row.right)).toBeLessThanOrEqual(1);
     await expectHealthAligned(page, cards);
-  } else expect(digest.top).toBeGreaterThanOrEqual(profile.bottom);
+  }
   await picture(page, info.outputPath(`stock-financials-layout-${device}.png`));
 });

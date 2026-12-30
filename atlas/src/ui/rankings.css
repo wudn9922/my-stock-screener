@@ -1,0 +1,74 @@
+/* 市場 › 排行. Loaded with the lazy RankingsPage chunk. One list markup: two lines a row on phones, columns on desktop. */
+.rankings-page { max-width: 1120px; }
+.rankings-bar { display: grid; gap: 8px; margin-bottom: 10px; }
+.rankings-tabs { justify-self: start; }
+.rankings-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.rankings-meta {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px;
+  margin: 0 0 6px; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.rankings-meta p { margin: 0; }
+.rankings-list { margin: 0; padding: 0; list-style: none; overflow: hidden; }
+.rankings-list li + li { border-top: 1px solid var(--border); }
+.rankings-head { display: none; }
+.rankings-row {
+  display: grid; width: 100%; align-items: center; padding: 10px 12px; gap: 2px 10px;
+  color: var(--text-2); font-size: 12px; text-align: left; font-variant-numeric: tabular-nums;
+}
+.rankings-row:hover { background: var(--surface-2); }
+.rankings-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.rankings-row > span { min-width: 0; }
+.rk-rank { grid-area: rank; color: var(--text-3); font-size: 13px; text-align: center; }
+.rk-name { grid-area: name; display: flex; align-items: baseline; gap: 6px; }
+.rk-name b { overflow: hidden; color: var(--text); font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
+.rk-name small { flex-shrink: 0; color: var(--text-3); font-size: 12px; }
+.rk-main { grid-area: main; color: var(--text); font-size: 15px; font-weight: 700; text-align: right; white-space: nowrap; }
+.rk-main.up { color: var(--up-text); }
+.rk-main.down { color: var(--down-text); }
+.rk-second { grid-area: second; text-align: right; white-space: nowrap; }
+.rk-note { grid-area: note; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rk-trend { grid-area: trend; }
+.rankings-row .rk-trend { line-height: 0; }
+.rk-trend svg { width: 72px; height: 26px; }
+.rk-trend path { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+.rk-price { grid-area: price; text-align: right; white-space: nowrap; }
+.rk-date { grid-area: date; white-space: nowrap; }
+.rankings-insider .rk-name b { flex-shrink: 0; }
+.rankings-insider .rk-name small { min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rk-tag {
+  flex-shrink: 0; align-self: center; padding: 1px 6px; border-radius: 5px;
+  background: var(--accent-soft); color: var(--accent-text); font-size: 11px;
+}
+.rankings-row [data-wide] { display: none; }
+.rankings-foreign .rankings-row { grid-template: 'rank name trend main' 'rank note second price' / 22px minmax(0, 1fr) 72px 84px; }
+.rankings-insider .rankings-row { grid-template: 'rank name main' 'rank note second' 'rank date price' / 22px minmax(0, 1fr) auto; }
+.rankings-more { display: flex; justify-content: center; margin-top: 8px; }
+.rankings-screen { padding: 0; }
+
+@media (max-width: 1099px) {
+  .rankings-row [data-label]::before { content: attr(data-label) ' '; color: var(--text-3); }
+}
+@media (max-width: 599px) {
+  .rankings-tabs { justify-self: stretch; }
+  .rankings-tabs.segmented > button { flex: 1; }
+  .rankings-controls { gap: 6px; }
+}
+@media (min-width: 1100px) {
+  .rankings-row [data-wide] { display: block; }
+  .rankings-head {
+    display: grid; padding: 9px 12px; gap: 2px 16px; border-bottom: 1px solid var(--border);
+    color: var(--text-3); font-size: 12px;
+  }
+  .rankings-row { gap: 2px 16px; font-size: 13px; }
+  .rankings-foreign :is(.rankings-head, .rankings-row) {
+    grid-template: 'rank name trend second note price main' / 28px minmax(0, 1fr) 150px 96px 132px 96px 110px;
+  }
+  .rankings-insider :is(.rankings-head, .rankings-row) {
+    grid-template: 'rank name note date share price second main' / 28px minmax(0, 1.3fr) minmax(0, 1fr) 84px 76px 92px 100px 108px;
+  }
+  .rk-share { grid-area: share; text-align: right; }
+  .rankings-foreign .rk-note, .rankings-foreign .rk-second { text-align: right; }
+  .rk-trend svg { width: 150px; }
+  .rankings-head .rk-main { color: inherit; font-size: inherit; font-weight: inherit; }
+  .rankings-head .rk-name { font-size: inherit; }
+}

@@ -143,4 +143,4 @@ class WorkflowActionsAndTimeoutsTest(unittest.TestCase):
         universe_steps = [step for job in jobs("universe-full.yml").values() for step in job.get("steps", [])]
         self.assertTrue(any(step.get("timeout-minutes") == "5" for step in universe_steps))
         self.assertEqual(jobs("market-extras.yml")["refresh"]["timeout-minutes"], "8")
-        self.assertEqual(jobs("conservative-pe-ai.yml")["refresh"]["timeout-minutes"], "60")
+        self.assertEqual(jobs("conservative-pe-ai.yml")["refresh"]["timeout-minutes"], "270")

@@ -158,7 +158,8 @@ FOREIGN = {
 }
 TW = {
     "not-filed": "公司那一期沒有申報",
-    "half-year": "公司沒有交前一季報表，算不出單季",
+    "half-year": "沒有前一期累計數可供核對，無法拆出這一季",
+    "insurance-filing-unverified": "尚未核實該季申報的保險收入；保險服務結果不是營收",
     "no-source": "公開來源都沒有這個數字",
     "no-line": "官方報表沒有這一項",
     "monthly-confirms": "月營收證明這一季的數字正確，官方累計數改用了新算法",

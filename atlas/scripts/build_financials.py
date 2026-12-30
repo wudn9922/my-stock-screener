@@ -648,6 +648,14 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
                         if old is not None and item["values"].get(field) is not None]
             if not overlaps or any(not annual_basis_matches(old, incoming) for old, incoming in overlaps):
                 continue
+        # A filing can explicitly state that the company has never generated
+        # revenue without printing a numeric zero. Keep that *specific* blank
+        # through a Yahoo refresh; a directly filed numeric zero remains eligible.
+        no_revenue = (target["extra"].get("recentRevenueProof") or {})
+        filed_blank = (isinstance(no_revenue, dict) and no_revenue.get("method") == "explicit-no-revenue"
+                       and target["values"].get("revenue") is None
+                       and no_revenue.get("end") == (target["extra"].get("secEnd") or target["end"])
+                       and no_revenue.get("netIncome") == target["values"].get("netIncome"))
         if official_period(target) or backfilled:
             for field in ("revenue", "netIncome"):
                 old_value, new_value = target["values"].get(field), item["values"].get(field)
@@ -658,6 +666,8 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
             # Only fill gaps; per-share fields only as a set, so EPS and share count share a basis
             per_share_free = all(target["values"].get(f) is None for f in PER_SHARE_FIELDS)
             for field, value in item["values"].items():
+                if filed_blank and field == "revenue":
+                    continue
                 if backfilled and field in PER_SHARE_FIELDS:
                     continue
                 if field in PER_SHARE_FIELDS and not per_share_free:
@@ -671,7 +681,7 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
         sources = target["extra"].get("fieldSrc") or {}
         # An amount that SEC filled (fill_us_sec_coverage.py) stays; per-share figures move as one Yahoo set
         values = {field: value for field, value in item["values"].items()
-                  if sources.get(field) != "mops"
+                  if sources.get(field) != "mops" and not (filed_blank and field == "revenue")
                   and not (field not in PER_SHARE_FIELDS and sources.get(field) == "sec")
                   and not (field == "interestExpense" and sources.get(field) == "finmind")}
         # An explicitly filled EPS belongs to one stored quarter on one net-income basis.

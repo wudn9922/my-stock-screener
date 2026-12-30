@@ -13,7 +13,7 @@ import { userStorage } from '../auth/storage';
 import type { StockView } from '../ui/StockTabs';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { PageProps } from './pageProps';
-import type { FinancialStatement, FinancialsDisplayMode } from '../app/routes';
+import { financialsPart, type FinancialStatement, type FinancialsDisplayMode, type FinancialsPart } from '../app/routes';
 import { PageState, Skeleton } from '../ui/PageState';
 import { financialsKey, loadFinancials, type FinancialsLoadResult, type PeriodKind } from '../fundamentals/FinancialHistory';
 import { METRIC_GROUPS, type MetricGroupId, type MetricId } from '../fundamentals/financialMetrics';
@@ -40,15 +40,12 @@ import { AnalystEpsCard } from '../ui/financials/AnalystEpsCard';
 import { ConservativePeCard } from '../ui/financials/ConservativePeCard';
 import { SummaryChips } from '../ui/financials/SummaryChips';
 import { StockDigestBanner } from '../ui/research/StockDigestBanner';
-import { InstitutionPanel } from '../ui/research/InstitutionPanel';
-import { OfficialAlerts } from '../ui/research/OfficialAlerts';
-import { InsiderBuysCard } from '../ui/financials/InsiderBuysCard';
-import { ChipsSection } from '../ui/financials/ChipsCard';
 import { CompanyOverview } from '../ui/financials/CompanyOverview';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
 import { CHART_PERIODS, addedUpNote, adrEpsNote, buildView, explainView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
+import '../ui/figures.css';
 import '../ui/financials.css';
 import { loadStatementGaps, statementGapsFor, type StatementGapsFile } from '../report/statementGaps';
 import { dataHealth, financialHistoryEntry } from '../report/dataHealth';
@@ -62,11 +59,13 @@ export interface FinancialsPageProps extends PageProps {
   view?: FinancialsDisplayMode;
   /** Explicit statement selection for shared table links and reloads. */
   statement?: FinancialStatement;
+  /** Explicit sub-page; see `financialsPart` for links without one. */
+  part?: FinancialsPart;
   /** Chart timeframe the 「K線」 tab returns to (`?tf=`). */
   tf?: Timeframe;
   /** Handles the stock header's back button. */
   onExit: () => void;
-  /** Chooses the chart page view (K線／價量／研究) the next chart navigation opens. */
+  /** Chooses the chart page view (K線／籌碼／分析) the next chart navigation opens. */
   onManageLists?: () => void;
   onStockView?: (view: StockView) => void;
 }
@@ -144,7 +143,7 @@ function cardNote(group: MetricGroupId, issues: readonly string[], kind: PeriodK
   return null;
 }
 
-export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, statement: routeStatement, onExit, onManageLists, onStockView }: FinancialsPageProps) {
+export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, statement: routeStatement, part: routePart, onExit, onManageLists, onStockView }: FinancialsPageProps) {
   const isTaiwanSymbol = !!symbol && (TAIWAN_SYMBOL_REGEX.test(symbol) || /^\d{4,6}[A-Z]?$/.test(symbol));
   const [twDirectory, setTwDirectory] = useState<readonly SymbolCatalogEntry[] | null>(null);
   const [directoryUnavailable, setDirectoryUnavailable] = useState(false);
@@ -168,11 +167,15 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   const showTwCompanyReports = !!key && isChipsPageSymbol(symbol) && !key.startsWith('00');
   const showQuarterly = !fund && (key !== null || isTaiwanSymbol);
   const kind: PeriodKind = p === 'a' ? 'annual' : p === 'q' || !isTaiwanSymbol ? 'quarterly' : 'annual';
+  const part = financialsPart({ part: routePart, p, view: routeView, statement: routeStatement });
   const [preferredMode, setPreferredMode] = useState(readMode);
   const mode = routeView ?? preferredMode;
   const navigateWithView = useCallback<PageProps['navigate']>((next, options) => {
-    navigate(next.page === 'financials' ? { ...(routeView ? { view: routeView } : {}), ...(routeStatement ? { statement: routeStatement } : {}), ...next } : next, options);
-  }, [navigate, routeView, routeStatement]);
+    if (next.page !== 'financials') return navigate(next, options);
+    const { part: wanted = part, ...rest } = { ...(routeView ? { view: routeView } : {}), ...(routeStatement ? { statement: routeStatement } : {}), ...next };
+    navigate(financialsPart(rest) === wanted ? rest : { ...rest, part: wanted }, options);
+  }, [navigate, routeView, routeStatement, part]);
+  const onPart = (next: FinancialsPart) => navigateWithView({ page: 'financials', symbol, p, tf, part: next }, { replace: true });
   const [loaded, setLoaded] = useState<{ symbol: string; result: FinancialsLoadResult } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const pendingRetry = useRef<string | null>(null);
@@ -371,11 +374,8 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     );
     const leading = METRIC_GROUPS.filter((group) => OPEN_GROUPS.includes(group.id));
     const folded = METRIC_GROUPS.filter((group) => !OPEN_GROUPS.includes(group.id));
-    body = (
-      <>
-        {showQuarterly && quarterlyView && <QuarterStrip history={displayHistory} quarterly={quarterlyView} gaps={gaps} />}
-        {restating && (
-          <EpsBasisToggle
+    const basisToggle = restating && (
+      <EpsBasisToggle
             basis={epsBasis}
             label={restatedEpsLabel(displayHistory)}
             onBasis={(next) => {
@@ -383,7 +383,27 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
               writeEpsBasis(next);
             }}
           />
-        )}
+    );
+    body = part === 'overview' ? (
+      <>
+        {showQuarterly && quarterlyView && <QuarterStrip history={displayHistory} quarterly={quarterlyView} gaps={gaps} />}
+        {basisToggle}
+        <div className="fin-folds fin-folds-wide">
+          <KeyMetrics history={displayHistory} view={view} />
+          <SummaryChips history={displayHistory} annual={annualView} current={view} />
+        </div>
+      </>
+    ) : part === 'valuation' ? (
+      <>
+        <div className="fin-folds">
+          <ConservativePeCard history={displayHistory} />
+          <PeRiverCard history={displayHistory} />
+        </div>
+        <AnalystEpsCard key={`analyst-${displayHistory.symbol}`} history={displayHistory} />
+      </>
+    ) : (
+      <>
+        {basisToggle}
         {mode === 'table' ? (
           <StatementTable history={displayHistory} view={view} gaps={gaps} epsBasis={epsBasis} statement={routeStatement} onStatement={onStatement} />
         ) : (
@@ -400,14 +420,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {effectiveKind === 'annual' && <EarlierYearsSections history={displayHistory} mode={mode} statement={routeStatement} onStatement={onStatement} />}
         {displayHistory.market === 'TW' && !displayHistory.foreignReporter && eligibleLegacySymbol(displayHistory.symbol, name) &&
           <TwLegacyIncome key={displayHistory.symbol} symbol={displayHistory.symbol} />}
-        <AnalystEpsCard key={`analyst-${displayHistory.symbol}`} history={displayHistory} />
-        <div className="fin-folds">
-          <ConservativePeCard history={displayHistory} />
-          <KeyMetrics history={displayHistory} view={view} />
-          <SummaryChips history={displayHistory} annual={annualView} current={view} />
-          <PeRiverCard history={displayHistory} />
-          {mode === 'table' ? null : folded.map(metricCard)}
-        </div>
+        {mode === 'table' ? null : <div className="fin-folds">{folded.map(metricCard)}</div>}
         <FinancialNote className="fin-notes" label="資料來源與備註">
           <p className="fin-depth">{depthText(displayHistory, effectiveKind)}</p>
           <p>
@@ -442,6 +455,8 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         showQuarterly={showQuarterly}
         futuSymbol={symbol && key && !isTaiwanSymbol ? symbol.replace(/^([A-Z]+)-([A-Z])$/, '$1.$2') : null}
         mode={mode}
+        part={symbol && !fund && (key || isTaiwanSymbol) ? part : null}
+        onPart={onPart}
         localSymbols={localSymbols}
         homeListing={homeListing}
         onBack={onBack}
@@ -464,15 +479,13 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
             <button type="button" className="ghost-button" onClick={retry}>重試載入財報</button>
           </div>
         )}
-        {symbol && key && <div className="fin-intro">
+        {symbol && key && part === 'overview' && <div className="fin-intro">
           <CompanyOverview key={`overview-${symbol}`} symbol={symbol} market={isTaiwanSymbol ? 'TW' : 'US'} />
           <StockDigestBanner symbol={symbol} />
         </div>}
         {body}
-        {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection key={`chips-${symbol}`} symbol={symbol} /></>}
-        {symbol && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
-        {symbol && key && !isTaiwanSymbol && <InsiderBuysCard key={`insiders-${symbol}`} symbol={symbol} />}
-        {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}
+        {symbol && showTwCompanyReports && part === 'overview' && <MonthlyRevenueCard key={symbol} symbol={symbol} />}
+        {history && displayHistory && part === 'valuation' && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}
         <footer className="page-foot fin-foot">
           <FinancialNote label="資料限制與研究說明">
             <p>

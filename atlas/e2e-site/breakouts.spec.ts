@@ -48,7 +48,7 @@ test('the shipped real recalculation fills both markets before the next report j
       await expect(table).toContainText(point.asOf);
     const first = saved.markets[key].monthly.points[0];
     await expect(table.locator('tbody tr').first()).toContainText(`${first.strategies.swingHigh.comparison.rules.hold5.winRate.toFixed(1)}%`);
-    await card(page).getByText('參考日與保存說明', { exact: true }).click();
+    await card(page).getByText('更新、參考日與保存說明', { exact: true }).click();
     await expect(card(page)).toContainText('歷史回算時間');
     await expect(card(page)).not.toContainText(/近一週|近1週|每月重算結果尚未產生/);
     await noOverflow(page);

@@ -60,7 +60,7 @@ test('global includes Japanese spreads and both countries use the attached reaso
   const sourceRequests: string[] = [];
   page.on('request', request => { if (/fred\.stlouisfed|mof\.go\.jp|boj\.or\.jp/.test(request.url())) sourceRequests.push(request.url()); });
   await page.goto('./?page=world&view=jp-bonds');
-  await expect(page.getByRole('navigation', { name: '市場分頁' }).getByRole('link')).toHaveText(['大盤', '全球', '題材', '權證']);
+  await expect(page.getByRole('navigation', { name: '市場分頁' }).getByRole('link')).toHaveText(['大盤', '全球', '題材', '排行', '權證']);
   const tabs = page.getByRole('group', { name: '世界頁面' });
   await expect(tabs.getByRole('button')).toHaveText(['美債', '指數', '日債', '原物料', '匯率']);
   await expect(tabs.getByRole('button', { name: '日債', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -277,5 +277,72 @@ test('batch14 A15 chart remains visible with the drawing menu open on a short ph
     await expect(menu).toBeVisible();
     if (width === 600) expect((await menu.boundingBox())!.height).toBeLessThanOrEqual(241);
     await page.screenshot({ scale: 'css', path: info.outputPath(`pwa-atlas-b14-a-015-${width}.png`) });
+  }
+});
+
+type Batch44Tick = { label: string; left: number; right: number; width: number };
+declare global { interface Window { __batch44SpreadTicks?: (axis: HTMLCanvasElement) => Batch44Tick[] } }
+
+async function observeBatch44SpreadAxis(page: Page) {
+  await page.addInitScript(() => {
+    const frames = new WeakMap<HTMLCanvasElement, Batch44Tick[]>();
+    const isAxis = (ctx: CanvasRenderingContext2D) => ctx.canvas.matches('.rates-time-chart tr:last-child td:nth-child(2) canvas:first-child');
+    const proto = CanvasRenderingContext2D.prototype, fill = proto.fillRect, text = proto.fillText;
+    proto.fillRect = function(x, y, w, h) {
+      if (isAxis(this) && x === 0 && y === 0 && w >= this.canvas.clientWidth && h >= this.canvas.clientHeight) frames.set(this.canvas, []);
+      fill.call(this, x, y, w, h);
+    };
+    proto.fillText = function(label, x, y, maxWidth) {
+      if (isAxis(this) && this.textAlign === 'center' && label) {
+        const half = this.measureText(label).width / 2;
+        const frame = frames.get(this.canvas) ?? [];
+        frame.push({ label, left: x - half, right: x + half, width: this.canvas.clientWidth });
+        frames.set(this.canvas, frame);
+      }
+      if (maxWidth === undefined) text.call(this, label, x, y); else text.call(this, label, x, y, maxWidth);
+    };
+    window.__batch44SpreadTicks = axis => frames.get(axis) ?? [];
+  });
+}
+
+async function batch44Spread(page: Page) {
+  await page.clock.setFixedTime(new Date('2027-01-05T09:00:00Z'));
+  await bondSources(page);
+  const data = JSON.parse(history);
+  const days = Array.from({ length: 158 }, (_, i) => new Date(Date.UTC(2022, 0, 3 + i * 7)).toISOString().slice(0, 10));
+  data.asOf = days.at(-1);
+  data.weekly = {
+    dates: days,
+    series: Object.fromEntries(Object.entries(data.weekly.series).map(([key, values]) => [key, (values as (number | null)[]).slice(-days.length)])),
+  };
+  await page.route('**/report/rates-history.json', route => route.fulfill({ json: data }));
+  await observeBatch44SpreadAxis(page);
+  await page.goto('./?page=world');
+  const band = page.getByRole('region', { name: '美國10年債合理區間' });
+  await expect(band.locator('.yield-band-values b')).toHaveCount(3);
+  const spread = page.locator('section.rates-card', { has: page.getByRole('heading', { name: /^利差/ }) });
+  await spread.getByRole('button', { name: '全部', exact: true }).click();
+  return spread;
+}
+
+test('batch 44 treasury spread paints legible time-axis endpoints', async ({ page }, info) => {
+  for (const width of info.project.name === 'desktop-chromium' ? [390, 1440] : [390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const spread = await batch44Spread(page);
+    const axis = spread.locator('.rates-time-chart tr:last-child td:nth-child(2) canvas').first();
+    await expect(axis).toBeVisible();
+    await spread.evaluate(node => node.scrollIntoView({ block: 'center' }));
+    await settleLayout(page);
+    const ticks = () => axis.evaluate(node => window.__batch44SpreadTicks?.(node as HTMLCanvasElement) ?? []);
+    await expect.poll(async () => (await ticks()).map(tick => tick.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^2022/), expect.stringMatching(/^2025/)]));
+    for (const tick of await ticks()) {
+      // Canvas alignment rounds to a half CSS pixel.
+      expect(tick.left, `${tick.label} left at ${width}px`).toBeGreaterThanOrEqual(-1);
+      expect(tick.right, `${tick.label} right at ${width}px`).toBeLessThanOrEqual(tick.width + 1);
+    }
+    const band = page.getByRole('region', { name: '美國10年債合理區間' });
+    await expect(band.locator('.yield-band-values b')).toHaveText(['3.52%', '5.11%', '6.71%']);
+    await expect(band.locator('.yield-band-track')).toBeVisible();
+    expect(await band.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   }
 });

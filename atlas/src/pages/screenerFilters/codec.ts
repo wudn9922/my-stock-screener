@@ -131,7 +131,7 @@ export function parseFilters(value: string | null | undefined): FilterState {
     const key = rawKey?.trim().toLowerCase();
     if (!key) continue;
     if (key === 'ib') {
-      state.insiderCluster = parts.length === 1 && parts[0] === '1';
+      state.insider = parts.length === 1 && parts[0] === '1' ? 'cluster' : parts.length === 1 && parts[0] === '2' ? 'buy' : null;
       continue;
     }
     if (key === 'kp' && parts.length <= 2) {
@@ -226,7 +226,7 @@ export function serializeFilters(state: FilterState): string {
   if (state.vol !== null) tokens.push(`vol:${state.vol}`);
   if (state.dayVol != null) tokens.push(`dayvol:${state.dayVol}`);
   if (state.amt != null) tokens.push(`amt:${state.amt}`);
-  if (state.insiderCluster) tokens.push('ib:1');
+  if (state.insider) tokens.push(state.insider === 'cluster' ? 'ib:1' : 'ib:2');
   if (state.fq) tokens.push(`fq:${state.fq}`);
   if (state.fqeps) tokens.push('fqeps:1');
   for (const { key } of VOLATILITY_FILTERS) {

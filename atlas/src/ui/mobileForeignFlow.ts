@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { IChartApi, ISeriesApi } from 'lightweight-charts';
+import type { IChartApi, IPaneApi, Time } from 'lightweight-charts';
 
 const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 600px)');
 function subscribe(listener: () => void) {
@@ -24,7 +24,7 @@ export function useCompactForeignFlow() {
 
 /** Reserve the extra mobile pane below the existing price plot instead of dividing
  * its original height. Leave series weights, time scale, gestures and zoom alone. */
-export function reserveForeignFlowSpace(chart: IChartApi, series: ISeriesApi<'Histogram'>) {
+export function reserveForeignFlowSpace(chart: IChartApi, series: { getPane(): IPaneApi<Time> }) {
   const host = chart.chartElement().closest<HTMLElement>('.chart-host');
   const viewport = host?.closest<HTMLElement>('.chart-page-layout');
   if (!host || !viewport) return;

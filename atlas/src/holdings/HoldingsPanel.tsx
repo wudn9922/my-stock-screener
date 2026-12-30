@@ -341,6 +341,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   };
   const blocked = snapshot.loading || !!snapshot.error || busy || mexcSnapshot.busy;
   const importAccount = draft ?? selected?.account;
+  const [importRevision, setImportRevision] = useState<number | null>(null);
   const [sinopacManaged, setSinopacManaged] = useState<{
     key: string;
     id: string | null;
@@ -438,6 +439,11 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                 <option value="percent">損益 %</option>
               </select>
             </label>
+            {selected && <div className="holdings-selector-shortcut">
+              <a className="holdings-account-shortcut" href="#holdings-account-actions" onClick={event => {
+                event.preventDefault(); globalThis.document.getElementById('holdings-account-actions')?.focus();
+              }}>匯入與設定</a>
+            </div>}
           </div>
         </>
       )}
@@ -582,7 +588,6 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           accounts={document.accounts.map(entry => entry.account)} cloud={access.storageMode === 'cloud'} />}
       {snapshot.error && <p role="alert">{snapshot.error}</p>}
       {error && <p role="alert">{error}</p>}
-      {visibleMessage && <p role="status">{visibleMessage}</p>}
       <div className="holdings-toolbar">
         <button
           className="primary-button"
@@ -847,9 +852,10 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         </p>
       )}
       {!directory && !directoryError && <p role="status">載入股票目錄中…</p>}
+      {visibleMessage && <p role="status">{visibleMessage}</p>}
       {selected && (
         <>
-          <div className="holdings-toolbar">
+          <div id="holdings-account-actions" tabIndex={-1} className="holdings-toolbar">
             <button
               type="button"
               className="primary-button"
@@ -857,6 +863,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
               onClick={() => {
                 setDraft(null);
                 setEditing(true);
+                setImportRevision(selected.revision);
                 setInitial(undefined);
               }}
             >
@@ -869,6 +876,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
               onClick={() => {
                 setDraft(null);
                 setEditing(true);
+                setImportRevision(selected.revision);
                 setInitial(selected?.holdings);
               }}
             >
@@ -904,6 +912,9 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             >
               刪除帳戶
             </button>
+            <a href="#holdings-account-settings" onClick={event => {
+              event.preventDefault(); globalThis.document.getElementById('holdings-account-settings')?.focus();
+            }}>本金與帳戶設定</a>
           </div>
         </>
       )}
@@ -937,17 +948,33 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           account={importAccount}
           directory={directory}
           initial={initial}
+          previous={draft ? [] : selected?.holdings}
+          closes={Object.fromEntries(closingRows.filter(row => row.holding.accountId === importAccount.id
+            && row.quote && !row.quote.liveState).map(row => [row.holding.symbol, row.quote!.price]))}
+          availableCash={draft || !selected ? undefined : (shared && sharesCapital(selected.account.currency)
+            ? principalGroups.get('TWD')?.cash
+            : accountPrincipal(selected.account, rowsOf(selected.account.id), pendingAccounts,cashLedgers.get(selected.account.id),evaluated)?.cash)}
+          manualCash={!draft && !initial && selected?.account.kind !== 'crypto-exchange'
+            && !!(selected?.account.principal || selected && shared?.sharing.includes(selected))
+            && !statementLinked && !!selected}
+          saleDisabledReason={statementLinked || selected && cashLedgers.has(selected.account.id)
+            ? '此帳戶按券商成交記錄計算；匯入僅修正庫存，不重複計入賣款。'
+            : '未設定獨立本金或屬於加密資產帳戶；這次只更新庫存，不記入手動賣款。'}
+          canRecordSales={!!selected?.account.principal && importRevision === selected.revision
+            && !selected.holdings.some(h => h.source==='api') && !statementLinked && !cashLedgers.has(selected.account.id)}
           onCancel={() => {
             setEditing(false);
             setDraft(null);
           }}
-          onSave={async (account, holdings) => {
-            await store.replace(account, holdings);
+          onSave={async (account, holdings, sales) => {
+            if (!draft && selected?.revision !== importRevision) throw new Error('持股已變更，請重新預覽。');
+            if (sales.length && importRevision !== null) await store.replaceSales(account, holdings, sales, importRevision);
+            else await store.replace(account, holdings);
             setSessionView(account.id);
             setDraft(null);
             setEditing(false);
             setError('');
-            setMessage('已取代此帳戶持股。');
+            setMessage({ context, accountId:account.id, text: sales.length ? '已取代此帳戶持股。賣款與持股已同時儲存。' : '已取代此帳戶持股。' });
           }}
         />
       )}
@@ -955,7 +982,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         <p className="holdings-muted">目前顯示全部帳號。要匯入、修正、刪除或調整隱藏規則，請先在「持股帳戶」選擇單一帳戶。</p>
       )}
       {selected && (
-        <section className="console-card" aria-label="帳戶設定">
+        <section id="holdings-account-settings" tabIndex={-1} className="console-card" aria-label="帳戶設定">
           <PrincipalSettings key={selected.account.id + ':' + (selected.account.principal ?? '')} account={selected.account}
             sharedFrom={shared?.sharing.includes(selected) ? shared.owner.account.name : undefined}
             alsoSet={sharesCapital(selected.account.currency) && selected.account.principal !== undefined

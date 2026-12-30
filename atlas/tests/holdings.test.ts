@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   checkXlsx,
+  compareImport, importQuantity, makeTextTable, salePreview,
   detectMapping,
   makeTable,
   parseNumber,
@@ -55,6 +56,34 @@ const holding = (overrides: Partial<Holding> = {}): Holding => ({
 });
 
 describe('private browser import', () => {
+  it('keeps the physical paste line after titles, empty lines and a multiline quoted cell', async () => {
+    const t = await makeTextTable('來源說明\n\n代號,股數,均價,備註\n2330,1000,1900,"跨\n行"\n\n6488,5,210,測試');
+    const rows = previewSnapshot(t, detectMapping(t)!, tw, directory).rows;
+    expect(rows.map(row => [row.line, row.symbol])).toEqual([[4, '2330.TW'], [7, '6488.TWO']]);
+  });
+  it('does not count the basis of a removed holding twice when previewing a confirmed sale', () => {
+    const tsm = { symbol:'2330.TW', quantity:'1000', averageCost:'1900' };
+    const fox = { symbol:'2317.TW', quantity:'2000', averageCost:'210' };
+    const delta = compareImport([tsm,fox], [tsm]);
+    expect(delta.differences).toEqual([{symbol:'2317.TW', kind:'移除', quantity:'2000', releasedCost:'420000'}]);
+    expect(importQuantity(tw,delta.differences[0]!.quantity)).toBe('2 張');
+    expect(salePreview(delta.differences[0]!, '229')).toEqual({gross:'458000',realized:'38000'});
+    expect(salePreview(delta.differences[0]!, '')).toBeNull();
+    expect(salePreview(delta.differences[0]!, '0')).toBeNull();
+    expect(salePreview(delta.differences[0]!, '200')).toEqual({gross:'400000',realized:'-20000'});
+  });
+  it('compares quantities and values buy additions by their incremental cost, not the blended unit price', () => {
+    const pos = (symbol:string,quantity:string,averageCost:string) => ({symbol,quantity,averageCost});
+    const delta = compareImport([pos('A','20','100'),pos('B','80','8')], [pos('A','25','110'),pos('B','70','8'),pos('C','2','12')]);
+    expect(delta.differences.map(d => [d.symbol,d.kind,d.quantity])).toEqual([['A','加碼','5'],['B','減碼','10'],['C','新增','2']]);
+    expect(delta.purchase).toBe('774');
+    expect(salePreview(delta.differences[1]!, '9')).toEqual({gross:'90',realized:'10'});
+    expect(salePreview(delta.differences[2]!, '12')).toBeNull();
+    expect(importQuantity(tw,'50.5')).toBe('50.5 股');
+    expect(importQuantity(us,'1000')).toBe('1000 股');
+    expect(compareImport([pos('A','20','100')],[pos('A','25','40')]).purchase).toBeNull();
+    expect(compareImport([pos('A','20','100')],[pos('A','20','100')]).differences).toEqual([]);
+  });
   it.each([
     '代號\t庫存股數\t成本均價\n２３３０ 台積電\t１，５００\t８００',
     '股票代號  股數  均價\n2330  1,500  800',

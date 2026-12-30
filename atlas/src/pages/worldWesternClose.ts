@@ -43,7 +43,9 @@ export function worldWesternClose(symbol: string, live: LiveDaily, now: number, 
       if (!session || !regular || !time || !price || date(time) !== day || time > live.retrievedAt ||
           Math.abs(bar.close - price) >= 0.005 || regular.end < session.close || regular.end > session.close + 900 ||
           live.retrievedAt < session.close + 900 || time < session.close + (session.earlyClose ? 60 : 660)) return false;
-      return date(regular.end) === day && time >= regular.end && time <= regular.end + 900;
+      // The dated native cash-index row and independent post-auction meta price agree.
+      // Yahoo can timestamp the final index publication over an hour after the CSPA.
+      return date(regular.end) === day && time >= regular.end;
     }
     const print = quote?.indexObservation;
     const time = quote?.asOf;

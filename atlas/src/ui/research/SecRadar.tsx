@@ -25,12 +25,13 @@ export function SecRadar({
   symbol?: string;
   symbols?: string[];
 }) {
+  if (symbol) return <SecData key={symbol} symbol={symbol} />;
   return (
     <ResearchDisclosure
-      key={symbol ?? symbols?.join(",") ?? "all"}
+      key={symbols?.join(",") ?? "all"}
       title="SEC 8-K 重大事件雷達"
     >
-      <SecData symbol={symbol} symbols={symbols} />
+      <SecData symbols={symbols} />
     </ResearchDisclosure>
   );
 }

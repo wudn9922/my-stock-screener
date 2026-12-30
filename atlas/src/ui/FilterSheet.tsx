@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { BarChart3, Layers3, SlidersHorizontal, X } from 'lucide-react';
+import { BarChart3, Layers3, SlidersHorizontal, Users, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useDialogFocus } from './useDialogFocus';
 import { marketVolumeValue } from './format';
@@ -8,6 +8,7 @@ import {
   removeFilter, volumeThresholdOf, type ChipId, type FilterState,
 } from '../pages/screenerFilters';
 import { TechnicalSections } from './filterSheet/TechnicalSections';
+import { ChipSections } from './filterSheet/ChipSections';
 import { FundamentalSections } from './filterSheet/FundamentalSections';
 import { GrowthSection } from './filterSheet/GrowthSection';
 import { termsOf, type GateTermsMap } from './filterSheet/GrowthGateBlock';
@@ -30,7 +31,7 @@ export function FilterSheet(props: FilterSheetProps) {
   const [monthlyCount, setMonthlyCount] = useState(value.mrev?.months ?? 3);
   const [terms, setTerms] = useState<GateTermsMap>(() => termsOf(value));
   const [termEdits, setTermEdits] = useState<TermEdits>({});
-  const [category, setCategory] = useState<'all' | 'technical' | 'fundamental'>('all');
+  const [category, setCategory] = useState<'all' | 'technical' | 'chips' | 'fundamental'>('all');
   const sheetRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ id: number; y: number; dy: number } | null>(null);
@@ -151,7 +152,8 @@ export function FilterSheet(props: FilterSheetProps) {
       : null;
   const marketName = market === 'US' ? '美股' : '台股';
   const draftChips = activeChips(draft, availability, market, props.hasFixedMAs);
-  const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY', 'fq', 'fqeps', 'mrev', 'mrev3', 'insiderCluster'].includes(chip.key)).length;
+  const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY', 'fq', 'fqeps', 'mrev', 'mrev3'].includes(chip.key)).length;
+  const chipCount = draftChips.filter((chip) => chip.key === 'insider').length;
   const section = { market, availability, draft, update, termEditor };
 
   return createPortal(
@@ -190,7 +192,9 @@ export function FilterSheet(props: FilterSheetProps) {
         <nav className="fs-categories" aria-label="篩選分類">
           {([
             ['all', '全部條件', Layers3, draftChips.length],
-            ['technical', '行情與技術', BarChart3, draftChips.length - fundamentalCount],
+            ['technical', '行情與技術', BarChart3, draftChips.length - fundamentalCount - chipCount],
+            // Insider purchases are the only condition here so far, and only US filings are read.
+            ...(market === 'US' ? [['chips', '籌碼', Users, chipCount] as const] : []),
             ['fundamental', '基本面', SlidersHorizontal, fundamentalCount],
           ] as const).map(([key, label, Icon, selected]) => <button key={key} type="button" aria-pressed={category === key} onClick={() => setCategory(key)}><Icon size={16} />{label}{selected > 0 && <span>{selected}</span>}</button>)}
         </nav>
@@ -206,7 +210,7 @@ export function FilterSheet(props: FilterSheetProps) {
           }}>{chip.label}{chip.unavailable && '（暫不套用）'}<X size={12} /></button>)}</div>
         </div>}
         <div className="fs-body">
-          <div hidden={category === 'fundamental'}>
+          <div hidden={category !== 'all' && category !== 'technical'}>
             <TechnicalSections
               {...section}
               marketName={marketName} setDraft={setDraft} invalidDraft={invalidDraft}
@@ -215,12 +219,15 @@ export function FilterSheet(props: FilterSheetProps) {
               amountText={amountText} setAmountText={setAmountText} amountInvalid={amountInvalid}
             />
           </div>
-          <div hidden={category === 'technical'}>
+          {market === 'US' && <div hidden={category !== 'all' && category !== 'chips'}>
+            <ChipSections {...section} insiderNotice={props.insiderNotice} />
+          </div>}
+          <div hidden={category !== 'all' && category !== 'fundamental'}>
             <FundamentalSections
               {...section}
               growthPending={growthPending} fundamentalsBlocked={fundamentalsBlocked}
               retryPe={props.retryPe} retryPeRiver={props.retryPeRiver}
-              insiderNotice={props.insiderNotice} monthlyRevenueNotice={props.monthlyRevenueNotice}
+              monthlyRevenueNotice={props.monthlyRevenueNotice}
               peLower={peLower} setPeLower={setPeLower} peUpper={peUpper} setPeUpper={setPeUpper} peInvalid={peInvalid}
               perLower={perLower} setPerLower={setPerLower} perUpper={perUpper} setPerUpper={setPerUpper} perInvalid={perInvalid}
               monthlyCount={monthlyCount} setMonthlyCount={setMonthlyCount}

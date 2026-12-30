@@ -45,6 +45,8 @@ export function HoldingsTotals({
   const foreignUsed = has('USD') || showUsdt;
   const showForeign = foreignUsed || pending || !has('TWD');
   const showTw = has('TWD') || pending || !foreignUsed;
+  const convertsUsdt = rows.some(({ holding }) => holding.costCurrency === 'USDT') || futures.length > 0 || exchangeAccounts.length > 0;
+  const heldUsd = rows.some(({ holding }) => holding.costCurrency === 'USD');
   const metrics = (value: PortfolioAmount, currency: string) => (
     <dl className="portfolio-total-values">
       <div>
@@ -145,7 +147,7 @@ export function HoldingsTotals({
           已隱藏 {hidden} 檔持股，未計入總計與小計。
         </p>
       )}
-      {rates.map((rate) => (
+      {rates.filter(rate => convertsUsdt || heldUsd && rate.currency === 'USD').map((rate) => (
         <p className="holdings-muted" key={rate.currency}>
           1 {rate.currency}＝{formatAmount(rate.twd, 4)} TWD · 匯率日期 {rate.asOf}
         </p>

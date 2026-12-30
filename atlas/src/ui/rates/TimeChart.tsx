@@ -95,6 +95,7 @@ export function TimeChart({
   hideLatestLabel = false,
   leftPaddingBars = 0,
   fullYearTicks = false,
+  alignTimeAxisEdges = false,
   countUnit = '點',
 }: {
   lines: readonly ChartLine[];
@@ -113,6 +114,7 @@ export function TimeChart({
   hideLatestLabel?: boolean;
   leftPaddingBars?: number;
   fullYearTicks?: boolean;
+  alignTimeAxisEdges?: boolean;
   countUnit?: string;
 }) {
   const linesRef = useRef(givenLines);
@@ -159,6 +161,8 @@ export function TimeChart({
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
       // A low minimum spacing lets fitContent show 20+ years of weekly points on a phone.
       timeScale: { borderVisible: false, rightOffset: RIGHT_OFFSET, minBarSpacing: 0.05,
+        // Only opt-in cards align the first and last tick within the canvas.
+        ...(alignTimeAxisEdges ? { fixLeftEdge: true, fixRightEdge: true } : {}),
         // Native edge alignment gives the full year space without adding fake bars.
         ...(fullYearTicks ? { fixLeftEdge: true, tickMarkFormatter: (time: Time, type: TickMarkType) => {
           const day = timeKey(time);
@@ -212,7 +216,7 @@ export function TimeChart({
       chartRef.current = null;
       series.clear();
     };
-  }, [zoom, fullYearTicks, firstTickDay]);
+  }, [zoom, fullYearTicks, firstTickDay, alignTimeAxisEdges]);
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -262,7 +266,7 @@ export function TimeChart({
     }
     viewRef.current?.show(() => fitTimeRange(chart, leftPaddingBars, pointsRef.current));
     if (countRef.current) countRef.current.textContent = String(pointsRef.current);
-  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues, hideLatestLabel, leftPaddingBars, fullYearTicks, firstTickDay]);
+  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues, hideLatestLabel, leftPaddingBars, fullYearTicks, firstTickDay, alignTimeAxisEdges]);
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !bands.length) return;
@@ -271,7 +275,7 @@ export function TimeChart({
     const overlay = new TimeBands(bands);
     pane.attachPrimitive(overlay);
     return () => { if (chartRef.current === chart) pane.detachPrimitive(overlay); };
-  }, [bands, zoom, fullYearTicks, firstTickDay]);
+  }, [bands, zoom, fullYearTicks, firstTickDay, alignTimeAxisEdges]);
   const changeZoom = (factor: number) => {
     const scale = chartRef.current?.timeScale();
     const range = scale?.getVisibleLogicalRange();

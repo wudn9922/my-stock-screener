@@ -91,12 +91,12 @@ export function evaluateWatchlist(
   const candidates = list.kind === 'manual' ? source.filter((item) => list.symbols.includes(item.symbol)) : source;
   const context = { market: list.market, growth, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys, chartPatterns };
   const passed = new Set(applyFilters(candidates, filters, context));
-  if (filters.insiderCluster) {
+  if (filters.insider) {
     // A member whose own SEC filing cannot be read neither leaves nor freezes the list: a filing can stay
     // unreadable for the whole 90-day window. It stays while every other condition still holds.
     const before = new Set((list.lastViewed ?? (list.lastOpenedAt !== null ? list.history.at(-1) : undefined))?.members.map((member) => member.symbol));
     const doubtful = candidates.filter((item) => before.has(item.symbol) && insiderClusterStatus(insiderBuys, item.symbol) === null);
-    for (const item of applyFilters(doubtful, { ...filters, insiderCluster: undefined }, context)) passed.add(item);
+    for (const item of applyFilters(doubtful, { ...filters, insider: null }, context)) passed.add(item);
   }
   return candidates.filter((item) => passed.has(item)).map(({ symbol, name }) => ({ symbol, name }));
 }

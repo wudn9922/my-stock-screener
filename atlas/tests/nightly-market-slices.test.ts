@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
 import { stockRs } from '../src/pages/relativeStrength';
-import { parseNightlyMarketSlices } from '../src/report/nightlyMarketSlices';
+import { dataHealth } from '../src/report/dataHealth';
+import { loadNightlyMarketSlices, parseNightlyMarketSlices } from '../src/report/nightlyMarketSlices';
 import { parseUniverse } from '../src/report/universe';
+import { HealthEntryRow } from '../src/ui/DataHealthPanel';
 
 const asOf = '2026-12-15';
 const slice = { version: 1, asOf, breadth: {}, breakoutWarning: {}, rs: {
@@ -25,6 +29,31 @@ describe('published nightly Taiwan market indicators', () => {
     expect(stockRs(updated, 'NVDA')).toMatchObject({ rank: 60, date: asOf });
     expect(stockRs({ ...updated, nightlyRs: { ...nightlyRs, asOf: '2026-12-13' } }, '2330.TW'))
       .toMatchObject({ rank: 71, date: '2026-12-14' });
+  });
+
+  it.each([
+    ['2026-12-15T17:22:13.456+00:00', '2026/12/16 01:22'],
+    [undefined, '更新時間未知'],
+    ['2026-12-16', '更新時間未知'],
+  ])('shows actual nightly generation time separately from the data day (%s)', async (generatedAt, time) => {
+    const fetcher = vi.fn().mockResolvedValue(Response.json({ ...slice, generatedAt }));
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      await expect(loadNightlyMarketSlices(true)).resolves.toMatchObject({ asOf });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      const entry = dataHealth.getSnapshot().find(row => row.id === 'optional:晚間市場指標');
+      if (!entry) throw new Error('Nightly market data health record missing');
+      expect(entry).toMatchObject({
+        date: generatedAt?.includes('T') ? generatedAt : null,
+        source: '台股全市場 · 寬度、突破、相對強弱',
+        detail: `資料日 ${asOf}`,
+      });
+      const html = renderToStaticMarkup(createElement(HealthEntryRow, { entry }));
+      expect(html).toContain(`${time} · 台股全市場 · 寬度、突破、相對強弱`);
+      expect(html).toContain(`資料日 ${asOf}`);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('rejects malformed or out-of-range ranking evidence', () => {

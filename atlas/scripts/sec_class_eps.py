@@ -32,6 +32,7 @@ import build_financials as fin
 from refresh_sec_eps_gaps import only_filled
 import sec_line_totals as line_totals
 import sec_parse
+import recent_revenue_faces as revenue_faces
 
 EPS = ("epsDiluted", "epsBasic")
 KINDS = {"annual": "4", "quarterly": "1"}           # the data sets' number of quarters
@@ -106,16 +107,25 @@ def wanted_tag(tag):
 _TAGS = {tag.encode() for tag in (*TAGS, *INCOMES, CONTINUING)}
 
 
-def read_quarter(path, ciks):
+def read_quarter(path, ciks, *, recent_revenue=None):
     """{cik: {accession: {form, filed, ni: {quarters+day: [incomes]}, eps: {member: {letter+quarters+day: value}}}}}, {cik: newest report}"""
     with zipfile.ZipFile(path) as archive:
         lines = table(archive, "sub.txt")
         at = {name: i for i, name in enumerate(next(lines))}
-        filings = {}
+        filings, scopes = {}, {}
         for line in lines:
             row = line.decode("utf-8", "replace").rstrip("\r\n").split("\t")
             if row[at["form"]] in FORMS and int(row[at["cik"]]) in ciks:
                 filings[row[at["adsh"]].encode()] = (int(row[at["cik"]]), row[at["form"]], row[at["filed"]])
+                if (recent_revenue is not None and row[at["form"]] in ("10-Q", "10-K")
+                        and "period" in at and re.fullmatch(r"[0-9]{8}", row[at["period"]])
+                        and re.fullmatch(r"[0-9]{8}", row[at["filed"]])):
+                    scopes[row[at["adsh"]].encode()] = (row[at["cik"]], row[at["period"]].encode(), row[at["filed"]])
+        try:
+            faces = revenue_faces.Faces(archive, scopes) if scopes else None
+        except (KeyError, ValueError, UnicodeError, StopIteration):
+            faces = None  # Optional presentation evidence never prevents the normal class EPS pass.
+
         lines = table(archive, "num.txt")
         header = next(lines)
         if header[:9] != ["adsh", "tag", "version", "ddate", "qtrs", "uom", "segments", "coreg", "value"]:
@@ -124,11 +134,15 @@ def read_quarter(path, ciks):
         for line in lines:
             start = line.index(b"\t")
             tag = line[start + 1:line.index(b"\t", start + 1)]
+            if faces and line[:start] in faces.tags:
+                faces.observe(line[:start], tag, line)
             if not wanted_tag(tag) or line[:start] not in filings:
                 continue
             _, tag, _, day, quarters, _, segments, other, value = line.decode("utf-8", "replace").rstrip("\r\n").split("\t")[:9]
             if quarters in KINDS.values() and not other and value:
                 kept.setdefault(line[:start], []).append((tag, quarters + day, segments.rstrip(";"), float(value)))
+    if faces:
+        recent_revenue.update(faces.receipts())
     found, newest = {}, {}
     for accession, (cik, _, filed) in filings.items():
         newest[cik] = max(newest.get(cik, ["", ""]), [iso(filed), accession.decode()])

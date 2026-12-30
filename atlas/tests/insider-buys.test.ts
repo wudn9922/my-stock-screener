@@ -34,7 +34,7 @@ describe('SEC insider buys', () => {
     const file = parseInsiderBuys(report);
     expect(serializeFilters(state)).toBe('ib:1');
     expect(activeChips(state)[0]?.label).toBe('近 30 天內部人集體買進');
-    expect(serializeFilters(removeFilter(state, 'insiderCluster'))).toBe('');
+    expect(serializeFilters(removeFilter(state, 'insider'))).toBe('');
     expect(applyFilters(items, state, { market: 'US', insiderBuys: file }).map(row => row.symbol)).toEqual(['BRK.B']);
     expect(applyFilters(items, state, { market: 'US', insiderBuys: null })).toEqual([]);
     const partial = parseInsiderBuys({ ...report, incomplete: true });
@@ -63,7 +63,7 @@ describe('SEC index coverage and bounded filing exceptions', () => {
     const partial = withCoverage(coverage);
     expect(partial?.filterCoverage).toEqual(coverage);
     const context = { market: 'US', insiderBuys: partial } as const;
-    expect(filterAvailability(candidates, context).insiderCluster).toBeNull();
+    expect(filterAvailability(candidates, context).insider).toBeNull();
     expect(applyFilters(candidates, cluster, context).map(row => row.symbol)).toEqual(['BRK.B']);
     expect(insiderClusterStatus(partial, 'AAPL')).toBeNull();
     expect(insiderClusterStatus(partial, 'NVDA')).toBe(false); // nothing of its own is in doubt
@@ -79,7 +79,7 @@ describe('SEC index coverage and bounded filing exceptions', () => {
       const file = withCoverage(metadata);
       expect(file).not.toBeNull();
       const context = { market: 'US', insiderBuys: file } as const;
-      expect(filterAvailability(candidates, context).insiderCluster).toContain(message);
+      expect(filterAvailability(candidates, context).insider).toContain(message);
       expect(applyFilters(candidates, cluster, context)).toEqual([]);
       expect(insiderClusterStatus(file, 'BRK.B')).toBeNull();
     }

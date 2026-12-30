@@ -19,10 +19,12 @@ export function dispositionStatus(event: OfficialAlert, today: string) {
           ? "公告處置期間內"
           : "公告期間已過 · 展延／解除待確認";
 }
+/** One stock's own 公告 page shows its notices at once; the market page keeps the long list folded. */
 export function OfficialAlerts({ symbol }: { symbol?: string }) {
+  if (symbol) return <AlertData key={symbol} symbol={symbol} />;
   return (
-    <ResearchDisclosure key={symbol ?? "all"} title="台股官方注意／處置追蹤">
-      <AlertData symbol={symbol} />
+    <ResearchDisclosure title="台股官方注意／處置追蹤">
+      <AlertData />
     </ResearchDisclosure>
   );
 }
@@ -63,7 +65,7 @@ function AlertData({ symbol }: { symbol?: string }) {
         </p>
       </ResearchNote>
       {sources.map(([key, s]) => (
-        <Provenance key={key} data={s} />
+        <Provenance key={key} data={s} label={symbol ? (key.endsWith(":notice") ? "注意公告來源" : "處置公告來源") : undefined} />
       ))}
       {symbol && (
         <>
@@ -127,14 +129,14 @@ function AlertData({ symbol }: { symbol?: string }) {
             />
           </label>
         )}
-        <label>
+        {!symbol && <label>
           市場
           <select value={market} onChange={(e) => setMarket(e.target.value)}>
             <option value="all">上市＋上櫃</option>
             <option value="TW">上市</option>
             <option value="TWO">上櫃</option>
           </select>
-        </label>
+        </label>}
         <label>
           公告
           <select value={kind} onChange={(e) => setKind(e.target.value)}>

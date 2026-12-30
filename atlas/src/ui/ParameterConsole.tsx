@@ -236,6 +236,7 @@ export function ParameterConsole({ part = 'all', stockParameters }: {
         <ConsoleDialog
           title={dialog.mode === 'edit' ? `編輯 ${dialog.stock.ticker} 均線參數` : dialog.mode === 'remove' ? '移出分組（保留均線）？' : '確定刪除個股均線？'}
           busy={busy}
+          keepEdits
           onClose={() => setDialog(null)}
         >
           {message && (

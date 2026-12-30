@@ -28,6 +28,11 @@ export interface HoldingAccount {
 }
 export interface CashAdjustment { id: string; amount: string; note: string; at: string; opening?: true; openingCash?:string }
 export const CASH_ADJUSTMENTS_MAX = 20;
+// Reserved note prefixes preserve the v1 adjustment shape for older clients.
+export const IMPORT_SALE_NOTE = '【匯入成交】';
+export const IMPORT_BASIS_NOTE = '【匯入成本】';
+export const isImportSaleAdjustment = (note: string) => note.startsWith(IMPORT_SALE_NOTE) || note.startsWith(IMPORT_BASIS_NOTE);
+export interface ImportSale { symbol: string; price: string; id: string; basisId: string }
 export interface CashLedgerTrade {
   /** Only set for the exact opening timestamp, from this owner's explicit reconciliation. */
   openingCashIncluded?:boolean;
@@ -129,6 +134,18 @@ export function validateCashAdjustmentInput(value: unknown) {
       || !/[1-9]/.test(row.amount) || typeof row.note !== 'string' || !row.note.trim()
       || row.note.length > 80 || /[\x00-\x1f\x7f]/.test(row.note)) fail();
   return { id, amount: row.amount, note: row.note.trim() };
+}
+export function validateImportSales(value: unknown): ImportSale[] {
+  if (!Array.isArray(value) || !value.length || value.length > CASH_ADJUSTMENTS_MAX) fail();
+  const sales = value.map(raw => {
+    const row = holdingsObject(raw);
+    keys(row, ['symbol','price','id','basisId']);
+    if (typeof row.symbol !== 'string' || !/^[A-Z0-9][A-Z0-9./-]{0,31}$/.test(row.symbol)) fail();
+    return { symbol: row.symbol, price: holdingDecimal(row.price), id: holdingsId(row.id), basisId: holdingsId(row.basisId) };
+  });
+  if (new Set(sales.map(row => row.symbol)).size !== sales.length
+    || new Set(sales.flatMap(row => [row.id,row.basisId])).size !== 2 * sales.length) fail();
+  return sales;
 }
 export function validateHoldingAccount(value: unknown): HoldingAccount {
   const row = holdingsObject(value);
@@ -329,17 +346,23 @@ export async function handleHoldings(db: HoldingsDatabase, owner: string, body: 
   }
   let payload: Record<string, unknown> = {},
     expected: number | null = null;
-  if (operation === 'replaceAccount') {
+  if (operation === 'replaceAccount' || operation === 'replaceWithSales') {
     const account = validateHoldingAccount(body.account);
     const entry = validateAccountState({ account, holdings: body.holdings, revision: 0 });
     payload = { account: entry.account, holdings: entry.holdings };
     expected = holdingsRevision(body.expectedRevision);
+    if (operation === 'replaceWithSales') {
+      if (expected === null) fail();
+      payload.sales = validateImportSales(body.sales);
+    }
   } else if (operation === 'setPrincipal') {
     payload = { accountId: holdingsId(body.accountId), principal: body.principal === null ? null : holdingDecimal(body.principal) };
     expected = holdingsRevision(body.expectedRevision);
     if (expected === null) fail();
   } else if (operation === 'adjustCash') {
-    payload = { accountId: holdingsId(body.accountId), adjustment: validateCashAdjustmentInput(body.adjustment) };
+    const adjustment = validateCashAdjustmentInput(body.adjustment);
+    if (isImportSaleAdjustment(adjustment.note)) fail();
+    payload = { accountId: holdingsId(body.accountId), adjustment };
     expected = holdingsRevision(body.expectedRevision);
     if (expected === null) fail();
   } else if (operation === 'upsert') {

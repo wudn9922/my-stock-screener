@@ -52,7 +52,14 @@ const report = z.object({
     (file.incomplete && file.filterCoverage.status === 'complete'))));
 
 export type InsiderBuys = z.infer<typeof report>;
+export type InsiderPurchases = InsiderBuys['stocks'][string];
 export const INSIDER_CLUSTER_LABEL = '近 30 天內部人集體買進';
+export const INSIDER_BUY_LABEL = '近 90 天董事或主管買進';
+/** Smaller purchases are mostly staff share plans, not a decision worth following. */
+export const INSIDER_MIN_AMOUNT = 25_000;
+/** `cluster`: the producer's three independent groups in 30 days; `buy`: one director or officer in the 90-day file. */
+export type InsiderCondition = 'cluster' | 'buy';
+export const INSIDER_CONDITION_LABELS: Record<InsiderCondition, string> = { buy: INSIDER_BUY_LABEL, cluster: INSIDER_CLUSTER_LABEL };
 
 export function parseInsiderBuys(raw: unknown): InsiderBuys | null {
   const result = report.safeParse(raw);
@@ -84,6 +91,29 @@ export function insiderBuysUnconfirmed(file: InsiderBuys, ticker: string): boole
 export function insiderClusterStatus(file: InsiderBuys | null | undefined, ticker: string): boolean | null {
   if (!file || !canFilterInsiderBuys(file) || insiderBuysUnconfirmed(file, ticker)) return null;
   return insiderBuysFor(file, ticker)?.clusterBuy === true;
+}
+
+const HOLDER_TITLES = ['持股逾一成股東', '其他內部人'];
+const FIRM = /\b(INC|CORP|LLC|L\.L\.C|LP|L\.P|LTD|FUND|CAPITAL|ADVISORS|MANAGEMENT|PARTNERS|HOLDINGS|A\/S|S\.A)\b/i;
+/** A joint filing lists every related person and firm. */
+export const insiderFirm = (names: string): string | undefined => names.split(' / ').find(part => FIRM.test(part));
+
+/** Directors and officers buying for themselves. One who is at most a director but owns more than 10%, or files
+ *  together with a firm, is a fund investing its clients' money. */
+export function isInsiderManager({ name, title }: Pick<InsiderPurchases['insiders'][number], 'name' | 'title'>): boolean {
+  const titles = title.split(' / ');
+  const holder = titles.includes('持股逾一成股東') || insiderFirm(name) !== undefined;
+  return titles.some(part => part === '董事' ? !holder : !HOLDER_TITLES.includes(part) && !(holder && /^see remarks/i.test(part)));
+}
+
+export const managerPurchases = (stock: InsiderPurchases) =>
+  stock.insiders.filter(person => person.amount >= INSIDER_MIN_AMOUNT && isInsiderManager(person));
+
+export function insiderConditionStatus(file: InsiderBuys | null | undefined, ticker: string, condition: InsiderCondition): boolean | null {
+  const cluster = insiderClusterStatus(file, ticker);
+  if (cluster === null || condition === 'cluster') return cluster;
+  const stock = insiderBuysFor(file, ticker);
+  return !!stock && managerPurchases(stock).length > 0;
 }
 
 export function insiderCoverageNotice(file: InsiderBuys | null | undefined): string | null {

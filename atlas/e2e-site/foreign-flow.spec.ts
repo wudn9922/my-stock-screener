@@ -53,6 +53,15 @@ async function openForeignDetails(flow: ReturnType<Page['getByRole']>) {
   }
 }
 
+// On a phone a press on the chart first closes the open details, so close them before using the chart.
+async function closeForeignDetails(page: Page, flow: ReturnType<Page['getByRole']>) {
+  const disclosure = flow.locator('.foreign-flow-disclosure');
+  if (await disclosure.isVisible() && await disclosure.getAttribute('aria-expanded') === 'true') {
+    await page.keyboard.press('Escape');
+    await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+  }
+}
+
 // Project the center of a known fixture candle in the initial chart window.
 // Widely separated taps are individual gestures, unlike a sweep of nearby taps
 // which can become double-taps and skip entire categories on a narrow screen.
@@ -160,7 +169,10 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   const total = flow.getByLabel('外資及陸資總持股（張）');
   // The pane's own legend (drawn in the chart) is mirrored for assistive technology.
   const paneLegend = flow.locator('.foreign-pane-readout');
+  // The reset button is outside the phone's details card, so pressing it closed the card.
+  await openForeignDetails(flow);
   await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await closeForeignDetails(page, flow);
   for (const [i, ownership] of [[8, '10,400 張'], [65, null], [22, '0 張'], [83, '11,000 張']] as const) {
     const day = days[i]!, sample = expected.get(day)!;
     // The mobile trend toggle is farther down in the expanded details. Move
@@ -200,6 +212,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
       await expect(readout).toHaveText(/資料至 2026-10-07/);
       if (i === 8) {
         const startScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
+        await openForeignDetails(flow);
         for (const pressed of ['false', 'true']) {
           await toggle.tap();
           await expect(toggle).toHaveAttribute('aria-pressed', pressed);
@@ -207,6 +220,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
         }
         // Consecutive taps toggle the plot, not iPad Safari’s document zoom.
         expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeCloseTo(startScale, 3);
+        await closeForeignDetails(page, flow);
       }
     }
   }
@@ -322,7 +336,8 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
   } else await openForeignDetails(flow);
   await expect(readout).toHaveText(`${day} · 無資料`);
   if (held) {
-    // The open details card covers the middle of the candles; tap above it.
+    // The card closes first and leaves the cursor; the next tap puts the cursor away.
+    await closeForeignDetails(page, flow);
     await held.finish({ x, y: box.y + box.height * .3 });
     await expect(readout).not.toHaveText(`${day} · 無資料`);
   }

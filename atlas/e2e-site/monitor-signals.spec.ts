@@ -3,7 +3,7 @@ import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { openListActions } from './archive-fixture';
 import { mockSite } from './mocks';
-import { accessEnvelope, installLineAccount, OWNER_USER_ID } from './account-fixture';
+import { accessEnvelope, accountDatabase, installLineAccount, OWNER_USER_ID } from './account-fixture';
 import type { MonitorSignal, MonitorSnapshot } from '../../supabase/functions/monitor-signals/contract';
 
 const signal = (extra: Partial<MonitorSignal> = {}): MonitorSignal => ({ groupId: 'us_g1', groupName: '美股權值精選', ticker: 'NVDA', name: 'NVIDIA', market: 'US',
@@ -224,6 +224,27 @@ test('verified zero groups and synced lists yield the My Lists link; a failed lo
 test('on a phone both list and signal content start below the selected underline', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await setup(page); await mockSignals(page, []);
+  // The geometry case exercises a genuinely empty list. New accounts otherwise
+  // start with the eight default chart favourites, which now render in the board.
+  await page.route('**/__empty-monitor-watchlist-fixture', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><title>Empty monitor watchlist fixture</title>',
+  }));
+  await page.goto('./__empty-monitor-watchlist-fixture');
+  await page.evaluate(database => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open(database, 4);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('symbols', { keyPath: 'symbol' });
+      request.result.createObjectStore('app');
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction('app', 'readwrite');
+      transaction.objectStore('app').put({ watchlist: [], activeSymbol: '2330.TW', provider: 'market' }, 'settings');
+      transaction.oncomplete = () => { db.close(); resolve(); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+  }), accountDatabase(OWNER_USER_ID, 'cloud'));
   await page.goto('./?page=watchlist');
   const tabs = page.getByRole('group', { name: '行情來源' });
   const board = page.locator('.watchlist-board');
