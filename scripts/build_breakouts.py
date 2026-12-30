@@ -36,7 +36,7 @@ comparison 的四組欄位仍保留，但新版波段的分母只含合格首次
   再對所有突破平均（＝與策略相同的進場日分布與持有天數）。另給窗口層級的全市場基準
   （窗口內每個成熟進場日等權平均）。
 - 偏誤：universe 是「現在」的名單（存活者偏差）；CSV 歷史約 200 根，120 日前高只涵蓋約半年；
-  台股為未還原股價，持有期間除息會壓低報酬；asOf 當日沒有更新的 CSV 不列入。
+  台股個股只依決策當時可知且核實的現金除息處理；未覆蓋的歷史仍為價格口徑。asOf 當日沒有更新的 CSV 不列入。
 """
 
 import argparse
@@ -64,6 +64,7 @@ from breakout_outcomes import GATE_ATR_PERIOD, OBSERVATION_DAYS, evaluate_attemp
 from swing_cohort import COUNTING_MODEL, diagnostics, included, swing_attempts  # noqa: E402
 from market_sessions import market_prices, REMOVED_WEEKENDS  # noqa: E402
 from scripts import indicator_liquidity as liquidity  # noqa: E402
+from scripts.analytical_cash_series import signal_frame  # noqa: E402
 
 BREAKOUTS_JSON_VERSION = 2
 HIGH_LOOKBACKS = (20, 60, 120)
@@ -250,7 +251,7 @@ def summarize(events, eligible, base_by_day, mature_days=MATURE_DAYS):
 
 
 def build_market(frames, universe_label, market_key, as_of=None, *, strategy_specs=None, window_specs=None, breadth=None,
-                 liquidity_listed=None, closed=()):
+                 liquidity_listed=None, closed=(), cash_ledger=None):
     """
     單一市場的突破統計（純計算，不讀檔）。
     frames：{symbol: DataFrame（index 為日期，欄位 High、Low、Close、Volume）}
@@ -281,8 +282,17 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
 
     stocks = []
     anomaly_rows = []
+    cash_unknown = {}
     for symbol, bars in frames.items():
-        clean, anomalies = clean_bars(bars, as_of)
+        # Raw frames remain the basis for volume, listing, calendar and liquidity.
+        # Causal fixed units are used only inside the homogeneous signal/outcome engine.
+        analytical, boundaries = signal_frame(bars.loc[:as_of], symbol, market_key, cash_ledger)
+        if boundaries:
+            cash_unknown[symbol] = [d.date().isoformat() for d in boundaries]
+            # Like an unresolvable price-basis discontinuity, never infer an entry
+            # or a five-session result across a positively known, unverified event.
+            analytical = analytical.loc[boundaries[-1]:]
+        clean, anomalies = clean_bars(analytical, as_of)
         if clean is None or clean.index[-1] != as_of:
             continue
         anomaly_rows.extend((day, symbol, change) for day, change in anomalies)
@@ -398,6 +408,7 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
         # asOf 當日沒有有效K線（CSV 停更、當日無成交、只有週末K線）的檔數
         "stale": universe_count - len(stocks),
         "weekendBars": weekend_bars,
+        **({"cashDecision": {"status": "除息未確認", "boundaries": cash_unknown}} if cash_unknown else {}),
         "boxMaxWidthPct": round(box_max_width * 100, 1),
         "anomalies": {
             "stocks": len({symbol for _, symbol, _ in anomaly_rows}),

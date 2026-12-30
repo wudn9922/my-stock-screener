@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TickMarkType, type Time, type UTCTimestamp } from 'lightweight-charts';
-import { marketIndexTick, marketTimeOptions } from '../src/chart/MarketTimeLabels';
+import { indexMonthStarts, marketIndexTick, marketTimeOptions } from '../src/chart/MarketTimeLabels';
 import type { Drawing, DrawingProjection } from '../src/drawing/DrawingModel';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 import { measurementLabel } from '../src/tools/Measurement';
@@ -53,10 +53,24 @@ describe('market-aware chart and measurement labels', () => {
     const time = (Date.parse('2025-11-03T01:00:00Z') / 1000) as UTCTimestamp;
     expect(marketIndexTick(time, TickMarkType.Month)).toBe('11月');
     expect(marketIndexTick(time, TickMarkType.DayOfMonth)).toBe('11/3');
-    expect(marketIndexTick('2026-01-02', TickMarkType.Year)).toBeNull();
+    expect(marketIndexTick('2026-01-02', TickMarkType.Year)).toBe('2026');
   });
 
-  it('shows the month in a daily day tick on the first active trading session', () => {
+  it('labels the first observed trading bar after a weekend or holiday, not every early date', () => {
+    const at = (day: string) => (Date.parse(day + 'T01:00:00Z') / 1000) as UTCTimestamp;
+    const starts = indexMonthStarts([
+      { time: at('2025-10-27') }, { time: at('2025-10-31') },
+      { time: at('2025-11-03') }, { time: at('2025-11-04') },
+      { time: at('2025-12-31') }, { time: at('2026-01-02'), noTrade: true }, { time: at('2026-01-05') },
+    ]);
+    expect(marketIndexTick(at('2025-10-27'), TickMarkType.DayOfMonth, starts)).toBe('10/27');
+    expect(marketIndexTick(at('2025-11-03'), TickMarkType.DayOfMonth, starts)).toBe('11月');
+    expect(marketIndexTick({ year: 2025, month: 11, day: 3 }, TickMarkType.DayOfMonth, starts)).toBe('11月');
+    expect(marketIndexTick(at('2025-11-04'), TickMarkType.DayOfMonth, starts)).toBe('11/4');
+    expect(marketIndexTick(at('2026-01-05'), TickMarkType.DayOfMonth, starts)).toBe('2026');
+  });
+
+  it('retains ordinary date ticks on full daily stock charts', () => {
     const time = (Date.parse('2026-11-03T01:00:00Z') / 1000) as UTCTimestamp;
     for (const symbol of ['6488.TWO', 'NVDA']) {
       expect(labels(symbol, '1D').timeScale?.tickMarkFormatter?.(time, TickMarkType.DayOfMonth)).toBe('11/3');

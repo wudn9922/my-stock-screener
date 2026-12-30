@@ -1,13 +1,15 @@
-import { bareTaiwanCode, recentNeedsName } from '../app/recentSearch';
+import { bareTaiwanCode, normalizedRecent, recentNeedsName } from '../app/recentSearch';
+import { accessState } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
+import { listSnapshot } from '../watchlists/listSnapshot';
 import { watchlistStore } from '../watchlists/store';
 import { matchTaiwanEnglishNames, taiwanAdrs } from '../market-data/taiwanAdrs';
 import { INITIAL_IPOS } from '../ipo/initial';
 import { loadIpos, matchIpos, type IpoCompany } from '../ipo/ipoWatch';
 import { IpoDetails } from './IpoDetails';
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
-import { ArrowUpRight, Clock, Search, X } from 'lucide-react';
-import { sitePreferences, type RecentSearch } from '../app/sitePreferences';
+import { ArrowUpRight, Clock, Search, Star, X } from 'lucide-react';
+import { sitePreferences } from '../app/sitePreferences';
 import { isCanonicalSymbol, isIndexSymbol, MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { displayTicker, stockDisplayName } from './format';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -24,7 +26,7 @@ export interface SearchResult {
   /** Short badge, e.g. 上市 / 上櫃 / NASDAQ / 指數. */
   badge: string;
   ipo?: IpoCompany;
-  kind: 'stock' | 'index' | 'recent' | 'direct' | 'ipo';
+  kind: 'stock' | 'index' | 'recent' | 'list' | 'direct' | 'ipo';
 }
 
 const resultKey = (result: SearchResult) => `${result.kind}:${result.ipo?.id ?? result.symbol}`;
@@ -84,8 +86,8 @@ export function SymbolSearch({
   const [remote, setRemote] = useState<{
     query: string; results: SearchResult[]; failed: boolean; complete: boolean;
   } | null>(null);
-  const [recent, setRecent] = useState<RecentSearch[]>(() => sitePreferences.get().recent);
-  useEffect(() => sitePreferences.subscribe(() => setRecent(sitePreferences.get().recent)), []);
+  const context = useSyncExternalStore(accessState.subscribe, getStorageContextKey, getStorageContextKey);
+  const recent = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get, sitePreferences.get).recent;
   useEffect(() => {
     if (autoFocus) inputRef.current?.focus({ preventScroll: true });
   }, [autoFocus]);
@@ -104,14 +106,13 @@ export function SymbolSearch({
   useEffect(() => {
     if (!open || !recent.some(row => bareTaiwanCode(row.symbol) || recentNeedsName(row))) return;
     let active = true;
-    const context = getStorageContextKey();
     // Use this picker's catalog: the financial stock/peer pickers must not load Taiwan funds.
     const needsFunds = includeTaiwanFunds && recent.some(row => bareTaiwanCode(row.symbol.split('.')[0]!));
     void dataSources().then(module => module.recentSearchDirectory(needsFunds)).then(rows => {
       if (active && getStorageContextKey() === context) sitePreferences.reconcileRecent(rows);
     }, () => undefined);
     return () => { active = false; };
-  }, [open, recent, includeTaiwanFunds]);
+  }, [open, recent, includeTaiwanFunds, context]);
   const trimmed = query.trim();
   useEffect(() => {
     if (!trimmed || unsupportedMainlandSymbol(trimmed)) return;
@@ -147,16 +148,28 @@ export function SymbolSearch({
   const ipoResults = useMemo<SearchResult[]>(() => matchIpos(ipos.companies, trimmed, listedUs).map(ipo => ({
     symbol: ipo.symbol || ipo.id, name: ipo.name, badge: ipo.status === '已上市' ? 'IPO 已上市' : 'IPO 申報', kind: 'ipo', ipo,
   })), [ipos, trimmed, listedUs]);
-  const idle = useMemo(() => idleSearchGroups(
-    recent.filter(item => !unsupportedMainlandSymbol(item.symbol)),
-    lists.map(list => list.symbols.filter(symbol => !unsupportedMainlandSymbol(symbol))), localSymbols,
-  ), [recent, lists, localSymbols]);
+  const idle = useMemo(() => {
+    const members = lists.map(list =>
+      (list.kind === 'manual' ? list.symbols : (listSnapshot(list)?.members.map(row => row.symbol) ?? []))
+        .filter(symbol => !unsupportedMainlandSymbol(symbol)));
+    // Repair visible legacy rows immediately from the known directory; never infer .TW for an ambiguous code.
+    const recents = normalizedRecent(recent.filter(row => !unsupportedMainlandSymbol(row.symbol)), localSymbols);
+    const groups = idleSearchGroups(recents, members, localSymbols);
+    // Only allocate membership labels for the five suggestions, not entire rule-list snapshots.
+    const names = new Map(groups.favorites.map(row => [row.symbol, new Set<string>()] as const));
+    members.forEach((symbols, index) => {
+      for (const symbol of symbols) names.get(symbol)?.add(lists[index]!.name);
+    });
+    return { ...groups, names };
+  }, [recent, lists, localSymbols]);
   const results = useMemo<SearchResult[]>(() => {
     if (unsupportedMainlandSymbol(trimmed)) return [];
     if (!trimmed) {
-      const rows = (items: LocalSymbol[], badge: string) => items.map(row =>
-        ({ ...row, name: stockDisplayName(row.symbol, row.name), badge, kind: 'recent' as const }));
-      return [...rows(idle.recent, '最近'), ...rows(idle.favorites, '自選'), ...(ipoExpanded ? ipoResults.slice(0, 3) : [])];
+      const rows = (items: LocalSymbol[], kind: 'recent' | 'list') => items.map(row => ({
+        ...row, name: stockDisplayName(row.symbol, row.name), kind,
+        badge: kind === 'recent' ? '最近' : [...(idle.names.get(row.symbol) ?? [])].join('、'),
+      }));
+      return [...rows(idle.recent, 'recent'), ...rows(idle.favorites, 'list'), ...(ipoExpanded ? ipoResults.slice(0, 3) : [])];
     }
     const aliases = taiwanAdrs.filter(a=>a.name.includes(trimmed)||a.symbol===trimmed.toUpperCase()).flatMap(a=>[
       ...(a.name.includes(trimmed)?[{symbol:a.ticker+'.TW',name:a.name,kind:'stock' as const,badge:'台股'}]:[]),
@@ -306,13 +319,13 @@ export function SymbolSearch({
       onClick={() => choose(result)}
     >
       <span className="result-icon" aria-hidden="true">
-        {result.kind === 'recent' ? <Clock size={15} /> : result.kind === 'direct' ? <ArrowUpRight size={15} /> : resultGlyph(result)}
+        {result.kind === 'recent' ? <Clock size={15} /> : result.kind === 'list' ? <Star size={15} /> : result.kind === 'direct' ? <ArrowUpRight size={15} /> : resultGlyph(result)}
       </span>
       <span className="result-text">
         <b>{unlistedIpo(result) ? result.name : displayTicker(result.symbol)}</b>
         <small>{unlistedIpo(result) ? '代號未定' : result.name}</small>
       </span>
-      <span className="result-badge">{result.badge}</span>
+      <span className={result.kind === 'list' ? 'result-badge result-list-name' : 'result-badge'} title={result.kind === 'list' ? result.badge : undefined}>{result.badge}</span>
     </li>
   );
   return (

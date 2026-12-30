@@ -483,6 +483,7 @@ def _market_scan_report(
     latent_rules=False,
     rs_rank_of=None,
     as_of=None,
+    *, cash_ledger=None,
 ):
     """
     Evaluate already collected histories; no downloads, cache writes or messages.
@@ -493,6 +494,7 @@ def _market_scan_report(
     沒有百分位的排最後，同百分位依成交量由大到小）。
     """
     from report_metrics import ma20_slope5
+    from scripts.analytical_cash_series import metric_frame
 
     matched_list = []
     rs_ranks = {}
@@ -528,9 +530,12 @@ def _market_scan_report(
                 df["Close"].iloc[-1]
             )
 
-            ma20_value = (
-                df["MA20"].iloc[-1]
-            )
+            # The chart continues to receive the original bars and raw MA20.
+            # Only entry decisions use the same point-in-time units as report_metrics.
+            analysis, _ = metric_frame(df, ticker, "TW" if is_tw_stock else "US", cash_ledger)
+            decision_close = analysis["Close"]
+            ma20_value = (df["MA20"].iloc[-1] if analysis is df else
+                          decision_close.rolling(window=20, min_periods=20).mean().iloc[-1])
 
             if pd.isna(ma20_value):
                 continue
@@ -548,7 +553,7 @@ def _market_scan_report(
 
             if latent_rules:
                 slope = ma20_slope5(
-                    df["Close"].to_numpy(dtype=float)
+                    decision_close.to_numpy(dtype=float)
                 )
 
                 if slope is None or slope <= 0:

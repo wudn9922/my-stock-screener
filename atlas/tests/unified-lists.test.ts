@@ -44,6 +44,7 @@ vi.mock('../src/watchlists/store', async () => {
 
 import {
   buildUnifiedLists,
+  countDeviceLists,
   defaultGroupMas,
   listAvailability,
   listsContaining,
@@ -93,6 +94,15 @@ describe('one list view over groups, watchlists and chart favourites', () => {
     expect([...listsContaining(lists, '2330.TW')]).toEqual([`watchlist:${manual.id}`, 'group:tw_g1']);
     // Device/guest groups are local only: no 提醒／日報 badge.
     expect(buildUnifiedLists({ groups: [custom], stocks, watchlists: [], favorites: null, cloud: false }).some((list) => list.feedsAlerts)).toBe(false);
+  });
+
+  it('counts the six empty groups, the favourites list once, and its distinct stocks separately', () => {
+    const lists = buildUnifiedLists({ groups: [], stocks: [], watchlists: [], favorites: ['2330.TW', 'NVDA', '2330.TW'], cloud: false });
+    expect(countDeviceLists(lists)).toEqual({ lists: 7, favorites: 2, groups: 6 });
+    expect(countDeviceLists([...lists, ...lists])).toEqual({ lists: 7, favorites: 2, groups: 6 });
+    const saved = buildUnifiedLists({ groups: [custom], stocks: [], watchlists: [manual, rules], favorites: [], cloud: false });
+    expect(countDeviceLists(saved)).toEqual({ lists: 10, favorites: 0, groups: 7 });
+    expect(countDeviceLists([])).toEqual({ lists: 0, favorites: 0, groups: 0 });
   });
 
   it('fills the star only for local favourites and saved-list members, even with a cloud group row', () => {

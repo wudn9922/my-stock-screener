@@ -106,9 +106,13 @@ TW_WARNING_WINDOW = replace(DAILY_REPORT_WINDOW, deadline=time(12, 0))
 # Dec 29 warning generated at 04:17Z, universe completed at 04:31Z.
 # 06:00Z allows the 90-minute build plus delay; no need to wait until night.
 US_WARNING_WINDOW = PublicationWindow(time(3, 17), time(6, 0), frozenset(range(6)))
-# Chips runs at 19:41 Taipei with a 45-minute job budget. Allow until
-# 21:30 (eight hours after the ordinary close) for the daily sources.
+# TPEx keeps the original 21:30 Taipei allowance. TWSE's same-day table
+# was absent at 19:47 on 12/29 (run 52513759204). The exchange lists a
+# second daily production around 21:30 for its foreign-holdings file, not
+# a guarantee that the public endpoint is already populated at that time.
+# Allow the TWSE-only later attempts a buffer through 22:30 Taipei.
 CHIPS_PIPELINE_MINUTES = 8 * 60
+TWSE_CHIPS_WINDOW = PublicationWindow(time(11, 41), time(14, 30), frozenset(range(5)))
 # TDCC observes balances after the final business day of each week:
 # https://www.tdcc.com.tw/portal/zh/smWeb/qryStock
 # Atlas runs Taiwan Chips at 19:41 Taipei Mon-Fri with a 45-minute budget.
@@ -157,7 +161,7 @@ SOURCES = (
            research.RADAR_LAG, 4, calendar="XNYS", publish_minutes=0, generated_field="",
            source_status_field="status"),
     Source("chips-twse", "公開台股籌碼 TWSE（上市外資）", "TW", "tw-chips.json", "sources.twse.asOf",
-           publish_minutes=CHIPS_PIPELINE_MINUTES, generated_field="", source_status_field="sources.twse.status"),
+           generated_field="", source_status_field="sources.twse.status", publication_window=TWSE_CHIPS_WINDOW),
     Source("chips-tpex", "台股籌碼 TPEx（上櫃外資）", "TW", "tw-chips.json", "sources.tpex.asOf",
            publish_minutes=CHIPS_PIPELINE_MINUTES, generated_field="", source_status_field="sources.tpex.status"),
     Source("chips-tdcc", "台股籌碼 TDCC（集保股東）", "TW", "tw-chips.json", "sources.tdcc.asOf",
@@ -651,6 +655,10 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                     history_reason = "invalid-input"
                     result["reason"] = f"受影響組別仍無法確認足夠的有效績效價格；{warning} 資料日為績效觀察截止日。"
         if source.id == "chips-twse":
+            cal = calendar_for(source.calendar, now.year)
+            if (result["status"] == "ok" and day == result["expectedDate"] < today
+                    and cal.is_session(today) and cal.session_close(today).to_pydatetime() <= now):
+                result["reason"] += "今日資料約晚上公布，22:30（台北時間）後才判定是否落後。"
             result["reason"] += "此列只監測公開 TWSE 籌碼快照；個股圖表的授權 FinMind 來源獨立，不可由此日期推定。"
         if source.id == "jp-band":
             fit = document["monthlyFit"]

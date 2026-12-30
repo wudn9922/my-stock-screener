@@ -2,7 +2,7 @@ name: Taiwan Chips
 
 # 台股籌碼（只有兩項）：外資及陸資持股比率（證交所／櫃買）、總股東人數（集保戶股權分散表）
 # → docs/report/tw-chips.json，格式與假設見 scripts/build_tw_chips.py 頂部說明。
-# 外資持股的當日資料較晚出表，所以排在台灣時間約 19:40（UTC 11:40）、週一至週五各跑一次。
+# 19:41 的首輪照常發布；上市尚未出表時，在同一作業補查，最晚 22:30（台北）。
 # 單一來源失敗只會留下 ::warning:: 與 step summary，保留舊檔該來源的欄位，不讓 workflow 變紅。
 # 只有整份輸出驗證未通過（腳本 exit 2，網站會停在舊檔）時讓 job 失敗並通知。
 # 首次建檔想補約 120 個交易日的外資歷史：手動執行並把 lookback_days 設為 200。
@@ -45,7 +45,9 @@ jobs:
     needs: delivery-slot
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Same workflow, no new notification slot. The optional 21:40–22:30
+    # TWSE-only supplement runs after the ordinary publication has succeeded.
+    timeout-minutes: 225
     steps:
       - name: Checkout main
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -114,8 +116,55 @@ jobs:
             sleep $((attempt * 15))
           done
           exit 1
+      - name: Retry today's TWSE snapshot after ordinary publication
+        id: retry_chips_twse
+        if: steps.build_chips.outputs.twse_retry_day != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
+        env:
+          CHIPS_DELIVERY_SLOT: ${{ needs.delivery-slot.outputs.slot }}
+          TWSE_RETRY_DAY: ${{ steps.build_chips.outputs.twse_retry_day }}
+        run: |
+          # A second publication must use the first publication as its base.
+          # Ordinary generated publishers do not advance their local restore state.
+          if [ "$GENERATED_BRANCH_MODE" = '1' ] && ! python scripts/generated_branch.py restore; then
+            echo "::warning::上市晚間補查無法更新已發布基準，保留首輪資料"
+            exit 0
+          fi
+          if ! python -u scripts/build_tw_chips.py --retry-twse-day "$TWSE_RETRY_DAY"; then
+            echo "::warning::上市外資晚間補查未完成，保留首輪已發布資料"
+          fi
+
+      - name: Publish verified TWSE supplement
+        id: publish_late_twse
+        if: steps.retry_chips_twse.outputs.twse_retry_updated == 'true'
+        run: |
+          publish_legacy() {
+            git add -A docs/report/tw-chips.json || return 1
+            if git diff --cached --quiet; then return 0; fi
+            git commit -m "Auto-update Taiwan chips (TWSE supplement)" || return 1
+            for attempt in 1 2 3; do
+              if git pull --rebase && git push; then return 0; fi
+              sleep $((attempt * 15))
+            done
+            return 1
+          }
+          publish_late() {
+            if [ "$GENERATED_BRANCH_MODE" = '1' ]; then
+              python scripts/generated_branch.py publish chips
+            else
+              publish_legacy
+            fi
+          }
+          if publish_late; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::上市外資晚間補查未能發布，保留首輪已發布資料"
+          fi
+
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
-        if: needs.delivery-slot.outputs.slot != '' && steps.build_chips.outputs.delivery_ready == 'true' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
+        if: |
+          needs.delivery-slot.outputs.slot != '' &&
+          ((steps.build_chips.outputs.delivery_ready == 'true' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')) ||
+           (steps.retry_chips_twse.outputs.delivery_ready == 'true' && steps.publish_late_twse.outputs.published == 'true'))
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "build"]
