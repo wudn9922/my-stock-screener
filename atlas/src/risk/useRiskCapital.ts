@@ -15,11 +15,12 @@ const noSubscription = () => () => {};
 const noAccounts: HoldingsDocument['accounts'] = [];
 export interface RiskCapital { options: CapitalOption[]; loading: boolean; error: string }
 
-/** The owner's account totals for one market. Read only: it never starts a broker or MEXC sync.
+/** The owner's account totals for one market; `reuse` also serves any cloud account, whose page already shows them.
+ * Read only: it never starts a broker or MEXC sync.
  * `reuse`: the caller's page already keeps both stores fresh, and reloading them would blank it. */
 export function useRiskCapital(market: RiskMarket, { venue = 'spot', reuse = false }: { venue?: MexcVenue; reuse?: boolean } = {}): RiskCapital {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
-  const store = access.ready && access.isAdmin && access.storageMode === 'cloud' && canPersist() ? holdingsStore() : null;
+  const store = access.ready && (access.isAdmin || reuse) && access.storageMode === 'cloud' && canPersist() ? holdingsStore() : null;
   const snapshot = useSyncExternalStore(store?.subscribe ?? noSubscription, store?.getSnapshot ?? noSnapshot, noSnapshot);
   const [loadedStore, setLoadedStore] = useState<typeof store>(null);
   useEffect(() => {

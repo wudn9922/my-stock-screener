@@ -70,7 +70,7 @@ export function PrincipalSummary({ account, metrics, initialize, confirmBoundary
       {metrics.belowCost && <p role="note" className="holdings-error">{metrics.ledgerStatus==='unlinked'?`${name}小於持股成本`:'券商現金餘額為負，帳戶總值已反映此金額。'}</p>}
       {metrics.incomplete && <p className="holdings-muted">持股估值尚未完整，暫不計算{rate}。</p>}
       {metrics.sharing > 0 && <p className="holdings-muted">已包含共用這筆資金的其他 {metrics.sharing} 個台股帳戶；它們的賣出獲利要用「調整現金」補上。</p>}
-      {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單；只計入匯入時確認過賣價的賣出損益。</p> : <>
+      {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單；只計入匯入時確認過賣價的賣出損益。{rate}依帳戶總值與{name}計算。</p> : <>
         {metrics.ledgerSince && <p className="holdings-muted">現金帳起算：<time dateTime={metrics.ledgerSince}>{
           new Date(metrics.ledgerSince).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})
         }</time> 台北。{name}＝起算時的現金＋持股成本；存入或提出會增減{name}，股息、利息和費用算進報酬。</p>}
