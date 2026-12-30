@@ -4,7 +4,7 @@ import { isCompactConsole, openConsoleSection } from './console-nav';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
-import { accessEnvelope, accountDatabase, accountPreference, DEVICE_USER_ID, SECOND_USER_ID, installLineAccount, mockDeviceAccount } from './account-fixture';
+import { accessEnvelope, accountDatabase, accountPreference, DEVICE_USER_ID, SECOND_USER_ID, installLineAccount, mockDeviceAccount, mockEmptyCloudDrawings } from './account-fixture';
 
 test('filter application is reachable and changes the rows, URL, and reloaded view', async ({ page }) => {
   await mockSite(page, { report: buildReport(20) });
@@ -302,6 +302,7 @@ test('list manager automatically shows this account’s cloud lists without repl
   await page.clock.setFixedTime(new Date('2026-12-29T18:00:00Z'));
   await mockSite(page);
   await mockDeviceAccount(page, false, 'cloud');
+  await mockEmptyCloudDrawings(page);
   let reads = 0, deletions = 0;
   await page.route('**/functions/v1/user-settings', route => {
     const { action, id } = route.request().postDataJSON();
@@ -343,6 +344,7 @@ test('list manager automatically shows this account’s cloud lists without repl
 test('a cloud list read failure retries only on request', async ({ page }) => {
   await mockSite(page);
   await mockDeviceAccount(page, false, 'cloud');
+  await mockEmptyCloudDrawings(page);
   let reads = 0;
   await page.route('**/functions/v1/user-settings', route => {
     const { action } = route.request().postDataJSON();
@@ -378,6 +380,7 @@ test('device-only account does not request or show a cloud catalog', async ({ pa
 test('a slow cloud response cannot put the previous account’s lists into the new manager', async ({ page }) => {
   await mockSite(page);
   await installLineAccount(page);
+  await mockEmptyCloudDrawings(page);
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   let firstRead = false;
