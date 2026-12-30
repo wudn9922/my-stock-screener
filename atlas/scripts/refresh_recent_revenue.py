@@ -43,12 +43,13 @@ def run(directory, bulk=None, mapping=None, *, apply=False, audit=None, statemen
     stats = {"beforeCompanies": len(candidates), "priorSalesCompanies": sum(prior for prior, _, _, _ in candidates),
              "beforeQuarters": sum(n for _, _, n, _ in candidates),
              "eligibleDomesticUSDCompanies": sum(ok for _, _, _, ok in candidates),
+             "eligibleDomesticUSDBlankQuarters": sum(n for _, _, n, ok in candidates if ok),
              "eligibleDomesticUSDPriorSales": sum(prior and ok for prior, _, _, ok in candidates)}
     if bulk is None or mapping is None:
         return stats
     faces = read_store(statement_faces)
     methods, reasons = Counter(), Counter()
-    touched, filled, remaining = 0, 0, 0
+    touched, filled, remaining, eligible_remaining = 0, 0, 0, 0
     ledger = {}
     for priority, path, total, ok in candidates:
         if not ok:
@@ -74,6 +75,7 @@ def run(directory, bulk=None, mapping=None, *, apply=False, audit=None, statemen
         residual = targets(doc)
         if residual:
             remaining += 1
+            eligible_remaining += 1
             q = doc["quarterly"]
             pending = q.get(PENDING) or []
             group = {q["end"][i]: REASON_CODES[pending[i]] for i in residual
@@ -91,6 +93,8 @@ def run(directory, bulk=None, mapping=None, *, apply=False, audit=None, statemen
             index["recentRevenueGaps"] = ledger
             write_atomic(str(index_path), index)
     return {**stats, "remainingCompanies": remaining, "remainingQuarters": stats["beforeQuarters"]-filled,
+            "remainingEligibleDomesticUSDCompanies": eligible_remaining,
+            "remainingEligibleDomesticUSDQuarters": stats["eligibleDomesticUSDBlankQuarters"]-filled,
             "filledQuarters": filled, "changedFilesIncludingGapReasons": touched,
             "methods": dict(methods), "heldReasons": dict(reasons)}
 

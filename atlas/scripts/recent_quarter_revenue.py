@@ -133,6 +133,17 @@ def anchored(row, income):
     return number(income) and income != 0 and tag is not None and one(row, [tag]) == income
 
 
+def own_statement(row, end, fiscal_quarter):
+    """A later comparative is a conflicting-version check, not an original-quarter anchor."""
+    if len(row.get("filed", ())) != 1 or len(row.get("form", ())) != 1:
+        return False
+    form = next(iter(row["form"]))
+    if form not in ("10-Q", "10-K") or (fiscal_quarter in (1, 2, 3, 4)
+            and form != ("10-K" if fiscal_quarter == 4 else "10-Q")):
+        return False
+    return 0 <= (date_value(next(iter(row["filed"]))) - date_value(end)).days <= 150
+
+
 def get_proof(q, i, rows, cik, receipts):
     end = cell(q, "secEnd", i) or q["end"][i]
     income = cell(q["values"], "netIncome", i)
@@ -162,7 +173,7 @@ def get_proof(q, i, rows, cik, receipts):
         options.append((value, {"value": value, "method": method, "tag": tag, "start": start, "end": end,
                                "accn": accn, "filed": next(iter(row["filed"])),
                                "cik": str(cik), "currency": "USD"},
-                        anchored(row, income) and not next(iter(row["form"])).endswith("/A")))
+                        anchored(row, income) and own_statement(row, end, cell(q, "fq", i))))
     pre_revenue = False
     for receipt in receipts:
         if receipt["end"] != end or str(receipt["cik"]).lstrip("0") != str(cik).lstrip("0"):
@@ -222,7 +233,7 @@ def get_proof(q, i, rows, cik, receipts):
                and any(tag in other and (other[tag] != (row if other_end == end else prior).get(tag))
                        for tag in TOTAL) for (other_start, other_end, _), other in rows.items()):
             continue  # A later vintage reports a different total: no blind subtraction.
-        if row["form"] != {"10-K" if fq == 4 else "10-Q"}:
+        if row["filed"] != prior["filed"] or not own_statement(row, end, fq):
             continue
         if any(not 80 <= (date_value(e)-date_value(s)).days+1 <= 100
                for s, e in zip([start]+[(date_value(ends[j])+timedelta(days=1)).isoformat() for j in js],

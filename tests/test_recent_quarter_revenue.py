@@ -78,6 +78,17 @@ class RecentRevenue(unittest.TestCase):
         d = doc()
         self.assertFalse(rev.apply(d, 9, payload(fact("Revenues", 45), fact("NetIncomeLoss", 3)))[0])
 
+    def test_later_comparative_is_not_an_original_quarter_but_can_contradict_it(self):
+        for fc, form in (("2027-11-12", "10-Q"), ("2026-11-12", "10-K"), ("2026-11-12", "10-Q/A")):
+            d = doc()
+            comp = [fact("Revenues", 45, filed=fc, form=form), fact("NetIncomeLoss", 3, filed=fc, form=form)]
+            rev.apply(d, 1, payload(*comp))
+            self.assertIsNone(value(d))
+        d = doc()
+        comparative = fact("Revenues", 46, filed="2027-11-12", acc="0000000001-27-000001")
+        rev.apply(d, 1, payload(fact("Revenues", 45), fact("NetIncomeLoss", 3), comparative))
+        self.assertIsNone(value(d))
+
     def test_conflict_with_stored_scope_and_refuted_amount(self):
         for protective in (True, False):
             d = doc()
@@ -329,6 +340,8 @@ class RecentRevenue(unittest.TestCase):
             self.assertEqual((baseline["beforeCompanies"], baseline["priorSalesCompanies"]), (1, 1))
             first = cli.run(Path(tmp), Bulk(), {"TEST":1}, apply=True)
             self.assertEqual(first["filledQuarters"], 1)
+            self.assertEqual((first["eligibleDomesticUSDBlankQuarters"], first["remainingEligibleDomesticUSDQuarters"],
+                              first["remainingEligibleDomesticUSDCompanies"]), (1, 0, 0))
             blob = path.read_bytes()
             second = cli.run(Path(tmp), Bulk(), {"TEST":1}, apply=True)
             self.assertEqual(second["changedFilesIncludingGapReasons"], 0)
