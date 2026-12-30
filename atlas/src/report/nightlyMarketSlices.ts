@@ -1,11 +1,16 @@
 import { z } from 'zod';
-import { forgetOptionalArtifactMissing, recordOptionalArtifactError, recordOptionalArtifactSuccess, rememberOptionalArtifactMissing, wasOptionalArtifactMissing } from './optionalArtifact';
+import { dataHealth } from './dataHealth';
+import { forgetOptionalArtifactMissing, recordOptionalArtifactError, rememberOptionalArtifactMissing, wasOptionalArtifactMissing } from './optionalArtifact';
 import { reportUrl } from './loadReport';
 
 const session = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const schema = z.object({
   version: z.literal(1),
   asOf: session,
+  // Older snapshots had no recorded generation time. A bad optional timestamp
+  // must not hide otherwise usable breadth, breakout or relative strength.
+  generatedAt: z.string().refine(value => /^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+    && Number.isFinite(Date.parse(value))).optional().catch(undefined),
   breadth: z.unknown(),
   breakoutWarning: z.unknown(),
   rs: z.object({
@@ -42,8 +47,15 @@ export function loadNightlyMarketSlices(refresh = false): Promise<NightlyMarketS
       }
       if (!response.ok) { recordOptionalArtifactError(label, response.status); return null; }
       const slice = parseNightlyMarketSlices(await response.json().catch(() => null));
-      if (slice) { forgetOptionalArtifactMissing(url); recordOptionalArtifactSuccess(label, slice.asOf); }
-      else recordOptionalArtifactError(label, 'invalid');
+      if (slice) {
+        forgetOptionalArtifactMissing(url);
+        dataHealth.record({
+          id: `optional:${label}`, label, status: 'ok',
+          date: slice.generatedAt ?? null,
+          source: '台股全市場 · 寬度、突破、相對強弱',
+          detail: `資料日 ${slice.asOf}`,
+        });
+      } else recordOptionalArtifactError(label, 'invalid');
       return slice;
     } catch {
       recordOptionalArtifactError(label, 'network');
