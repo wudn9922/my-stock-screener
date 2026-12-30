@@ -169,15 +169,21 @@ function corroboratedTaiwanRange(raw: unknown, result: BarResult, symbol: string
 /** A fallback across a missing/late regular window needs more proof than time passing:
  * the cash index identity, venue and day, its regular print, and its native raw 1d bar.
  * A duplicate, repaired or intraday-rebuilt bar is not an independent receipt. */
-function asianCashDaily(raw: unknown, result: BarResult, symbol: string): LiveDaily['asiaCashDaily'] {
+type RawDailyRow = { meta?: Record<string, unknown>; timestamp?: unknown[] };
+function rawDaily(raw: unknown) {
+  return (raw as { chart?: { result?: RawDailyRow[] } })?.chart?.result?.[0];
+}
+function sourceMarkedExtended(meta: Record<string, unknown> | undefined, time: number | undefined) {
+  return time !== undefined && !!meta && (meta.preMarketTime === time || meta.postMarketTime === time);
+}
+function asianCashDaily(first: RawDailyRow | undefined, result: BarResult, symbol: string): LiveDaily['asiaCashDaily'] {
   const venue = asianCashVenue(symbol);
   const quote = result.quote;
   if (!venue || !quote || quote.indexObservation?.asOf !== quote.asOf) return;
-  const first = (raw as { chart?: { result?: { meta?: Record<string, unknown>; timestamp?: unknown[] }[] } })?.chart?.result?.[0];
   const meta = first?.meta;
   if (!meta || meta.symbol !== symbol || meta.currency !== venue[1] || meta.exchangeTimezoneName !== indexZone(symbol) ||
       meta.instrumentType !== 'INDEX' || meta.dataGranularity !== '1d' || meta.regularMarketTime !== quote.asOf ||
-      meta.regularMarketPrice !== quote.price || meta.preMarketTime === quote.asOf || meta.postMarketTime === quote.asOf) return;
+      meta.regularMarketPrice !== quote.price || sourceMarkedExtended(meta, quote.asOf)) return;
   const day = foreignIndexPrintDate(symbol, quote.indexObservation);
   const latest = result.bars.at(-1);
   if (!day || !latest || foreignIndexDailyDate(symbol, latest.time) !== day ||
@@ -224,9 +230,11 @@ export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number)
   try {
     const result: BarResult = normalizeYahooResponse(raw, retrievedAt, '1D', symbol);
     const quote = result.quote && { ...result.quote, market: result.market, source: (result.quote.source ?? YAHOO_SOURCE).replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
-    const sydneyObservation = result.indexObservation?.sydneyCashIndex ? result.indexObservation : undefined;
+    const rawRow = rawDaily(raw);
+    const sydneyObservation = result.indexObservation?.sydneyCashIndex && !sourceMarkedExtended(rawRow?.meta, result.indexObservation.asOf)
+      ? result.indexObservation : undefined;
     const taiwanRange = corroboratedTaiwanRange(raw, result, symbol);
-    const asiaCashDaily = asianCashDaily(raw, result, symbol);
+    const asiaCashDaily = asianCashDaily(rawRow, result, symbol);
     return { symbol, bars: result.bars, ...(quote ? { quote } : {}), ...(taiwanRange ? {taiwanRange} : {}), retrievedAt,
       ...(sydneyObservation ? { sydneyObservation } : {}), ...(asiaCashDaily ? { asiaCashDaily } : {}),
       ...(result.normalization?.healedDailyClose ? { healedDailyCloseAt: result.normalization.healedDailyClose.time } : {}),
@@ -480,8 +488,10 @@ export class LiveQuoteFeed {
       const bar = last?.bars.at(-1);
       const settled = last?.officialTpexCloseDay === day ||
         (venue === 'TW' && last?.quote?.dataState === 'live' && last.quote.asOf === session.close) ||
-        (print && print.day === day && print.time >= session.close + (venue === 'HK' ? 480 : 0)) ||
-        (venue === 'AU' && au?.asOf && au.regular && au.sydneyCashIndex?.price && bar &&
+        (print && last && print.time <= last.retrievedAt && print.day === day && print.time >= session.close + (venue === 'HK' ? 480 : 0) &&
+          (venue !== 'HK' || last.retrievedAt >= session.close + 600)) ||
+        (venue === 'AU' && last && au?.asOf && au.asOf <= last.retrievedAt && last.retrievedAt >= session.close + 900 &&
+          au.regular && au.sydneyCashIndex?.price && bar &&
           foreignIndexPrintDate(symbol, au) === day && au.asOf >= Math.max(au.regular.end, session.close + (session.earlyClose ? 60 : 660)) &&
           au.sydneyCashIndex.rawDailyTimes.includes(bar.time) && Math.abs(au.sydneyCashIndex.price - bar.close) < 0.005);
       if (!settled && [15, 90, 240].some(minutes => {

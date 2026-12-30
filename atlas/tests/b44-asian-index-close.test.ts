@@ -101,6 +101,10 @@ describe('Asian dated cash-index closes, not request receipt times', () => {
     live.quote!.indexObservation!.asOf = print - 1;
     expect(worldClosedIndexQuote(m.symbol, prev, live, seen, calendar)).toBeNull();
   });
+  it('rejects an Australian price if that very stamp is marked as an extended rather than regular print', () => {
+    const m = specs[3], print = midnight + m.close + m.print;
+    expect(final(m, packet(m, print, { postMarketTime: print, postMarketPrice: m.ohlc[3] }), print + 600)).toBeNull();
+  });
   it('does not label a Hong Kong auction indication as final, even when read four hours later', () => {
     const m = specs[2], end = midnight + m.close;
     expect(final(m, packet(m, end + 60), end + 4 * 3600)).toBeNull();
