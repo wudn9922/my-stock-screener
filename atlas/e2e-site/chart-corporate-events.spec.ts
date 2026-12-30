@@ -232,7 +232,7 @@ test("compact NVDA dividend buttons open the full date and amount without clippi
     await page.setViewportSize({ width, height: 844 });
     await page.goto("./?page=chart&symbol=NVDA&tf=1D");
     const rail = page.getByRole("group", { name: "除息與分割事件時間軸" });
-    const button = rail.getByRole("button", { name: /2026/12/02 除息 0.25/ });
+    const button = rail.getByRole("button", { name: /2026\/12\/02 除息 0\.25/ });
     await expect(button).toBeVisible();
     await expect(rail.getByRole("button")).toHaveCount(3);
     const boxes = await rail.getByRole("button").evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().toJSON()));
