@@ -37,8 +37,7 @@ jobs:
     needs: delivery-slot
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (vars.GENERATED_BRANCH_MODE == '1') }}
     runs-on: ubuntu-latest
-    # Preserve the original eight minutes for quotes, plus the bounded optional pilot.
-    timeout-minutes: 10
+    timeout-minutes: 8
     permissions:
       contents: write
     steps:
@@ -109,6 +108,13 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
         run: |
+          # Hosted Ubuntu creates a fresh workspace for this job. Leave three
+          # minutes for the two bounded commands (105s total), cooldown and cleanup.
+          started=$(stat -c %W "$GITHUB_WORKSPACE" || echo 0)
+          if (( started <= 0 || started > EPOCHSECONDS || EPOCHSECONDS - started >= 300 )); then
+            echo "::warning::Insufficient time for the US cash pilot. Keeping the published file."
+            exit 0
+          fi
           ready="$RUNNER_TEMP/us-cash-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.ready"
           if ! timeout -k 5s 55s python -m scripts.collect_us_cash --ready "$ready"; then
             echo "::warning::US cash pilot timed out or failed. Keeping the published file."
