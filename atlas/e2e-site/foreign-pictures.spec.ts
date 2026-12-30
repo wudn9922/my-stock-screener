@@ -26,5 +26,5 @@ for (const [width, height, tf] of [[390, 844, '1D'], [1440, 900, '1D'], [390, 84
   await settleLayout(page);
   await page.waitForTimeout(800);
   await page.screenshot({ path: info.outputPath('foreign-' + width + '-' + tf + '.png'), scale: 'device' });
-  await page.locator('[data-atlas-pane="foreign"]').screenshot({ path: info.outputPath('foreign-' + width + '-' + tf + '-pane.png') });
+  if (width === 390) await page.locator('[data-atlas-pane="foreign"]').screenshot({ path: info.outputPath('foreign-' + width + '-' + tf + '-pane.png') });
 });

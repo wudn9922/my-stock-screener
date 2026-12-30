@@ -165,14 +165,14 @@ export function IndicatorPanel({
       </p>
       {parameters && kind === 'stock' && (
         <p className="muted small" data-testid="parameter-sync-note">
-          {timeframe} 的 SMA 即個股均線（所有清單共用），變更後自動同步，最多 4 條。
+          {timeframe} 的 SMA 所有清單共用，最多 4 條。
         </p>
       )}
       {parameters && kind === 'index' && (
         <p className="muted small" data-testid="parameter-sync-note">
           {indexReadOnly || info?.readOnly
             ? `${timeframe} 的 SMA 為指數均線（所有人共用），${INDEX_READ_ONLY_MESSAGE}。`
-            : `${timeframe} 的 SMA 即指數均線（所有人共用），變更後自動同步，最多 4 條${info?.minimum ? '，日線至少 1 條' : ''}。`}
+            : `${timeframe} 的 SMA 為指數均線（所有人共用），最多 4 條${info?.minimum ? '，日線至少 1 條' : ''}。`}
         </p>
       )}
       {!parameters && indexReadOnly && (
@@ -181,9 +181,6 @@ export function IndicatorPanel({
         </p>
       )}
       <TimeframeStudyLock store={store} symbol={symbol} timeframe={timeframe} />
-      <HelpDisclosure label="指標儲存說明">
-        指標按目前個股與 K 線週期分開保留；啟用儲存時，新增與修改會自動儲存，不需要另存組合。儲存狀態顯示於圖表下方。
-      </HelpDisclosure>
       {indicatorHome && (
         <p className="muted small" role="note">
           舊均線已歸入 {indicatorHome}；各週期現在獨立。
@@ -261,7 +258,7 @@ export function IndicatorPanel({
             還原股利（K 線與均線）
           </label>
           <p id={dividendHelpId} className="muted small">
-            {dividends.count ? '把配息加回走勢，除息日不會出現跳空。只改變這張圖的顯示，畫線會先隱藏；提醒、成本與損益都不受影響。'
+            {dividends.count ? '只改這張圖的顯示，畫線會先隱藏；提醒與損益不變。'
               : dividends.count === 0 ? '這檔沒有配息紀錄。'
               : dividends.login ? '登入後可用。'
               : dividends.count === null ? '目前無法取得配息資料。' : '讀取配息資料…'}
@@ -289,9 +286,7 @@ export function IndicatorPanel({
                 else if (Number.isFinite(n) && n >= 0) maReturnOverlay.onMin(n);
               }} onBlur={e => { e.currentTarget.value = String(maReturnOverlay.min); }} />
           </label>}
-          <p id={maReturnHelpId} className="muted small ma-return-help">
-            菱形：收盤突破後的最高價或跌破後的最低價，收盤反向穿回才標記。圓點：當根影線越過均線、實體留在原側。幅度依極值當根均線計算；預設 1%，輸入 0 顯示全部。點選 K 棒看各條均線明細，不影響提醒。
-          </p>
+          <p id={maReturnHelpId} className="muted small ma-return-help">菱形是區段極值，圓點是假突破／假跌破；點 K 棒看明細。</p>
         </div>
       )}
       {canReset && (
@@ -437,9 +432,12 @@ export function IndicatorPanel({
           </div>
         );
       })}
-      <HelpDisclosure label="指標鎖定與線寬說明">
-        鎖定後仍可隱藏／顯示，解鎖後才能修改或刪除。
+      <HelpDisclosure label="保存、固定與線寬說明">
+        每檔股票的每個 K 線週期各自保留均線、畫線與鎖定狀態；啟用儲存時，新增與修改會自動儲存，狀態顯示於圖表下方。日 K 監控參數維持獨立。
         <br />
+        固定或鎖定後仍可隱藏／顯示，解除後才能修改或刪除。畫線請用圖表的繪圖工具新增，或點線編輯。
+        <br />
+        {maReturnOverlay && <>菱形：收盤突破後的最高價或跌破後的最低價，收盤反向穿回才標記。圓點：當根影線越過均線、實體留在原側。幅度依極值當根均線計算；預設 1%，輸入 0 顯示全部，不影響提醒。<br /></>}
         ATR 線寬＝0.02 × 14 根 K 棒 ATR 換算成像素（1–4 px）；像素模式固定 1–4 px。新增的 SMA／EMA 預設為 2px，已儲存的指標保留原設定。
       </HelpDisclosure>
     </section>

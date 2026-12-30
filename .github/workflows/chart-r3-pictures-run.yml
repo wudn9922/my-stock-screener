@@ -35,7 +35,7 @@ jobs:
           PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
         run: bash ../.github/scripts/install-playwright.sh chromium
       - working-directory: atlas
-        run: npx playwright test --config=e2e-site/playwright.config.ts foreign-pictures.spec.ts --project=desktop-chromium
+        run: npx playwright test --config=e2e-site/playwright.config.ts foreign-pictures.spec.ts notes-pictures.spec.ts --project=desktop-chromium
       - name: Collect the pictures
         if: always()
         run: |

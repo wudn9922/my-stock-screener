@@ -1,4 +1,3 @@
-import { HelpDisclosure } from './HelpDisclosure';
 import { useState } from 'react';
 import type { AppStore } from '../app/AppStore';
 import { canPersist } from '../auth/storage';
@@ -33,8 +32,5 @@ export function TimeframeStudyLock({ store, symbol, timeframe }: { store: AppSto
       catch (caught) { setError(caught instanceof Error ? caught.message : '設定尚未完成，請重試。'); }
     }}>{locked ? '解除固定此週期' : '固定此週期設定'}</button>
     {error && <p role="status">{error}</p>}
-    <HelpDisclosure label="週期保存與固定說明">
-      每檔股票的每個週期各自保留均線、畫線與鎖定狀態。新增及修改會依既有儲存授權自動保存；固定後可隱藏或解除固定，再修改參數與畫線。畫線請用圖表的繪圖工具新增，或點線編輯。日 K 監控參數維持獨立。
-    </HelpDisclosure>
   </section>;
 }
