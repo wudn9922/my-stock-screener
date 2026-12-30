@@ -118,7 +118,7 @@ export function extendedLineText(value: SelectedExtendedPrice, compact = false, 
 export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate, notBefore, onPostPrice, active = true, compact = false, expanded = false, onToggle, signedOut = false, boardRotation }: {
   symbol: string; quote: Quote | null | undefined; dailyDate?: string | null; notBefore?: number; live?: LiveExtendedPrices | null; closeQuotes?: readonly (Quote | null | undefined)[];
   onPostPrice?: (price: number | null) => void;
-  boardRotation?: boolean;
+  boardRotation?: { emptySessionStart?: number };
   active?: boolean; compact?: boolean; expanded?: boolean; onToggle?: () => void; signedOut?: boolean;
 }) {
   useExtendedCalendar(active && !compact);
@@ -149,7 +149,8 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
     ? <small className="ws-extended-login">{modeName}價需登入才會即時更新</small> : null;
   if (!value || (compact && current && (value.mode !== current.mode || value.asOf < current.start || value.asOf > now))) {
     if (!compact || !current || !boardRotation) return signIn;
-    return <small className="wb-extended-time">{modeName} 等待更新</small>;
+    const empty = boardRotation.emptySessionStart === current.start;
+    return <small className="wb-extended-time" title={empty ? '來源暫未提供此時段的成交報價' : undefined}>{modeName} {empty ? '暫無成交' : '等待更新'}</small>;
   }
   if (!compact && headlineUntil === null) return <><button type="button" className="ws-extended-line" data-testid="extended-quotes-toggle"
     aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{current ? `${current.mode === 'pre' ? '盤前' : '盤後'}待更新 · 查看歷史` : '查看歷史延長時段報價'}</button>{signIn}</>;

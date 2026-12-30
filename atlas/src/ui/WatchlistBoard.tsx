@@ -264,7 +264,7 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
               {failure && !bars && !print ? '載入失敗' : changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(changePct).replace(/^[+-]/, '')}`}
             </small>
           </span>
-          {supportsExtended && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} live={extended} boardRotation={canRotate} signedOut={access.status === 'signed-out'} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
+          {supportsExtended && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} live={extended} boardRotation={canRotate ? { emptySessionStart: extended?.emptySessionStart } : undefined} signedOut={access.status === 'signed-out'} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
         {row.mode && <>

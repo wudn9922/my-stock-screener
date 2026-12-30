@@ -540,4 +540,14 @@ test('batch45: the signed-in five-stock board distinguishes pending rows from an
     console.log('B45G1_after_390_BYTES=' + png.length);
     for (let i = 0; i < encoded.length; i += 3000) console.log('B45G1_after_390_' + i + '=' + encoded.slice(i, i + 3000));
   }
+  for (let i = 0; i < 3; i++) {
+    const grant = page.waitForResponse(response => response.url().endsWith('/functions/v1/user-settings')
+      && response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'access.get');
+    await page.clock.fastForward(60_000);
+    expect(await (await grant).finished()).toBeNull();
+  }
+  await expect.poll(() => attempts.length).toBe(2);
+  const checked = rows.filter({ has: page.getByText(attempts[1]!, { exact: true }) });
+  await expect(checked.getByText('盤前 暫無成交', { exact: true })).toBeVisible();
+  await expect(rows.getByText('盤前 等待更新', { exact: true })).toHaveCount(3);
 });
