@@ -239,4 +239,33 @@ describe('SEC revenue comparisons on the stock page', () => {
     raw.quarterly.revenueComparison[1].stored += 1;
     expect(read()).toBeNull();
   });
+
+  it('does not compare or chain insurance revenue under IFRS 17 with the revenue of earlier years', () => {
+    const ends = ['2024-09-30', '2025-09-30', '2026-09-30'];
+    const raw = {
+      version: 1, symbol: '2816.TW', market: 'TW', currency: 'TWD', source: 'finmind', generatedAt: '2026-12-30T00:00:00Z', fyEndMonth: 12,
+      annual: { end: ['2025-12-31'], fy: [2025], fq: [null], src: ['finmind'], values: { netIncome: [1] } },
+      quarterly: {
+        end: ends, fy: [2024, 2025, 2026], fq: [3, 3, 3], src: ['finmind', 'finmind', 'finmind'],
+        values: { revenue: [2_700_000, 2_946_000, 3_864_000], netIncome: [300_000, 373_000, 510_000] },
+        yearBasis: null as unknown,
+      },
+    };
+    const metrics = () => {
+      const result = parseFinancials(raw);
+      if (result.status !== 'ok') throw new Error('unreadable');
+      return buildView(result.data, 'quarterly').metrics;
+    };
+    expect(metrics().revenue.yoy!.value).toBeCloseTo(31.2, 1);
+    raw.quarterly.yearBasis = [null, null, { revenueScope: 'ifrs17-insurance' }];
+    const { revenue, netMargin, netIncome } = metrics();
+    expect(revenue.values).toEqual(raw.quarterly.values.revenue);
+    expect(revenue.yoy).toMatchObject({ value: null, reason: '營收的計算方式改變，不能直接比較' });
+    expect(revenue.cagr!.value).toBeNull();
+    expect(revenue.results[2]!.notes.join()).toContain('保險收入');
+    expect(revenue.results[1]!.notes).toEqual([]);
+    expect(netMargin.yoy!.value).toBeNull();
+    expect(netMargin.changes[1]!.value).not.toBeNull();
+    expect(netIncome.yoy!.value).toBeCloseTo(36.7, 1);
+  });
 });

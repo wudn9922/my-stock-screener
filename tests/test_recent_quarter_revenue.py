@@ -10,6 +10,7 @@ from zipfile import ZipFile
 import _test_paths  # noqa: F401
 import build_financials as fin
 import build_financials_tw_finmind as fm
+import build_growth as growth
 import build_statement_gaps as gaps
 import recent_revenue_faces as faces
 import sec_class_eps as share_classes
@@ -197,10 +198,29 @@ class RecentRevenue(unittest.TestCase):
                 total += p["value"]
                 if "filedYtd" in p:
                     self.assertEqual(total, p["filedYtd"])
+            self.assertEqual(d["quarterly"]["yearBasis"], [{"revenueScope": tw.SCOPE}]*3)
             self.assertFalse(tw.fill(docs, None, date(2026,12,30), reviewed)[0])
             d["quarterly"]["values"]["revenue"][-1] = None
             d["quarterly"]["values"]["netIncome"][-1] += 1
-            self.assertFalse(tw.fill(docs, None, date(2026,12,30), reviewed)[0])
+            self.assertEqual(tw.fill(docs, None, date(2026,12,30), reviewed)[0], {code})
+            self.assertEqual(d["quarterly"]["yearBasis"], [{"revenueScope": tw.SCOPE}]*2 + [None])
+
+    def test_insurance_revenue_filled_earlier_gets_its_scope_and_no_growth_over_the_break(self):
+        ends = [f"{y}-{md}" for y in (2025, 2026) for md in ("03-31", "06-30", "09-30")]
+        d = doc("2816.TW", "TW", ends=ends, revenue=[2484, 2671, 2947, 3566, 3683, 3864], income=[1]*6)
+        q = d["quarterly"]
+        q["insuranceRevenueProof"] = [None]*3 + [{"end": e, "value": v, "basis": "IFRS17"} for e, v in
+                                                 zip(ends[3:], q["values"]["revenue"][3:], strict=True)]
+        q["fy"], q["fq"] = [2025]*3 + [2026]*3, [1, 2, 3]*2
+        docs = {"2816": ("2816.TW", d)}
+        before = deepcopy(q["values"])
+        self.assertEqual(tw.fill(docs, None, date(2026, 12, 30), {})[0], {"2816"})
+        self.assertEqual(q["values"], before)
+        self.assertEqual(q["yearBasis"], [None]*3 + [{"revenueScope": tw.SCOPE}]*3)
+        self.assertFalse(tw.fill(docs, None, date(2026, 12, 30), {})[0])
+        periods = growth.read_periods(q, True, "TW")
+        self.assertIsNone(growth.default_pair(periods[5], periods[2], [])[2])
+        self.assertIsNotNone(growth.default_pair(dict(periods[5], revenueScope=None), dict(periods[2], revenueScope=None), [])[2])
 
     def test_tw_ifrs17_reads_insurance_revenue_not_service_result_or_half_year(self):
         labels = ["115年第2季", "115年01月01日至115年06月30日"]
@@ -215,8 +235,9 @@ class RecentRevenue(unittest.TestCase):
         self.assertEqual(value(d), 2357128000)
         self.assertEqual(tw.fill(docs, None, date(2026,12,30), {})[0], set())
         d["quarterly"]["values"]["revenue"][0] = None
-        self.assertFalse(tw.fill(docs, lambda *args, **kw: {labels[1]: read[labels[1]]},
-                                 date(2026,12,30), {})[0])
+        tw.fill(docs, lambda *args, **kw: {labels[1]: read[labels[1]]}, date(2026,12,30), {})
+        self.assertIsNone(value(d))
+        self.assertNotIn("yearBasis", d["quarterly"])
 
     def test_future_extension_from_same_is_table_uses_existing_fsds_read_and_exact_bulk_period(self):
         # Shape of SEC FSDS primary IS. In particular, different dates, report
@@ -311,6 +332,7 @@ class RecentRevenue(unittest.TestCase):
             file = json.loads(path.read_bytes())
             self.assertEqual(file["quarterly"]["insuranceRevenueProof"], doc["quarterly"]["insuranceRevenueProof"])
             self.assertEqual(value(file), p["value"])
+            self.assertFalse(tw.fill({"2852": ("2852.TW", file)}, None, now.date(), {})[0])  # the scope survives too
 
     def test_q4_inventory_does_not_infer_nonfiling_from_listing_date(self):
         class Evidence:

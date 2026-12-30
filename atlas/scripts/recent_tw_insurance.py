@@ -12,11 +12,34 @@ from sec_legacy_total_sales import cell, number
 from tw_annual_reconciliation import REPORT
 
 INSURERS = {"2816", "2832", "2850", "2851", "2852"}
+# Insurance revenue is another measure than the premium-based income of earlier
+# years, so readers must not compare or chain the two (yearBasis.revenueScope).
+SCOPE = "ifrs17-insurance"
 RECEIPTS = Path(__file__).with_name("recent_revenue_receipts.json")
 
 
 def load_receipts():
     return json.loads(RECEIPTS.read_text(encoding="utf-8"))
+
+
+def mark_basis(quarterly):
+    """Mark every quarter whose revenue is the documented 41101 amount, also ones filled by an earlier run."""
+    ends = quarterly.get("end") or []
+    proofs = quarterly.get("insuranceRevenueProof") or []
+    old = quarterly.get("yearBasis")
+    marks = [dict(m) if m else None for m in old] if isinstance(old, list) and len(old) == len(ends) else [None]*len(ends)
+    for i, proof in enumerate(proofs[:len(ends)]):
+        if (isinstance(proof, dict) and proof.get("basis") == "IFRS17" and proof.get("end") == ends[i]
+                and proof.get("value") == cell(quarterly.get("values", {}), "revenue", i)):
+            marks[i] = {**(marks[i] or {}), "revenueScope": SCOPE}
+        elif (marks[i] or {}).get("revenueScope") == SCOPE:
+            del marks[i]["revenueScope"]
+            marks[i] = marks[i] or None
+    if not any(marks):
+        quarterly.pop("yearBasis", None)
+        return old is not None
+    quarterly["yearBasis"] = marks
+    return marks != old
 
 
 def fill(documents, read, today, receipts):
@@ -81,4 +104,7 @@ def fill(documents, read, today, receipts):
         q.setdefault("insuranceRevenueProof", [None]*n)[i] = {**p, "line": "41101 保險收入",
                                                               "basis": "IFRS17", "currency": "TWD"}
         touched.add(code)
+    for code in INSURERS & documents.keys():
+        if mark_basis(documents[code][1].get("quarterly") or {}):
+            touched.add(code)
     return touched, held
