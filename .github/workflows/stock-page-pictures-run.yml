@@ -1,0 +1,73 @@
+# Temporary, on this branch only and never merged: pictures of the stock page before and after (test data).
+name: Stock page pictures (temporary)
+on:
+  push:
+    branches: [claude/stock-page-pictures-run]
+permissions:
+  contents: read
+jobs:
+  run:
+    # The picture commit below must not start another run.
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [before, after]
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Put the live site back for the before pictures
+        if: matrix.name == 'before'
+        run: |
+          rm -rf atlas/src
+          git checkout 37f346a16b -- atlas/src
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - working-directory: atlas
+        run: npm ci
+      - working-directory: atlas
+        env:
+          PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
+        run: bash ../.github/scripts/install-playwright.sh chromium
+      - working-directory: atlas
+        env:
+          PICTURE_VERSION: ${{ matrix.name }}
+        run: npx playwright test --config=e2e-site/playwright.config.ts stock-page-pictures.spec.ts --project=desktop-chromium
+      - name: Collect the pictures
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          find atlas/test-results/site -name '*.png' -exec cp {} "$RUNNER_TEMP/out/" \; || true
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/out
+          retention-days: 1
+  store:
+    needs: run
+    if: always() && needs.run.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          path: ${{ runner.temp }}/pictures
+      - name: Keep the pictures (test data) on this temporary branch
+        run: |
+          rm -rf pictures-run
+          cp -r "$RUNNER_TEMP/pictures" pictures-run
+          git add pictures-run
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Temporary stock page pictures (test data)'
+          git push origin HEAD:claude/stock-page-pictures-run
