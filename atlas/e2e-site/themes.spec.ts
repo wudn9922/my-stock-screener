@@ -227,7 +227,8 @@ test('batch 13 themes share the selected metric order, accessible controls and o
   const rankList = page.locator('.themes-grid .tile-name');
   await expect(rankList.first()).toBeVisible();
   const help = page.locator('.themes-help summary');
-  expect((await help.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // Layout height: a fractional page offset can make the bounding box read 43.99998 for a 44px row.
+  expect(await help.evaluate(el => (el as HTMLElement).offsetHeight)).toBeGreaterThanOrEqual(44);
   const parents = page.getByRole('group', { name: '產業大類' });
   expect(await parents.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '相對加權指數' }).click();
