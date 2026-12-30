@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { archives, openListActions } from './archive-fixture';
-import { mockSite, dailyBars } from './mocks';
+import { mockSite, dailyBars, directory } from './mocks';
 import { settleLayout } from './layout';
 
 type TickPaint = { label: string; center: number; left: number; right: number; width: number };
@@ -120,6 +120,9 @@ test('logged out watchlist reaches the signal gate without calling a private mon
 test('idle search shows personal suggestions before a collapsed IPO section; typing searches all IPOs', async ({ page, isMobile }, info) => {
   await page.setViewportSize({ width: isMobile ? 500 : 1440, height: isMobile ? 900 : 960 });
   await mockSite(page);
+  await page.route('**/atlas/symbols/directory.json', route => route.fulfill({ json: {
+    ...directory, items: [...directory.items, ['COST', 'COST', 'NASDAQ']],
+  } }));
   // Small, fixed excerpt of the published 12/29 IPO list (including the filings from the report).
   const companies = [
     ["ELOS", "Edge Total Intelligence Inc.", "2026-12-28"],
