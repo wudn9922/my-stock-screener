@@ -1,3 +1,4 @@
+import { batch44G3Picture } from './batch44-g3-picture';
 import { readFileSync } from 'node:fs';
 import { expect, type Locator } from '@playwright/test';
 import { test } from '../e2e-support/test';
@@ -38,3 +39,27 @@ for (const market of ['us', 'tw'] as const) for (const [device, width, height] o
     const [text, buttons] = [(await help.boundingBox())!, (await view.boundingBox())!];
     expect(buttons.y).toBeGreaterThanOrEqual(text.y + text.height);
   });
+
+const batch44Names = ['機器人與自動化', '散熱與機殼', '記憶體與儲存', '電商與平台經濟', '半導體設備與廠務', '汽車與電動車零組件'];
+async function batch44TaiwanThemes(page: Page) {
+  const fixture = JSON.parse(sample('themes-tw.sample.json'));
+  const days = Date.parse('2026-12-29') - Date.parse(fixture.asOf);
+  fixture.dates = fixture.dates.map((day: string) => new Date(Date.parse(day) + days).toISOString().slice(0, 10));
+  fixture.asOf = '2026-12-29';
+  fixture.generatedAt = '2026-12-29T09:30:00Z';
+  for (const [i, name] of batch44Names.entries()) fixture.themes[i].name = name;
+  await page.clock.setFixedTime(new Date('2026-12-30T09:00:00Z'));
+  await mockSite(page);
+  await page.route('**/report/themes-tw.json', route => route.fulfill({ json: fixture }));
+  await page.goto('./?page=themes&market=tw');
+}
+
+for (const width of [390, 1440]) test(`batch 44 TW theme names and date at ${width}px`, async ({ page }, info) => {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  await batch44TaiwanThemes(page);
+  const grid = page.getByRole('list', { name: '題材熱力圖' });
+  await expect(grid.locator('.theme-tile')).toHaveCount(8);
+  for (const name of batch44Names) await expect(grid.getByRole('button', { name: new RegExp(`^${name}，`) })).toBeVisible();
+  await expectNoSideScroll(page);
+  await batch44G3Picture(page, info, `g3-themes-before-${width}`);
+});
