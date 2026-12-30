@@ -31,6 +31,8 @@ import { getStorageContextKey } from '../auth/storage';
 import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import { useStockParameters } from '../cloud/useStockParameters';
 import { useCompactLayout, useWideCompactLayout } from '../ui/useCompactLayout';
+import type { Route } from '../app/routes';
+import { NearBreakoutList, ScreenerViewNav } from './NearBreakoutList';
 import { ScreenerGroups, useScreenerGroup } from './ScreenerGroups';
 import { useScreenerResults } from './useScreenerResults';
 import { screenerToolbar } from './ScreenerToolbar';
@@ -291,24 +293,30 @@ function ScreenerView({
   );
 }
 
-export default function ScreenerPage({ report, reload, navigate, openChart, group, market, f }: PageProps & { group?: string; market?: 'tw' | 'us'; f?: string }) {
+export default function ScreenerPage({ report, reload, navigate, openChart, group, market, f, view }: PageProps & {
+  group?: string; market?: 'tw' | 'us'; f?: string; view?: 'near' }) {
   // Never retain the previous account's private selection, drafts or groups as preferences of a new account.
   useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const context = getStorageContextKey();
+  // 篩選 reopens with the group and conditions it was left with.
+  const filterRoute = useRef<Extract<Route, { page: 'screener' }>>({ page: 'screener' });
+  if (!view) filterRoute.current = { page: 'screener', ...(group ? { group } : {}), ...(market ? { market } : {}), ...(f ? { f } : {}) };
   return (
     <div className="page screener-page">
       <div className="page-head">
         <div>
           <h2 className="page-title">選股</h2>
-          {report.status === 'ok' && (
+          {!view && report.status === 'ok' && (
             <PageFooterNote><p>設定選股條件、追蹤名單變化；保存方式由帳號授權決定。</p><HelpDisclosure label="選股說明">可用手動自選清單、每日策略群組或全市場作為篩選來源。這裡只顯示篩選結果；條件自選會開啟追蹤頁，以目前的資料重新計算。新增或移除手動自選股請到清單管理。點選股票可開啟圖表。台股潛伏：LINE 日報看當日成交量，Atlas「潛伏」預設看 20 日平均成交量，因此兩邊名單可能不同。</HelpDisclosure></PageFooterNote>
           )}
         </div>
       </div>
+      <ScreenerViewNav near={!!view} filterRoute={filterRoute.current} navigate={navigate} />
       <CloudRestoreNotice />
-      <ReportGate report={report} reload={reload}>
-        {(data) => <ScreenerView key={context} report={data} group={group} market={market} f={f} navigate={navigate} openChart={openChart} />}
-      </ReportGate>
+      {view ? <NearBreakoutList market={market === 'us' ? 'US' : 'TW'} navigate={navigate} openChart={openChart} />
+        : <ReportGate report={report} reload={reload}>
+          {(data) => <ScreenerView key={context} report={data} group={group} market={market} f={f} navigate={navigate} openChart={openChart} />}
+        </ReportGate>}
     </div>
   );
 }
