@@ -123,6 +123,12 @@ jobs:
           CHIPS_DELIVERY_SLOT: ${{ needs.delivery-slot.outputs.slot }}
           TWSE_RETRY_DAY: ${{ steps.build_chips.outputs.twse_retry_day }}
         run: |
+          # A second publication must use the first publication as its base.
+          # Ordinary generated publishers do not advance their local restore state.
+          if [ "$GENERATED_BRANCH_MODE" = '1' ] && ! python scripts/generated_branch.py restore; then
+            echo "::warning::上市晚間補查無法更新已發布基準，保留首輪資料"
+            exit 0
+          fi
           if ! python -u scripts/build_tw_chips.py --retry-twse-day "$TWSE_RETRY_DAY"; then
             echo "::warning::上市外資晚間補查未完成，保留首輪已發布資料"
           fi

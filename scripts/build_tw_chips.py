@@ -1227,7 +1227,7 @@ def record_twse_retry_day(payload, outcome, now, reporter):
     output = reporter.env.get("GITHUB_OUTPUT")
     local = now.astimezone(TAIPEI)
     if (output and slot_day == local.date() and local.time() < TWSE_RETRY_DEADLINE
-            and slot_day.isoformat() in outcome.missing_dates
+            and not outcome.errors and slot_day.isoformat() in outcome.missing_dates
             and slot_day.isoformat() not in payload["axes"]["foreign"]["twse"]):
         with open(output, "a", encoding="utf-8") as handle:
             handle.write(f"twse_retry_day={slot_day.isoformat()}\n")

@@ -750,10 +750,8 @@ class RunTests(unittest.TestCase):
             self.assertEqual(read_text(env["GITHUB_OUTPUT"]), "twse_retry_updated=true\ndelivery_ready=true\n")
 
     def test_twse_evening_retry_is_bounded_and_stops_on_errors(self):
-        for result, expected in (("nodata", ["21:40", "22:00", "22:20"]),
-                                 ("rate-limit", ["21:40"]), ("wrong-date", ["21:40"]),
-                                 ("unscheduled", []), ("holiday", []), ("past-cutoff", [])):
-            with self.subTest(result=result), tempfile.TemporaryDirectory() as root:
+        def exercise(result, expected):
+            with tempfile.TemporaryDirectory() as root:
                 day, env = self.twse_retry_fixture(root, trading_day=result != "holiday")
                 args = Args(root)
                 before = read_raw(args.out)
@@ -781,6 +779,27 @@ class RunTests(unittest.TestCase):
                 self.assertEqual(requests, expected)
                 self.assertEqual(read_raw(args.out), before)
                 self.assertFalse(os.path.exists(env["GITHUB_OUTPUT"]))
+
+        for result, expected in (("nodata", ["21:40", "22:00", "22:20"]),
+                                 ("rate-limit", ["21:40"]), ("wrong-date", ["21:40"]),
+                                 ("unscheduled", []), ("holiday", []), ("past-cutoff", [])):
+            with self.subTest(result=result):
+                exercise(result, expected)
+
+    def test_evening_workflow_restores_the_published_base_before_supplement(self):
+        # Repeated ordinary generated publishing does not automatically advance
+        # its restore baseline; without the refresh the second write conflicts.
+        workflow = read_text(os.path.join(ROOT, ".github", "workflows", "tw-chips.yml"))
+        first = workflow.index("id: publish_generated")
+        retry = workflow.index("id: retry_chips_twse")
+        second = workflow.index("id: publish_late_twse")
+        self.assertLess(first, retry)
+        self.assertLess(retry, second)
+        section = workflow[retry:second]
+        self.assertLess(section.index("python scripts/generated_branch.py restore"),
+                        section.index("scripts/build_tw_chips.py --retry-twse-day"))
+        self.assertIn("steps.publish_generated.outcome == 'success'", section)
+        self.assertIn("steps.retry_chips_twse.outputs.twse_retry_updated == 'true'", workflow[second:])
 
     def test_later_reports_do_not_prove_a_missing_slot_and_dry_run_cannot_prove_publication(self):
         with tempfile.TemporaryDirectory() as root:
