@@ -1,3 +1,4 @@
+import { HelpDisclosure } from './HelpDisclosure';
 import { useEffect, useState } from "react";
 import {
   EXTENDED_SNAPSHOT_INTERVAL_MS,
@@ -235,9 +236,10 @@ export function ExtendedQuotes({
         );
       })}
       {current?.error && current.data && <p role="status">{current.error}；保留上次取得的快照與成交時間。</p>}
-      <p>
-        延長時段與正常交易報價分開；盤前盤後時段開著圖表時每分鐘更新 Yahoo 延遲行情，公開快照可見時每五分鐘重讀，皆非即時行情。未成交／尚未收錄不使用收盤價代替。
-      </p>
+      <p>延遲行情，不是即時報價。</p>
+      <HelpDisclosure label="更新說明">
+        延長時段與正常交易報價分開；盤前盤後時段開著圖表時每分鐘更新 Yahoo 延遲行情，公開快照可見時每五分鐘重讀。未成交／尚未收錄不使用收盤價代替。
+      </HelpDisclosure>
       <button
         type="button"
         className="ghost-button"
