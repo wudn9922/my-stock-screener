@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { expect } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { archives } from './archive-fixture';
@@ -39,13 +40,23 @@ test('390px 詳細選股卡：近四季獲利、年度虧損與近四季虧損',
     await expect(row.locator('.pe-basis')).toHaveText('近四季');
     const title = row.locator('.card-pe-label');
     if (symbol === '6152.TW') {
-      await expect(row.locator('.pe-other-basis')).toHaveText('年度虧損');
+      const annual = row.locator('.pe-other-basis');
+      await expect(annual).toHaveText('年度虧損');
+      const cardBox = (await row.boundingBox())!, lastLine = (await annual.boundingBox())!;
+      // The fourth line must be inside the unchanged detailed card, not on its border.
+      expect(cardBox.height).toBe(96);
+      expect(lastLine.y + lastLine.height).toBeLessThanOrEqual(cardBox.y + cardBox.height - 2);
     }
     await expect(title).toBeVisible();
     if (info.project.name === 'mobile-chromium') {
       await row.scrollIntoViewIfNeeded();
       const box = (await row.boundingBox())!;
-      await page.screenshot({ clip: { x: 0, y: Math.max(0, box.y - 3), width: 390, height: box.height + 6 }, path: info.outputPath('screener-health-b45-' + symbol + '-390.png'), animations: 'disabled', scale: 'css' });
+      const png = await page.screenshot({ clip: { x: 0, y: Math.max(0, box.y - 3), width: 390, height: box.height + 6 }, path: info.outputPath('screener-health-b45-' + symbol + '-390.png'), animations: 'disabled', scale: 'css' });
+      if (symbol === '6152.TW' && process.env.GITHUB_HEAD_REF === 'fix/atlas-b45-consistent-taiwan-pe') {
+        const digest = createHash('sha256').update(png).digest('hex');
+        const chunks = png.toString('base64').match(/.{1,1500}/g)!;
+        chunks.forEach((chunk, i) => console.log('B45PE|tight|' + symbol + '|' + digest + '|' + i + '/' + chunks.length + '|' + chunk));
+      }
     }
   }
   expect(reads).toHaveLength(0);

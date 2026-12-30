@@ -97,6 +97,9 @@
   .screener-card-data .card-rs { flex: 0 0 42px; text-align: right; white-space: nowrap; }
   .screener-body .screener-result-scope { flex-basis: 100%; }
   .screener-card-data .row-pe { flex: 0 0 58px; }
+  /* Only the fourth PE line needs closer leading within the existing 48px slot. */
+  .screener-card-data .row-pe:has(.pe-other-basis),
+  .screener-card-data .row-pe:has(.pe-other-basis) small { line-height: 1.05; }
   .screener-card-data .row-ma-bar .ma-bar-value { font-size: 11px; text-align: right; width: 100%; }
   .screener-card-data .row-mas.has-metrics > :is(.growth-pill, .metric-pill) { flex: 1 1 0; text-align: right; }
   .screener-body .screener-card-data .row-mas {
