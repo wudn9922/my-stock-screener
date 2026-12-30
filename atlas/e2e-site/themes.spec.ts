@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { mockMarketLogin } from './account-fixture';
@@ -293,17 +292,6 @@ test('batch17 T2 reports relative return and accessible sorting for the selected
   await expect(list.locator('.themes-table thead th').filter({ hasText: '63 個交易日相對SPY' })).toHaveCount(1);
 });
 
-async function captureBatch45(page: Page, tag: string) {
-  if (test.info().project.name !== 'mobile-chromium' || page.viewportSize()?.width !== 390) return;
-  const png = await page.screenshot({ scale: "css", animations: "disabled" });
-  const encoded = png.toString("base64");
-  const chunks = encoded.match(/.{1,16000}/g)!;
-  for (const [index, chunk] of chunks.entries()) {
-    console.log(`B45G3_PNG ${tag} ${index + 1}/${chunks.length} ${chunk}`);
-  }
-  console.log(`B45G3_SHA256 ${tag} ${createHash("sha256").update(png).digest("hex")}`);
-}
-
 test("batch45 theme sort shows each indicator only once", async ({ page }) => {
   await mockThemes(page);
   await page.goto('./?page=themes&market=us');
@@ -318,9 +306,6 @@ test("batch45 theme sort shows each indicator only once", async ({ page }) => {
   await sort.selectOption('rank');
   await expect(sort.locator('option:checked')).toHaveText('動能（分數高→低）');
   await expect(list.locator('.theme-card .card-rank').first()).toHaveText('動能 #1');
-  await list.locator('.section-bar').scrollIntoViewIfNeeded();
-  await settleLayout(page);
-  await captureBatch45(page, 'themes-after');
 
   await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '絕對報酬' }).click();
   await expect(sort.locator('option[value=current]')).toHaveText('同磚格：21日報酬');

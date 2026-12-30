@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { expect, type Page } from "@playwright/test";
 import { test } from "../e2e-support/test";
 import { mockMarketLogin } from "./account-fixture";
@@ -290,17 +289,6 @@ test("the dividend view restores candles and averages for viewing only, and draw
   await expect(average).toHaveText(traded.average!);
 });
 
-async function captureBatch45(page: Page, tag: string) {
-  if (test.info().project.name !== 'mobile-chromium' || page.viewportSize()?.width !== 390) return;
-  const png = await page.screenshot({ scale: "css", animations: "disabled" });
-  const encoded = png.toString("base64");
-  const chunks = encoded.match(/.{1,16000}/g)!;
-  for (const [index, chunk] of chunks.entries()) {
-    console.log(`B45G3_PNG ${tag} ${index + 1}/${chunks.length} ${chunk}`);
-  }
-  console.log(`B45G3_SHA256 ${tag} ${createHash("sha256").update(png).digest("hex")}`);
-}
-
 test("batch45 Taiwan ex-date exposes cash and stock distribution in the same marker", async ({ page }) => {
   await mockMarketLogin(page);
   await mockSite(page);
@@ -322,7 +310,6 @@ test("batch45 Taiwan ex-date exposes cash and stock distribution in the same mar
   await marker.click();
   const detail = rail.getByRole("status");
   await expect(detail).toHaveText("2026/09/08 除息 0.76 TWD；2026/09/08 除權 配股約 1.9%");
-  await captureBatch45(page, "events-after");
 });
 
 test("batch45 US stock splits remain splits with the unambiguous ratio", async ({ page }) => {
