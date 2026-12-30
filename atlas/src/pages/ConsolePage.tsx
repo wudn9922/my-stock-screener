@@ -581,7 +581,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'parameters':
           return <ParameterConsole key={stockParameters.context} part="stocks" stockParameters={stockParameters} />;
         case 'lists':
-          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} monitored={access.breakoutMonitoring === true} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
+          return <ListManager openChart={openChart} navigate={navigate} monitored={access.breakoutMonitoring === true} />;
         case 'notifications':
           return <div className="console-card me-app"><PushPanel /></div>;
         case 'app':

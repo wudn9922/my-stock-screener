@@ -323,6 +323,7 @@ test('list manager automatically shows this account’s cloud lists without repl
   await page.screenshot({ path: info.outputPath('me-layout-b43-cloud-lists-390.png'), scale: 'css' });
   await expect(cloud.getByText('長期觀察', { exact: true })).toBeVisible();
   await expect(cloud.getByRole('button', { name: '重新載入雲端清單' })).toHaveCount(0);
+  await expect(oldControl).toHaveCount(0);
   const key = accountPreference('atlas-saved-watchlists-v1', DEVICE_USER_ID, 'cloud');
   expect(await page.evaluate(k => JSON.parse(localStorage.getItem(k) ?? '{"lists":[]}').lists, key)).toEqual([]);
   expect(reads).toBe(1);
