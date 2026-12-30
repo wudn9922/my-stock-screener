@@ -1,5 +1,6 @@
 /** Build-time Taiwan EPS enrichment. Financial history is optional, never a market-wide dependency. */
 import { readFile } from 'node:fs/promises';
+import { publishVerifiedTtm, type MopsQuarters } from './valuation-tw-verified-ttm';
 import { join } from 'node:path';
 import { parseFinancials, RAW_FIELDS, type FinancialHistory, type FinancialSeries } from '../src/fundamentals/FinancialHistory';
 import { latestDueQuarter, reportedTtmEps, restatedAnnualEps, restatedTtmEps, type RestatedEpsFigure } from '../src/fundamentals/restatedPe';
@@ -25,6 +26,7 @@ function availableSeries(series: FinancialSeries, today: string): FinancialSerie
     ...(series.secEnd ? { secEnd: select(series.secEnd) } : {}),
     ...(series.fieldSrc ? { fieldSrc: select(series.fieldSrc) } : {}),
     ...(series.epsQuality ? { epsQuality: select(series.epsQuality) } : {}),
+    ...(series.yearBasis ? { yearBasis: select(series.yearBasis) } : {}),
   };
 }
 
@@ -253,7 +255,8 @@ export function applyTaiwanFinancials(record: ValuationRecord, history: Financia
 }
 
 export async function enrichTaiwanValuation(items: Record<string, ValuationRecord>, directory: string, today: string,
-  onMismatch?: MismatchReporter, mops?: MopsAnnualEps, mode: 'fresh' | 'retained' = 'fresh'): Promise<Record<string, ValuationRecord>> {
+  onMismatch?: MismatchReporter, mops?: MopsAnnualEps, mode: 'fresh' | 'retained' = 'fresh',
+  statements?: MopsQuarters): Promise<Record<string, ValuationRecord>> {
   const output: Record<string, ValuationRecord> = {};
   for (const [symbol, record] of Object.entries(items)) {
     const archived = mops?.get(symbol.split('.')[0]!);
@@ -261,7 +264,10 @@ export async function enrichTaiwanValuation(items: Record<string, ValuationRecor
       const raw: unknown = JSON.parse(await readFile(join(directory, `${symbol}.json`), 'utf8'));
       const parsed = parseFinancials(raw);
       if (parsed.status === 'ok' && parsed.data.market === 'TW' && parsed.data.symbol === symbol) {
-        output[symbol] = applyTaiwanFinancials(record, parsed.data, today, onMismatch, archived, mode);
+        const next = applyTaiwanFinancials(record, parsed.data, today, onMismatch, archived, mode);
+        // A retained market date cannot borrow a newer quarter or a later corporate action.
+        const day = record.asOf && record.asOf < today ? record.asOf : today;
+        output[symbol] = publishVerifiedTtm(next, availableHistory(parsed.data, day), day, statements?.get(symbol.split('.')[0]!));
         continue;
       }
     } catch {

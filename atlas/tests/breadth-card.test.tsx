@@ -88,13 +88,24 @@ describe('calibrated breadth presentation', () => {
         expect(html).toContain('停損估計');
       }
       if (state === 'active') {
-        expect(html).toContain('3／60 個交易日');
-        expect(html).toContain('2027-01-21');
+        expect(html).toContain('訊號 2026/10/27 · 持有 3／60 個交易日 · 預估到期 2027/01/21');
       }
-      if (['target', 'stop', 'timeout'].includes(state))
-        expect(html).toContain('出場 2026-10-30');
+      if (['target', 'stop', 'timeout'].includes(state)) {
+        expect(html).toContain('訊號 2026/10/27 · 持有 3 個交易日後出場');
+        expect(html).toContain('出場 2026/10/30');
+        expect(html).not.toContain('預估到期');
+        expect(html).not.toContain('3／60 個交易日');
+      }
     },
   );
+  it('does not estimate holding days if the exit was reported without a count', () => {
+    const closed = signals('target');
+    closed.lowSignal.indices[0]!.trade!.daysHeld = null;
+    const html = renderToStaticMarkup(<BreadthBody data={breadth()} signals={closed} />);
+    expect(html).toContain('訊號 2026/10/27 · 已出場（持有天數未提供）');
+    expect(html).not.toContain('預估到期');
+  });
+
   it('renders calibrated zones, percentiles and four P10/P90 lines with signal markers', () => {
     const html = renderToStaticMarkup(
       <BreadthBody data={breadth()} signals={signals()} />,

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  corporateEventLabel,
   eventGroups,
   locateCorporateEvents,
   type ChartAction,
@@ -91,4 +92,20 @@ it("preserves the full first dividend label when its neighbour allows it", () =>
   const cluster = eventGroups([rows[0]!, { x: 21, event: next }], 250)[0]!;
   expect(cluster.mode).toBe("dot");
   expect(cluster.entries).toEqual([first, next]);
+});
+
+it.each([
+  ["9933.TW", 1.0190764, "除權 配股約 1.9%", "權 1.9%"],
+  ["6488.TWO", 1.05, "除權 配股約 5%", "權 5%"],
+  ["2330.TW", 2, "分割 ×2", "拆 ×2"],
+  ["2330.TW", 0.1, "分割 ×0.1", "拆 ×0.1"],
+  ["2330.TW", 0.001, "分割 ×<0.01", "拆 ×<0.01"],
+  ["2330.TW", 1.5, "分割 ×1.5", "拆 ×1.5"],
+  ["AAPL", 2, "分割 ×2", "拆 ×2"],
+  ["AAPL", 1.0190764, "分割 ×1.02", "拆 ×1.02"],
+] as const)("formats %s ratio %s without altering the raw split event", (symbol, value, full, short) => {
+  const event = Object.freeze({ symbol, type: "split" as const, time: 1788829200, value });
+  expect(corporateEventLabel(event)).toBe(full);
+  expect(corporateEventLabel(event, "short")).toBe(short);
+  expect(event).toMatchObject({ value, type: "split" });
 });

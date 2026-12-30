@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import {
   Money,
   decimalText,
@@ -21,6 +22,7 @@ export function HoldingPosition({
   target,
   onOpen,
   onHide,
+  calculator,
 }: {
   holding: Holding;
   result: HoldingValue;
@@ -32,6 +34,7 @@ export function HoldingPosition({
   target: HoldingChartTarget | null;
   onOpen: () => void;
   onHide: () => void;
+  calculator?: ReactNode;
 }) {
   const quantity =
     holding.market === 'TW'
@@ -67,6 +70,7 @@ export function HoldingPosition({
           <span className="holding-number">
             <small>市值</small>
             <span title={result.value ?? undefined}>{formatAmount(result.value)}</span>
+            {holding.market === 'CRYPTO' && <small title={result.cost}>進場 {formatAmount(result.cost)}</small>}
           </span>
           <span className="holding-number">
             <small>未實現盈虧</small>
@@ -106,6 +110,10 @@ export function HoldingPosition({
             <dd title={holding.averageCost}>{formatHoldingPrice(holding.averageCost)}</dd>
           </div>
           <div>
+            <dt>進場金額</dt>
+            <dd title={result.cost}>{formatAmount(result.cost)}</dd>
+          </div>
+          <div>
             <dt>市值</dt>
             <dd title={result.value ?? undefined}>{formatAmount(result.value)}</dd>
           </div>
@@ -140,6 +148,7 @@ export function HoldingPosition({
           {quote ? `${quote.liveState ? formatDateTime(quote.asOf) : quote.asOf} · ${quote.source}（${quote.liveState === 'live' ? '即時' : quote.liveState === 'delayed' ? '延遲' : '非即時'}）` : '目前來源無可用報價'} · 持股更新{' '}
           {formatDateTime(holding.updatedAt)}
         </p>
+        {calculator}
         <button type="button" className="text-button" title="不顯示，也不計入總計" onClick={onHide}>
           隱藏
         </button>

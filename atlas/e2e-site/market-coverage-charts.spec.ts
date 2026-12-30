@@ -335,7 +335,7 @@ test('single-MA market cards and report summaries show the actual side of MA24',
   await mockSite(page, { report });
   for (const [key, , direction] of cases) {
     await page.goto(`./?page=markets&market=${key}`);
-    await expect(page.locator('.index-score').first()).toHaveText('均線 MA24：' + direction);
+    await expect(page.locator('.index-score').first()).toHaveText(`均線 MA24：${direction}（12/10 收盤）`);
     await expect(page.locator('.line-card')).toContainText('均線 MA24');
     const caption = page.locator('.line-card').getByText('2026/12/10 報告', { exact: true });
     await expect(caption).toBeVisible();
