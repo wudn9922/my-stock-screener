@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
@@ -7,7 +8,7 @@ import { accessEnvelope, installLineAccount, mockDeviceAccount, mockEmptyCloudDr
 import { formatMarketVolume } from '../src/ui/format';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 
-test('world index archive restores guest period returns without replacing the daily report quote', async ({ page }) => {
+test('world index archive restores guest period returns without replacing the daily report quote', async ({ page }, info) => {
   await page.clock.setFixedTime(new Date('2026-12-04T07:00:00Z'));
   const report = buildReport(1);
   const indices = report.worldIndices as Array<Record<string, unknown>>;
@@ -65,6 +66,20 @@ test('world index archive restores guest period returns without replacing the da
   await expect(page).toHaveURL(/\?page=world&view=indices$/);
   expect(archivePaths.filter(path => path.includes('N225')).sort()).toEqual(['global/%5EN225/2025.csv', 'global/%5EN225/2026.csv', 'index/global/%255EN225.json']);
   expect(requested).not.toContain('^N225');
+  if (info.project.name === 'mobile-chromium') {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expect(n225.locator('td').first()).toContainText('日報 2026-12-03');
+    await table.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
+    const png = await page.screenshot({ path: info.outputPath('world-layout-b44-indices-390.png'), scale: 'css', animations: 'disabled' });
+    if (process.env.CI) {
+      const encoded = png.toString('base64');
+      console.log('B44G2:world-layout-b44-indices-390:sha256=' + createHash('sha256').update(png).digest('hex'));
+      for (let offset = 0; offset < encoded.length; offset += 2048)
+        console.log('B44G2:world-layout-b44-indices-390:' + offset + ':' + encoded.slice(offset, offset + 2048));
+    }
+    await info.attach('group2-global-indices-390.png', { body: png, contentType: 'image/png' });
+  }
 });
 
 
