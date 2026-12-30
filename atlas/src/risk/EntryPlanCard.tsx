@@ -73,7 +73,7 @@ export function EntryPlanCard({ currency, capital, capitalLoading, entry, entryP
       {adding && atStop && <>
         {more && <Row label="加碼後均價" value={price(adding.average)} note={`共 ${unit.quantity(adding.quantity)}`} />}
         <Row label="整筆打到停損" tone={atStop.lt(0) ? 'loss' : undefined} value={`${atStop.lt(0) ? '虧' : '賺'} ${money(atStop.abs().toString())}`}
-          note={(more ? '原有的加上這次加碼' : '只算原有的') + (leverage ? '合約' : '持股')} />
+          note={more ? `原有${leverage ? '合約' : '持股'}加上這次加碼` : `只算原有的${leverage ? '合約' : '持股'}`} />
       </>}
       {target && <Row label="2R 參考價" tone="quiet" value={price(target)} note={`${side === 'short' ? '跌' : '漲'}幅為停損距離的 2 倍，僅供參考`} />}
     </dl>
