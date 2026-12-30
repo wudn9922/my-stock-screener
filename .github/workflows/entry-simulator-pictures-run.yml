@@ -1,0 +1,61 @@
+# Temporary, on this branch only and never merged: pictures of the entry calculator before and after, and its browser tests.
+name: Entry calculator pictures (temporary)
+on:
+  push:
+    branches: [claude/entry-simulator-pictures-run]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: before, browser: chromium, project: desktop-chromium, specs: entry-pictures.spec.ts }
+          - { name: after, browser: chromium, project: desktop-chromium, specs: entry-pictures.spec.ts }
+          - { name: entry-desktop, browser: chromium, project: desktop-chromium, specs: entry-risk.spec.ts research-tab-layout.spec.ts }
+          - { name: entry-iphone, browser: webkit, project: iphone-webkit, specs: entry-risk.spec.ts }
+          - { name: mexc-desktop, browser: chromium, project: desktop-chromium, specs: mexc.spec.ts }
+          - { name: mexc-iphone, browser: webkit, project: iphone-webkit, specs: mexc.spec.ts }
+          - { name: holdings-desktop, browser: chromium, project: desktop-chromium, specs: holdings.spec.ts }
+          - { name: holdings-iphone, browser: webkit, project: iphone-webkit, specs: holdings.spec.ts }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Put the live site back for the before pictures
+        if: matrix.name == 'before'
+        run: |
+          rm -rf atlas/src
+          git checkout origin/main -- atlas/src
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - working-directory: atlas
+        run: npm ci
+      - working-directory: atlas
+        env:
+          PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
+        run: bash ../.github/scripts/install-playwright.sh ${{ matrix.browser }}
+      - working-directory: atlas
+        env:
+          PICTURE_VERSION: ${{ matrix.name }}
+        run: npx playwright test --config=e2e-site/playwright.config.ts ${{ matrix.specs }} --project=${{ matrix.project }}
+      - name: Collect the pictures
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          find atlas/test-results/site -name '*.png' -exec cp {} "$RUNNER_TEMP/out/" \; || true
+          find atlas/test-results/site -name 'error-context.md' | head -20 | while read -r f; do cp "$f" "$RUNNER_TEMP/out/$(basename "$(dirname "$f")").md"; done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/out
+          retention-days: 1
