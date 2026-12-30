@@ -531,16 +531,19 @@ export default function WorldPage({ report, reload, navigate, openChart, view }:
   const rates = !view;
   const [ratesDay, setRatesDay] = useState<string | null>(null);
   const assets = view === 'commodities' || view === 'fx';
+  const reportDay = report.status === 'ok' ? report.report.reportDate : null;
+  const treasuryDay = rates ? ratesDay : null;
   return (
     <div className="page world-page">
       <div className="page-head world-page-head">
         <div>
           <h2 className="page-title world-view-title">{rates ? '美債與利率' : view === 'jp-bonds' ? '日本國債利差' : view === 'commodities' ? '原物料' : view === 'fx' ? '匯率' : '世界指數'}</h2>
-          {rates && ratesDay && (
-            <p className="page-sub">美債資料日 <time dateTime={ratesDay}>{ratesDay.replaceAll('-', '/')}</time></p>
-          )}
-          {view !== 'indices' && report.status === 'ok' && report.report.reportDate && (
-            <p className="page-sub">每日報告日 <time dateTime={report.report.reportDate}>{formatDateTime(report.report.reportDate, false)}</time></p>
+          {view !== 'indices' && (treasuryDay || reportDay) && (
+            <p className="page-sub">
+              {treasuryDay && <>美債資料日 <time dateTime={treasuryDay}>{treasuryDay.replaceAll('-', '/')}</time></>}
+              {treasuryDay && reportDay && treasuryDay !== reportDay && ' · '}
+              {reportDay && reportDay !== treasuryDay && <>每日報告日 <time dateTime={reportDay}>{formatDateTime(reportDay, false)}</time></>}
+            </p>
           )}
           {view === 'indices' && report.status === 'ok' && (
             <PageFooterNote><p className="page-sub">
