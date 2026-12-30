@@ -43,7 +43,7 @@ const noHorizontalScroll = (page: Page) =>
     return Math.max(document.scrollingElement!.scrollWidth - innerWidth, main.scrollWidth - main.clientWidth);
   });
 const card = (page: Page) => page.locator('.pe-river');
-/** The card is folded by default; its summary line is the toggle. An open card is left alone. */
+/** 估值 opens with the card unfolded; its summary line is the toggle. An open card is left alone. */
 async function openCard(section: Locator) {
   if (!(await section.evaluate((node) => (node as HTMLDetailsElement).open))) await section.locator(':scope > summary').click();
 }
@@ -63,7 +63,7 @@ test('US stock: trailing-four-quarter river with five labelled multiples, percen
   page.on('pageerror', (error) => errors.push(String(error)));
   await mockPeRiver(page);
   await page.goto('./?page=financials&symbol=AAPL&part=valuation');
-  await openCard(card(page));
+  await expect(card(page)).toHaveAttribute('open', '');
   await expect(card(page)).toHaveAttribute('data-state', 'ok');
   await expect(card(page).locator('h2')).toHaveText('本益比河流圖');
   // Folded head: the current multiple and its percentile in one line (before the chart mounts).

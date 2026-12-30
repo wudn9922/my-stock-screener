@@ -56,7 +56,7 @@ export async function loadWeeklyPrices(symbol: string, signal: AbortSignal): Pro
   }
 }
 
-/** Fetches the weekly price history for the file's symbol and shows the P/E river (folded by default). */
+/** Fetches the weekly price history for the file's symbol and shows the P/E river (folded unless the page asks for it open). */
 export function PeRiverCard({ history, defaultOpen = false }: { history: FinancialHistory; defaultOpen?: boolean }) {
   const symbol = history.symbol;
   const [attempt, setAttempt] = useState(0);
