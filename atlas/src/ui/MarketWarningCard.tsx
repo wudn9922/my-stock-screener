@@ -108,12 +108,12 @@ function WarningBody({ data, market, report, onInactive }: { data: MarketWarning
       <TimeChart lines={withIndex([marketLine('leader_success', '領頭羊', COLORS[0]!), marketLine('market_success', '全市場', COLORS[1]!)])}
         format={percent} leftScale={priceScale} rightScale={ratioScale} zoom zoomTitle="領頭羊 vs 全市場突破成功率" showLastValues={false} className="mw-plot" fullYearTicks ariaLabel="領頭羊與全市場突破成功率圖"
         bands={[...grey(cfg.indices[0]!), ...stateBands(report.series, i => report.series[i]!.leader_lag === true, palette.red + '28')]} />
-      <p className="mw-legend">藍：領頭羊 · 綠：全市場 · 紅底：領頭羊落後</p>
+      <p className="mw-legend">{hasClose && '白線：指數收盤 · '}藍：領頭羊 · 綠：全市場 · 紅底：領頭羊落後</p>
     </div>
     <div className="mw-chart-block"><p className="mw-latest">{latest.breakout_count_per_1000 === null ? '資料不足' : number(latest.breakout_count_per_1000)}<small>／近 {params.countWindow} 日</small></p>
       <TimeChart lines={withIndex([marketLine('breakout_count_per_1000', '突破家數', COLORS[0]!), marketLine('count_p30', '歷史分位', COLORS[3]!, true)])}
         format={number} leftScale={priceScale} rightScale={countScale} zoom zoomTitle="突破家數 · 每千檔" showLastValues={false} className="mw-plot" fullYearTicks ariaLabel="每千檔突破家數圖" bands={grey(cfg.indices[0]!)} />
-      <p className="mw-legend">藍：突破家數 · 紫虛線：過去的偏低門檻</p>
+      <p className="mw-legend">{hasClose && '白線：指數收盤 · '}藍：突破家數 · 紫虛線：過去的偏低門檻</p>
     </div>
     <p className="mw-legend">灰底：大盤跌 {percent(params.correctionDrop)} 以上的修正段，事後才標上，僅供回顧</p>
     <ResearchNote title="計算說明">
