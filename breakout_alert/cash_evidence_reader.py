@@ -247,7 +247,7 @@ class PublicCashReader:
         self.fetch_us = fetch_us or (lambda: read_bundle(us=True))
         self.us_doc, self.us_index, self.us_after = None, {}, 0.0
 
-    def read_us(self, ticker, now, first):
+    def read_us(self, ticker, now, first, *, frame=None):
         """SEC pilot only. No per-symbol requests or evidence of zero from silence."""
         if not us_cash.US_SYMBOL.fullmatch(ticker):
             return None
@@ -262,14 +262,19 @@ class PublicCashReader:
                         old = self.us_doc["receipts"]
                         if doc["receipts"][:len(old)] != old:
                             raise ValueError("SEC receipt history changed")
+                    list(us_cash.timeline(doc))
                     index = {}
-                    for symbol, ex, at, factor, amount, _ in us_cash.timeline(doc):
-                        index.setdefault(symbol, []).append((ex, at, factor, amount))
+                    for row in doc["receipts"]:
+                        index.setdefault(row["symbol"], []).append(row)
                     self.us_doc, self.us_index = doc, index
                 except (ArithmeticError, OSError, HTTPException, ValueError, TypeError, AttributeError, KeyError):
                     pass
             rows = self.us_index.get(ticker, ())
-        latest = {ex: (f, amount) for ex, at, f, amount in rows if at <= now and first < ex <= session}
+        if not rows:
+            return None
+        evidence_doc = dict(version=1, source=us_cash.SOURCE, receipts=rows)
+        timeline = us_cash.timeline(evidence_doc, symbol_only=ticker, frame=frame, through=session)
+        latest = {ex: (f, amount) for _, ex, at, f, amount, _ in timeline if at <= now and first < ex <= session}
         if not latest:
             return None
         events = tuple(sorted((ex, f) for ex, (f, _) in latest.items() if f and f != ONE))

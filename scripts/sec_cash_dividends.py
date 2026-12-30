@@ -10,9 +10,7 @@ from breakout_alert.us_cash import NY
 
 FORMS = {"8-K", "8-K/A", "6-K", "6-K/A"}
 MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?"
-DATE = (
-    rf"(?:{MONTH} \d{{1,2}},? \d{{4}}|\d{{1,2}} {MONTH} \d{{4}}|\d{{1,2}}/\d{{1,2}}/\d{{4}}|\d{{4}}-\d\d-\d\d)"
-)
+DATE = rf"(?:{MONTH} \d{{1,2}},? \d{{4}}|\d{{1,2}} {MONTH} \d{{4}}|\d{{1,2}}/\d{{1,2}}/\d{{4}}|\d{{4}}-\d\d-\d\d)"
 NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
 AMOUNT = re.compile(
     rf"(?<![a-z])(?:(US|NT|C|CA)?\$ *({NUMBER})\)?|({NUMBER}) cents)"
@@ -23,7 +21,9 @@ AMOUNT = re.compile(
 RECORD = re.compile(
     rf"(?:of record|record date|transfer records|record holders)\b[^;•]{{0,110}}?({DATE})", re.I
 )
-PAY = re.compile(rf"(?<!re)(?:payable|(?:will|to) be paid|payment (?:date|of)) (?:on |of |is )?({DATE})", re.I)
+PAY = re.compile(
+    rf"(?<!re)(?:payable|(?:will|to) be paid|payment (?:date|of)) (?:on |of |is )?({DATE})", re.I
+)
 EX = re.compile(rf"\bex[- ](?:dividend(?: date)?|date) (?:is |on |of |will be )?({DATE})", re.I)
 ACTION = re.compile(
     r"\b(?:declar(?:es?|ed|ation)|approved|raised|will pay|will be increased|"
@@ -43,9 +43,24 @@ TABLE = re.compile(
     r"(?:Amount Per Share|Amount \(\$ per share\)|Distribution per (?:Common )?Share(?: Common Stock)?) ",
     re.I,
 )
-PRICE = re.compile(
-    rf"closing (?:sale )?price of (?:our|the Company[’']s) common stock "
-    rf"on ({DATE}) was (?:US)?\$ *({NUMBER})(?!\d|[.,]\d)",
+# Only the immediately attached common-stock caption supplies a year.
+MONTHLY = re.compile(
+    rf"Common Stock: \$ *({NUMBER}) per share of common stock for each of "
+    rf"({MONTH}(?:, {MONTH})*,? and {MONTH}) (\d{{4}}), payable per the table below[.:] "
+    r"Record Date Payment Date Cash Distribution ",
+    re.I,
+)
+SHORT_ROW = re.compile(rf"({MONTH}) (\d{{1,2}}) ({MONTH}) (\d{{1,2}}) \$ *({NUMBER})(?= |$)", re.I)
+SHARED = re.compile(
+    rf"(?P<leg>dividend of \$ *{NUMBER} per share on (?:the )?Common Stock) and on "
+    r"(?:the )?(?:Series [A-Z] and )?Series [A-Z] ESOP Convertible Class [A-Z] Preferred Stock"
+    rf"(?: of the Company)?, (?P<dates>payable on (?:or after )?{DATE} to Common Stock "
+    rf"(?:share|stock)holders of record (?:at the close of business )?on {DATE})",
+    re.I,
+)
+EACH_CLASS = re.compile(
+    rf"cash dividend of (?:US)?\$ *({NUMBER}) payable on {DATE} to (?:stock|share)holders of record "
+    rf"for each of (?:the Company[’']s )?(?:Class [A-Z],? (?:and )?)+shares as of {DATE}",
     re.I,
 )
 
@@ -114,6 +129,38 @@ def event(base, issuer, text, amount, currency, record, pay, direct=None, action
 
 
 def tables(text, base, issuer, currency):
+    for header in MONTHLY.finditer(text):
+        months = re.findall(MONTH, header[2], re.I)
+        pos = header.end()
+        batch = []
+        for month in months:
+            m = SHORT_ROW.match(text, pos)
+            if (
+                not m
+                or month.lower() != m[1].lower()
+                or month.lower() != m[3].lower()
+                or Decimal(m[5]) != Decimal(header[1])
+            ):
+                break
+            record, pay = iso(f"{m[1]} {m[2]} {header[3]}"), iso(f"{m[3]} {m[4]} {header[3]}")
+            if not record or not pay or record > pay:
+                break
+            batch.append(
+                event(
+                    base,
+                    issuer,
+                    header[0] + m[0],
+                    m[5],
+                    currency,
+                    record,
+                    pay,
+                    action="revise" if base["form"].endswith("/A") else "declare",
+                )
+            )
+            pos = m.end() + 1
+        else:
+            if not SHORT_ROW.match(text, pos):
+                yield from batch
     for header in TABLE.finditer(text):
         context = text[max(0, header.start() - 95) : header.end()]
         if "dividend" not in context.lower() and "distribution" not in context.lower():
@@ -195,7 +242,17 @@ def prose(text, base, issuer, currency):
             re.I,
         )
         original = span
-        if pair:
+        shared = SHARED.search(span)
+        if (
+            shared
+            and action == "declare"
+            and not EXCLUDED.search(span[: shared.start()])
+            and not AMOUNT.search(span[: shared.start()])
+        ):
+            # Keep the original mixed sentence as evidence, but bind only
+            # the common leg and its own record clause.
+            span = shared["leg"] + " " + shared["dates"].replace("on or after ", "on ")
+        elif pair:
             span = pair[1] + " " + pair[2]
         elif EXCLUDED.search(span.split(" of record")[0].split("•")[0]):
             continue
@@ -240,6 +297,7 @@ def prose(text, base, issuer, currency):
             amount_text = re.split(
                 r"\b(?:annualized|prior semiannual|prior quarterly)\b", leg[:limit], flags=re.I
             )[0]
+            amount_text = re.split(r", (?:up|down) from (?=(?:\$|[0-9]))", amount_text, flags=re.I)[0]
             amounts = list(AMOUNT.finditer(amount_text))
             if (
                 len(amounts) == 2
@@ -252,6 +310,8 @@ def prose(text, base, issuer, currency):
                 m = amounts[0]
                 amount = m[2] or Decimal(m[3]) / 100
                 unit = {"NT": "TWD", "C": "CAD", "CA": "CAD", "US": "USD"}.get((m[1] or "").upper(), currency)
+            elif not amounts and (each := EACH_CLASS.search(fragment)):
+                amount = each[1]
             elif m := re.search(
                 rf"(?:dividend|distribution) per (?:common )?share of \$({NUMBER})", leg, re.I
             ):
@@ -265,7 +325,9 @@ def prose(text, base, issuer, currency):
                 rec = pay = None
             if action != "declare" and not verb.startswith("declar"):
                 fragment = leg
-            if pair:
+            if shared and leg.startswith(shared["leg"]):
+                fragment = original[: shared.end()]
+            elif pair:
                 fragment = original[: original.index(pair[2]) + limit - len(pair[1]) - 1]
             yield event(
                 base,
@@ -361,10 +423,6 @@ def extract(body, issuer, accession, observed=None):
             if issuer["foreign"] == "0"
             else None
         )
-        if issuer["shareClass"] == "ordinary" and currency == "USD":
-            for m in PRICE.finditer(text):
-                if session := iso(m[1]):
-                    results["price", session, m[2]] = dict(doc, price=m[2], session=session, excerpt=m[0])
         if not DIV.search(text):
             continue
         rows = (

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from types import SimpleNamespace as NS
 from breakout_alert.market_data_provider import MarketDataProvider
 
@@ -16,6 +16,7 @@ from breakout_alert.cash_evidence_reader import PublicCashReader
 from breakout_alert.us_cash import NY, normal_ex, terms, timeline
 from scripts.analytical_cash_series import local_ledger, metric_frame, signal_frame
 from scripts.collect_us_cash import collect, empty, ingest, pilot
+from scripts import collect_us_cash, build_breakouts
 from scripts.sec_cash_dividends import extract
 
 ISSUER = next(r for r in pilot().values() if r["symbol"] == "AAPL")
@@ -44,6 +45,16 @@ def filing(text, *, acc=ACC, at="20261201133000", form="8-K", exhibits=()):
 def add(doc, text, n=1, at="20261201133000", **kwargs):
     acc = ACC[:-1] + str(n)
     ingest(doc, ISSUER, acc, filing(text, acc=acc, at=at, **kwargs))
+
+
+def candles(days=("2026-12-21", "2026-12-22"), closes=(25, 24), splits=()):
+    frame = pd.DataFrame({"Close": closes, "Volume": [100] * len(days)}, index=pd.to_datetime(days))
+    frame.attrs["splitEvents"] = splits
+    return frame
+
+
+def decisions(doc, frame=None):
+    return list(timeline(doc, symbol_only="AAPL", frame=candles() if frame is None else frame))
 
 
 def decision_doc():
@@ -129,7 +140,7 @@ class Extraction(unittest.TestCase):
             self.assertIsNotNone(terms(row)[1])
         doc = decision_doc()
         add(doc, NOTICE.replace("1.25", "1.75"), 3, "20261221170000")
-        self.assertEqual(list(timeline(doc))[-1][-1], "conflicting-terms")
+        self.assertEqual(decisions(doc)[-1][-1], "conflicting-terms")
 
 
 class RuleAndConsumers(unittest.TestCase):
@@ -156,7 +167,7 @@ class RuleAndConsumers(unittest.TestCase):
             ),
         )
         add(doc, PRICE, 2, "20261221161000")
-        self.assertEqual(list(timeline(doc))[-1][-1], "large-without-direct-ex")
+        self.assertEqual(decisions(doc)[-1][-1], "large-without-direct-ex")
         doc = empty()
         add(
             doc,
@@ -164,7 +175,7 @@ class RuleAndConsumers(unittest.TestCase):
             + " The ex-dividend date is December 31, 2026.",
         )
         add(doc, PRICE.replace("21,", "30,"), 2, "20261230161000")
-        entry = list(timeline(doc))[-1]
+        entry = decisions(doc, candles(("2026-12-30", "2026-12-31")))[-1]
         self.assertEqual((entry[1], entry[3]), (date(2026, 12, 31), D(".75")))
 
     def test_no_yahoo_no_nearby_or_future_close_no_inferred_late_ex(self):
@@ -172,7 +183,11 @@ class RuleAndConsumers(unittest.TestCase):
             doc = empty()
             add(doc, NOTICE)
             add(doc, price, 2, at)
-            self.assertEqual(list(timeline(doc))[-1][-1], "no-unique-sec-close")
+            self.assertEqual(list(timeline(doc))[-1][-1], "missing-prior-close")
+            self.assertFalse(any("price" in e for e in doc["receipts"]))
+            self.assertEqual(
+                decisions(doc, candles(("2026-12-18", "2026-12-22")))[-1][-1], "missing-prior-close"
+            )
         (row,) = extract(filing(NOTICE, at="20261222100000"), ISSUER, ACC)
         self.assertEqual(terms(row)[1], "late-notice")
 
@@ -185,12 +200,12 @@ class RuleAndConsumers(unittest.TestCase):
                 3,
                 "20261222180000",
             )
-            rows = list(timeline(doc))
+            rows = decisions(doc)
             self.assertEqual(rows[-2][3], D(".95"))
             self.assertEqual(rows[-1][3], expect)
         doc = decision_doc()
         add(doc, NOTICE.replace("1.25", "1.5"), 3, "20261222120000", form="8-K/A")
-        self.assertEqual(list(timeline(doc))[-1][-1], "late-notice")
+        self.assertEqual(decisions(doc)[-1][-1], "late-notice")
         doc = decision_doc()
         add(
             doc,
@@ -199,20 +214,22 @@ class RuleAndConsumers(unittest.TestCase):
             "20261222120000",
             form="8-K/A",
         )
-        self.assertEqual(list(timeline(doc))[-1][3], D(".94"))
+        self.assertEqual(decisions(doc)[-1][3], D(".94"))
         doc = decision_doc()
         add(doc, NOTICE.replace("22,", "23,"), 3, "20261222130000", form="8-K/A")
         self.assertEqual(
-            [(e[1], e[3]) for e in list(timeline(doc))[-2:]], [(DAY, D(1)), (date(2026, 12, 23), None)]
+            [(e[1], e[3]) for e in decisions(doc)[-2:]], [(DAY, D(1)), (date(2026, 12, 23), None)]
         )
 
     def test_live_ma_receives_only_known_us_evidence(self):
         data = decision_doc()
+        data["receipts"][0]["amount"] = "5"
         provider = MarketDataProvider(cash_reader=PublicCashReader(fetch_us=lambda: data))
         bars = pd.DataFrame(
-            {"Close": [100.0, 100.0, 100.0, 91.0]},
+            {"Close": [100.0, 100.0, 100.0, 91.0], "Volume": [100] * 4},
             index=pd.to_datetime(["2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"]),
         )
+        bars.attrs["splitEvents"] = []
         provider.get_daily_frames = Mock(return_value={"AAPL": bars})
         provider.get_minute_frames = Mock(return_value={})
         cfg = dict(ticker="AAPL", market="US", group_id="g", group_name="group", ma_list=[3])
@@ -231,6 +248,7 @@ class RuleAndConsumers(unittest.TestCase):
 
     def test_live_and_daily_same_factor_preserve_raw_data_and_cut_late_revision(self):
         doc = decision_doc()
+        doc["receipts"][0]["amount"] = "5"
         add(
             doc,
             "The board cancelled the dividend for holders of record on December 22, 2026.",
@@ -240,11 +258,16 @@ class RuleAndConsumers(unittest.TestCase):
         fetch = Mock(return_value=doc)
         reader = PublicCashReader(fetch_us=fetch)
         at = datetime(2026, 12, 22, 15, tzinfo=NY)
-        evidence = reader.read_us("AAPL", at, PREV)
+        evidence = reader.read_us("AAPL", at, PREV, frame=candles(closes=(100, 95)))
         self.assertEqual(evidence.basis.factor(PREV), D(".95"))
-        self.assertEqual(evidence.today_cash, D("1.25"))
+        self.assertEqual(evidence.today_cash, D("5"))
         self.assertIsNone(reader.read_us("MSFT", at, PREV))
-        self.assertEqual(reader.read_us("AAPL", at.replace(hour=19), PREV).basis.factor(PREV), 1)
+        self.assertEqual(
+            reader.read_us("AAPL", at.replace(hour=19), PREV, frame=candles(closes=(100, 95))).basis.factor(
+                PREV
+            ),
+            1,
+        )
         fetch.assert_called_once_with()
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "us.json").write_text(json.dumps(doc))
@@ -252,6 +275,7 @@ class RuleAndConsumers(unittest.TestCase):
         raw = pd.DataFrame(
             {"Close": [100.0, 95.0, 96.0], "Volume": [1, 2, 3]}, index=pd.date_range(PREV, periods=3)
         )
+        raw.attrs["splitEvents"] = []
         adj, info = metric_frame(raw.iloc[:2], "AAPL", "us", ledger)
         self.assertEqual(adj.Close.tolist(), [95.0, 95.0])
         self.assertEqual(info["effectiveSessions"], [DAY.isoformat()])
@@ -281,3 +305,194 @@ class Daily(unittest.TestCase):
         collect(state, c, date(2026, 12, 2))
         self.assertEqual(json.dumps(state), before)
         self.assertEqual(c.read.call_count, 4)
+
+
+class FilingRegressions(unittest.TestCase):
+    def rows(self, symbol, acc, text):
+        issuer = next(v for v in pilot().values() if v["symbol"] == symbol)
+        body = filing("See release.", acc=acc, exhibits=[("EX-99.1", text)]).replace(
+            ISSUER["cik"].encode(), issuer["cik"].encode()
+        )
+        return extract(body, issuer, acc)
+
+    def test_adm_prior_rate_not_a_second_declaration(self):
+        text = (
+            "ADM’s Board of Directors has declared a cash dividend of 52.0 cents per share, "
+            "up from 51.0 cents per share, on the company’s common stock. The dividend is payable "
+            "on March 10, 2026 to shareholders of record on February 17, 2026."
+        )
+        (row,) = self.rows("ADM", "0000007084-26-000005", text)
+        self.assertEqual((row["amount"], row["record"], row["pay"]), ("0.52", "2026-02-17", "2026-03-10"))
+        self.assertIn("51.0", row["excerpt"])
+
+    def test_per_class_payable(self):
+        text = (
+            "Alphabet’s Board of Directors declared a quarterly cash dividend of $0.21 payable on "
+            "September 15, 2025 to stockholders of record for each of the Company’s Class A, Class B, "
+            "and Class C shares as of September 8, 2025."
+        )
+        (row,) = self.rows("GOOGL", "0001652044-25-000056", text)
+        self.assertEqual(
+            (row["amount"], row["record"], row["pay"], row["shareClass"], row["matched"]),
+            ("0.21", "2025-09-08", "2025-09-15", "A,B,C", True),
+        )
+        self.assertIsNone(
+            self.rows("GOOGL", "0001652044-25-000056", text.replace("for each of ", "for "))[0]["amount"]
+        )
+
+    def test_pg_common_record_only(self):
+        text = (
+            "declared a quarterly dividend of $1.0885 per share on the Common Stock and on the Series A and Series B "
+            "ESOP Convertible Class A Preferred Stock of the Company, payable on or after November 16, 2026 "
+            "to Common Stock shareholders of record at the close of business on October 23, 2026, and to "
+            "Series A and Series B ESOP Convertible Class A Preferred Stock shareholders of record at the "
+            "start of business on October 23, 2026."
+        )
+        for sentence in (
+            text,
+            text.replace("start of business on October 23", "start of business on October 24"),
+        ):
+            (row,) = self.rows("PG", "0000080424-26-000214", sentence)
+            self.assertEqual(
+                (row["amount"], row["record"], row["pay"], row["shareClass"]),
+                ("1.0885", "2026-10-23", "2026-11-16", "common"),
+            )
+            self.assertIn("on or after", row["excerpt"])
+        self.assertFalse(
+            self.rows("PG", "0000080424-26-000214", text.replace("on the Common Stock and ", ""))
+        )
+
+    def test_glad_caption_year_only_and_not_preferred(self):
+        text = (
+            "Cash Distributions: Common Stock: $0.165 per share of common stock for each of July, August and September 2025, "
+            "payable per the table below. Record Date Payment Date Cash Distribution July 21 July 31 $ 0.165 "
+            "August 20 August 29 $ 0.165 September 22 September 30 $ 0.165 Total for the Quarter: $ 0.495 "
+            "Series A Preferred Stock (Unlisted): $0.130208 per share of 6.25% Series A Cumulative Redeemable Preferred Stock "
+            "for each of July, August and September 2025, payable per the table below: Record Date Payment Date "
+            "Cash Distribution July 25 August 4 $ 0.130208 August 27 September 5 $ 0.130208 September 24 October 3 $ 0.130208"
+        )
+        rows = self.rows("GLAD", "0001193125-25-157605", text)
+        self.assertEqual(
+            [(r["record"], r["pay"], r["amount"]) for r in rows],
+            [
+                ("2025-07-21", "2025-07-31", "0.165"),
+                ("2025-08-20", "2025-08-29", "0.165"),
+                ("2025-09-22", "2025-09-30", "0.165"),
+            ],
+        )
+        self.assertFalse(self.rows("GLAD", "0001193125-25-157605", text.replace(" 2025", "", 1)))
+        self.assertFalse(
+            self.rows("GLAD", "0001193125-25-157605", text.replace("July 31 $ 0.165", "July 31 $ 0.125"))
+        )
+
+
+class DecisionRegression(unittest.TestCase):
+    def test_prior_session_actual_close_and_later_splits(self):
+        doc = decision_doc()
+        bars = candles(
+            ("2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"),
+            (10, 9, 9, 9),
+            [("2026-12-23", 5, 1), ("2026-12-24", 1, 2)],
+        )
+        bars["Adj Close"] = 100
+        self.assertEqual(decisions(doc, bars)[-1][3], D(".95"))
+        for splits in (
+            None,
+            [("2026-12-23", 0)],
+            [("2026-12-22", 2)],
+            [("2026-12-23", 2), ("2026-12-23", 3)],
+        ):
+            bars.attrs["splitEvents"] = splits
+            self.assertEqual(decisions(doc, bars)[-1][-1], "unverified-split-basis")
+        bars.attrs["splitEvents"] = []
+        bars.loc["2026-12-21", "Volume"] = 0
+        self.assertEqual(decisions(doc, bars)[-1][-1], "missing-prior-close")
+        self.assertEqual(
+            decisions(doc, candles(("2026-12-21", "2026-12-21", "2026-12-22"), (50, 25, 25)))[-1][3], None
+        )
+        self.assertEqual(decisions(doc, candles(closes=(50, 49)))[-1][3], D(".975"))
+        self.assertEqual(decisions(doc, candles().drop(columns="Volume"))[-1][-1], "missing-prior-close")
+        self.assertFalse(any("price" in r for r in doc["receipts"]))
+
+    def test_unconfirmed_sessions_do_not_break_any_lookback(self):
+        from scripts.analytical_cash_series import Ledger
+        from breakout_alert.us_cash import calendar
+
+        days = pd.DatetimeIndex(calendar().sessions_in_range("2025-10-01", "2026-12-29"))
+        bars = pd.DataFrame(
+            {"Open": 100.0, "High": 101.0, "Low": 99.0, "Close": 100.0, "Volume": 1000}, index=days
+        )
+        frames = {k: bars for k in ("KO", "AAPL", "MSFT", "PG", "JNJ")}
+        ledger = Ledger()
+        for symbol in frames:
+            for stamp in days[[-196, -131, -66, -2]]:
+                ledger.add(symbol, stamp.date(), stamp.to_pydatetime().replace(tzinfo=NY), None)
+            self.assertEqual(signal_frame(bars, symbol, "us", ledger)[1], ())
+            self.assertEqual(len(metric_frame(bars, symbol, "us", ledger)[1]["unconfirmed"]), 4)
+        baseline = build_breakouts.build_market(frames, "pilot", "us", cash_ledger=Ledger())
+        actual = build_breakouts.build_market(frames, "pilot", "us", cash_ledger=ledger)
+        self.assertEqual(actual["evaluated"], 5)
+        self.assertEqual(actual["windows"], baseline["windows"])
+        for window in ("1w", "1m"):
+            for strategy in ("high20", "high60", "high120", "box20", "ema20"):
+                self.assertEqual(actual["windows"][window]["strategies"][strategy]["eligible"], 5)
+        self.assertEqual(set(actual["cashDecision"]["unconfirmed"]), set(frames))
+        ledger.add("2330.TW", days[-2].date(), days[-2].to_pydatetime().replace(tzinfo=NY), None)
+        self.assertEqual(signal_frame(bars, "2330.TW", "tw", ledger)[1], (days[-2],))
+
+    def test_late_unconfirmed_and_superseded_pending_events_are_advisory(self):
+        from scripts.analytical_cash_series import Ledger
+
+        ledger = Ledger()
+        ledger.add("AAPL", DAY, datetime(2026, 12, 22, 17, tzinfo=NY), None)
+        raw = candles(("2026-12-21", "2026-12-22", "2026-12-23"), (25, 24, 23))
+        pending = set()
+        result, cuts = signal_frame(raw, "AAPL", "us", ledger, pending=pending)
+        self.assertIs(result, raw)
+        self.assertEqual((cuts, pending), ((), {DAY}))
+        ledger.add("AAPL", DAY, datetime(2026, 12, 23, 9, tzinfo=NY), D(1))
+        self.assertEqual(signal_frame(raw, "AAPL", "us", ledger)[1], ())
+
+    def test_collection_abort_cannot_commit_partial_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "us.json"
+            marker = p.with_suffix(".ready")
+            original = json.dumps(empty()).encode()
+            p.write_bytes(original)
+
+            def failure(state, *args):
+                state["processed"].append(ACC)
+                raise TimeoutError
+
+            with (
+                patch.object(collect_us_cash, "PUBLIC", p),
+                patch("sys.argv", ["collect", "--ready", str(marker)]),
+                patch.object(collect_us_cash, "configured_agent"),
+                patch.object(collect_us_cash, "Edgar"),
+                patch.object(collect_us_cash, "collect", side_effect=failure),
+                patch("builtins.print") as log,
+            ):
+                collect_us_cash.main()
+                self.assertIn("::warning::", log.call_args.args[0])
+            self.assertFalse(marker.exists())
+            self.assertEqual(p.read_bytes(), original)
+
+    def test_failed_optional_collection_preserves_file_and_warns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "us.json"
+            for content in (b"{", b"{}", json.dumps(empty()).encode()):
+                p.write_bytes(content)
+                with (
+                    patch.object(collect_us_cash, "PUBLIC", p),
+                    patch("sys.argv", ["collect"]),
+                    patch.object(collect_us_cash, "configured_agent", side_effect=TimeoutError),
+                    patch("builtins.print") as log,
+                ):
+                    collect_us_cash.main()
+                    self.assertIn("::warning::", log.call_args.args[0])
+                self.assertEqual(p.read_bytes(), content)
+        workflow = Path(".github/workflows/market-extras.yml").read_text()
+        self.assertLess(workflow.index("id: publish_quotes"), workflow.index("scripts.collect_us_cash"))
+        self.assertIn("timeout -k 5s", workflow)
+        owners = json.loads(Path(".github/generated-paths.json").read_text())["owners"]
+        self.assertNotIn("docs/report/cash-decision/us.json", owners["marketExtras"])

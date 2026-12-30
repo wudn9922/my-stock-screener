@@ -11,7 +11,7 @@ import time
 from breakout_alert.us_cash import NY, SOURCE, timeline, terms
 from scripts.sec_cash_dividends import FORMS, extract
 from scripts.sec_daily_index import company_rows
-from scripts.sec_ipos import Edgar, SecIpoError, configured_agent
+from scripts.sec_ipos import Edgar, configured_agent
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC = ROOT / "docs/report/cash-decision/us.json"
@@ -38,10 +38,9 @@ def ingest(state, issuer, accession, raw, observed=None):
         raise ValueError("oversized submission")
     rows = extract(raw, issuer, accession, observed)
     for r in rows:
-        if "price" not in r:
-            ex, reason = terms(r)
-            r["candidateEx"] = ex.isoformat() if ex else None
-            r["pendingReason"] = reason or "requires-sec-close"
+        ex, reason = terms(r)
+        r["candidateEx"] = ex.isoformat() if ex else None
+        r["pendingReason"] = reason or "requires-kline-reference"
     state["receipts"].extend(rows)
     state["processed"].append(accession)
 
@@ -83,17 +82,11 @@ def collect(state, client, today, clock=time.monotonic):
             break
         if not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession) or cik not in issuers:
             raise ValueError("bad queue entry")
-        try:
-            body = client.read(f"edgar/data/{int(cik)}/{accession}.txt", limit=LIMIT)
-            ingest(state, issuers[cik], accession, body.encode(), datetime.now(NY))
-        except (ValueError, SecIpoError) as error:
-            # Keep the failed item for retry, behind other issuers.
-            state["queue"][accession] = state["queue"].pop(accession)
-            print("Deferred", accession, type(error).__name__)
-            if isinstance(error, SecIpoError):
-                break
-        else:
-            del state["queue"][accession]
+        body = client.read(f"edgar/data/{int(cik)}/{accession}.txt", limit=LIMIT)
+        ingest(state, issuers[cik], accession, body.encode(), datetime.now(NY))
+        del state["queue"][accession]
+    if clock() >= deadline:
+        raise TimeoutError("US cash collection deadline")
 
 
 def replay(state, directory):
@@ -108,21 +101,48 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--audit", type=Path)
+    parser.add_argument("--ready", type=Path, help="Create a marker only after a successful live update")
     args = parser.parse_args()
     if bool(args.replay) != bool(args.audit) or (
         args.audit and args.audit.resolve().is_relative_to(ROOT / "docs")
     ):
         parser.error("offline replay requires a separate audit file outside docs")
-    path = args.audit or PUBLIC
-    state = json.loads(path.read_bytes()) if path.exists() else empty()
-    list(timeline(state))
     if args.replay:
-        replay(state, args.replay)
+        update(args.audit, args.replay)
     else:
         try:
-            collect(state, Edgar(configured_agent()), datetime.now(NY).date())
-        except (ValueError, KeyError, TypeError, SecIpoError) as exc:
-            print("SEC cash pilot paused", type(exc).__name__)
+            if update(PUBLIC) and args.ready:
+                args.ready.touch(exist_ok=False)
+        except Exception as exc:
+            # The live pilot is optional. Never downgrade offline audit failures.
+            print(f"::warning::US cash collection deferred ({type(exc).__name__}); retaining prior file")
+
+
+def update(path, directory=None):
+    state = json.loads(path.read_bytes()) if path.exists() else empty()
+    for key, kind in (("queue", dict), ("indexes", list), ("processed", list), ("receipts", list)):
+        if not isinstance(state[key], kind):
+            raise ValueError("invalid collection state")
+    if any(not re.fullmatch(r"\d{10}-\d{2}-\d{6}", acc) for acc in state["processed"]):
+        raise ValueError("invalid filing history")
+    for day in state["indexes"]:
+        date.fromisoformat(day)
+    issuers = pilot()
+    for acc, cik in state["queue"].items():
+        if not re.fullmatch(r"\d{10}-\d{2}-\d{6}", acc) or cik not in issuers:
+            raise ValueError("invalid pending filing")
+    for receipt in state["receipts"]:
+        if (
+            receipt["accession"] not in state["processed"]
+            or receipt["symbol"] != issuers[receipt["cik"]]["symbol"]
+            or "price" in receipt
+        ):
+            raise ValueError("invalid announcement history")
+    list(timeline(state))
+    if directory:
+        replay(state, directory)
+    else:
+        collect(state, Edgar(configured_agent()), datetime.now(NY).date())
     changes = list(timeline(state))
     print(
         "Filings",
@@ -133,6 +153,8 @@ def main():
         len(changes),
     )
     data = json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
+    if len(data) > 8 * 1024 * 1024:
+        raise ValueError("US cash file exceeds reader limit")
     if path.exists() and path.read_bytes() == data:
         print("No changes")
         return
@@ -140,6 +162,7 @@ def main():
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(data)
     tmp.replace(path)
+    return True
 
 
 if __name__ == "__main__":

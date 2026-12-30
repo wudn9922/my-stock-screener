@@ -41,6 +41,15 @@ class Ledger:
     def __init__(self):
         self.rows = defaultdict(lambda: defaultdict(list))
         self.history = defaultdict(dict)
+        self.us = defaultdict(list)
+
+    def observations(self, symbol, frame):
+        rows = dict(self.rows.get(symbol, {}))
+        if symbol in self.us:
+            doc = dict(version=1, source=us_cash.SOURCE, receipts=self.us[symbol])
+            for _, ex, at, factor, _, _ in us_cash.timeline(doc, symbol_only=symbol, frame=frame):
+                rows.setdefault(ex, []).append((at, factor))
+        return rows
 
     def historical(self, key, row):
         """11633 imports never impersonate the live two-source collection."""
@@ -132,10 +141,10 @@ class Ledger:
         values = {f for t, f in known if t == stamp}
         return True, values.pop() if len(values) == 1 else None
 
-    def for_close(self, symbol, first, last):
+    def for_close(self, symbol, first, last, frame=None):
         cutoff = close_time if STOCK.fullmatch(symbol) else us_cash.close
         confirmed, pending = {}, []
-        for ex, rows in self.rows.get(symbol, {}).items():
+        for ex, rows in self.observations(symbol, frame).items():
             if first < ex <= last:
                 known, factor = self.latest(rows, cutoff(last))
                 if known and factor is None:
@@ -153,7 +162,7 @@ class Ledger:
                     confirmed[ex] = factor
         return confirmed, sorted(pending)
 
-    def as_traded(self, symbol, first, last):
+    def as_traded(self, symbol, first, last, frame=None, pending=None):
         """Evidence available at EACH close, not the end of the backtest.
 
         A material correction *after* the ex session is a new information
@@ -163,7 +172,7 @@ class Ledger:
         domestic = bool(STOCK.fullmatch(symbol))
         cutoff = close_time if domestic else us_cash.close
         confirmed, boundaries = {}, set()
-        observations = dict(self.rows.get(symbol, {}))
+        observations = self.observations(symbol, frame)
         # Historical signals can use demonstrably public results, never a
         # guessed timestamp. Later live revisions remain separate boundaries.
         for ex, (_, published, factor) in self.history.get(symbol, {}).items():
@@ -179,7 +188,10 @@ class Ledger:
             known, f = self.latest(rows, cutoff(ex))
             if first < ex:
                 if known and f is None:
-                    boundaries.add(ex)
+                    if domestic:
+                        boundaries.add(ex)
+                    elif pending is not None:
+                        pending.add(ex)
                 elif known and f != ONE:
                     confirmed[ex] = f
             for stamp in sorted({t for t, _ in rows if cutoff(ex) < t <= cutoff(last)}):
@@ -193,7 +205,10 @@ class Ledger:
                     observed += timedelta(days=1)
                 state, new = self.latest(rows, stamp)
                 if (state, new) != (known, f) and first < observed <= last:
-                    boundaries.add(observed)
+                    if domestic or (new is not None and f is not None and new != f):
+                        boundaries.add(observed)
+                    elif pending is not None and new is None:
+                        pending.add(ex)
                 known, f = state, new
         return confirmed, sorted(boundaries)
 
@@ -223,9 +238,10 @@ def local_ledger(directory=DIR):
     us = directory / "us.json"
     if us.is_file():
         try:
-            entries = list(us_cash.timeline(_read(us)))
-            for symbol, ex, at, factor, _, _ in entries:
-                out.add(symbol, ex, at, factor)
+            doc = _read(us)
+            list(us_cash.timeline(doc))
+            for row in doc["receipts"]:
+                out.us[row["symbol"]].append(row)
         except (ArithmeticError, AttributeError, ImportError, KeyError, OSError, TypeError, ValueError) as exc:
             print(f"::warning::US cash evidence unavailable ({type(exc).__name__})")
     for path in sorted((directory / "tw").glob("tpex-????-??-??.json")):
@@ -274,11 +290,11 @@ def span(frame):
     return frame.index[0].date(), frame.index[-1].date()
 
 
-def signal_frame(frame, symbol, market, ledger=None):
+def signal_frame(frame, symbol, market, ledger=None, *, pending=None):
     if not subject(symbol, market) or frame.empty:
         return frame, ()
     ledger = published_ledger() if ledger is None else ledger
-    fs, cuts = ledger.as_traded(symbol, *span(frame))
+    fs, cuts = ledger.as_traded(symbol, *span(frame), frame=frame, pending=pending)
     return scaled(frame, fs, forward=True), tuple(pd.Timestamp(d) for d in cuts)
 
 
@@ -286,7 +302,7 @@ def metric_frame(frame, symbol, market, ledger=None):
     if not subject(symbol, market) or frame.empty:
         return frame, None
     ledger = published_ledger() if ledger is None else ledger
-    fs, pending = ledger.for_close(symbol, *span(frame))
+    fs, pending = ledger.for_close(symbol, *span(frame), frame=frame)
     info = None if not (fs or pending) else {
         "method": "verified-cash-only", "scope": "positive-evidence-only",
         "status": "除息未確認" if pending else "已核實現金除息",

@@ -814,7 +814,8 @@ class MarketDataProvider:
                         and not completed_closes.empty):
                     days = [get_timestamp_local_date(v, market) for v in completed_closes.index]
                     if all(d is not None for d in days):
-                        cash_evidence = read_cash(ticker, local_datetime, min(days))
+                        cash_evidence = read_cash(ticker, local_datetime, min(days),
+                                                  **({"frame": daily_frame} if market == "US" else {}))
                 decision_closes = completed_closes
                 if cash_evidence is not None and cash_evidence.basis.events:
                     decision_closes = pd.Series(

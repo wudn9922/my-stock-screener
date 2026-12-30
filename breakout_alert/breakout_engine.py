@@ -395,7 +395,7 @@ class BreakoutEngine:
                 # queued order for the next session. Re-read the last real
                 # observed price before evaluating a fresh crossing, even if
                 # the reference is still unavailable on the following date.
-                pending_transition = old_basis.get("todayPending") and (
+                pending_transition = market != "US" and old_basis.get("todayPending") and (
                     old.get("session_date") != decision.session_date or not cash_info["todayPending"])
                 if state is not None and (prior_tag != cash_info["tag"] or pending_transition):
                     stamp, historical = old.get("session_date"), safe_float(state.get("last_price"))
@@ -500,7 +500,7 @@ class BreakoutEngine:
                 )
             )
 
-            if direction == "breakout_down" and cash_info and cash_info["todayPending"]:
+            if market != "US" and direction == "breakout_down" and cash_info and cash_info["todayPending"]:
                 # Record the observed price and keep the last meaningful side.
                 # Never make a delivery claim or query volume for a pending dividend.
                 save_baseline(**common_state_values, previous_side=previous_side)
