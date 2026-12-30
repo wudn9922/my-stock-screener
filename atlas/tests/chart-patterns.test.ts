@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { activeChips, applyFilters, parseFilters, removeFilter, serializeFilters } from '../src/pages/screenerFilters';
-import { matchingPatterns, parseChartPatterns, patternDetail, patternText } from '../src/report/chartPatterns';
+import { matchingPatterns, nearBreakouts, parseChartPatterns, patternDetail, patternText } from '../src/report/chartPatterns';
+import { breakoutSparkGeometry } from '../src/pages/BreakoutSpark';
+import { sortNear } from '../src/pages/NearBreakoutList';
 import { patternPill } from '../src/pages/screenerItems';
 import { groupItemSchema } from '../src/report/schema';
 import { evaluateWatchlist, watchlistSchema } from '../src/watchlists/model';
@@ -38,6 +40,27 @@ describe('chart patterns', () => {
     expect(shown('kp:all', null)).toEqual([]);
     expect(applyFilters(items, parseFilters('kp:all'), { market: 'US', chartPatterns: file })).toEqual([]);
   });
+  it('lists each near stock once at its closest breakout price, closest first', () => {
+    const row = (symbol: string, distPct: number, extra = {}) => ({ symbol, ...near, distPct, ...extra });
+    const file = parseChartPatterns({ version: 1, markets: { TW: { asOf: '2026-12-24', rows: [
+      row('B.TW', 2), row('A.TW', 2.4, { pattern: 'flat', level: 60 }), row('A.TW', 0.5), row('C.TW', 0.1, { near: false }),
+    ] } } });
+    const rows = nearBreakouts(file, 'TW');
+    expect(rows.map(entry => [entry.symbol, entry.pattern, entry.distPct])).toEqual([['A.TW', 'w', 0.5], ['B.TW', 'w', 2]]);
+    expect(nearBreakouts(file, 'US')).toEqual([]);
+    expect(nearBreakouts(null, 'TW')).toEqual([]);
+    const item = (rsRank: number) => groupItemSchema.parse({ symbol: 'B.TW', name: 'B', status: 'matched', close: 1, changePct: 0, maList: [20], maValues: { 20: 1 }, asOf: '2026-12-24', metrics: { rsRank } });
+    expect(sortNear([rows[0]!, { ...rows[1]!, item: item(90) }], 'strong').map(entry => entry.symbol)).toEqual(['B.TW', 'A.TW']);
+  });
+
+  it('draws the breakout price on the scale of the closes', () => {
+    const above = breakoutSparkGeometry([10, 12, 11], 13), inside = breakoutSparkGeometry([10, 12, 11], 11);
+    expect(above.level).toBe(3);
+    expect(above.last.y).toBeGreaterThan(above.level);
+    expect(inside.last.y).toBe(inside.level);
+    expect(breakoutSparkGeometry([5, 5], 5).line).not.toContain('NaN');
+  });
+
   it('labels a row with the pattern nearest to a breakout first', () => {
     const rows = matchingPatterns(file, 'TW', '2388.TW', { kinds: [], stage: null });
     expect(patternPill(rows)).toMatchObject({ text: 'W底／ABC 差1.3% ＋1', tone: 'flat' });

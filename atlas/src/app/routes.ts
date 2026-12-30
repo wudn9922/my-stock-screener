@@ -35,7 +35,8 @@ export type Route =
   | { page: 'world'; view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds' }
   /** `market` is only present for Taiwan (`'tw'`); omitted means the US themes. `v: 'map'` shows the heatmap; omitted means the list. */
   | { page: 'themes'; theme?: string; market?: 'tw'; v?: 'map' }
-  | { page: 'screener'; market?: 'tw' | 'us'; group?: string; f?: string }
+  /** `view: 'near'` is the 快突破 list; it keeps only the market. */
+  | { page: 'screener'; market?: 'tw' | 'us'; group?: string; f?: string; view?: 'near' }
   | { page: 'console'; view?: ConsoleView }
   | { page: 'watchlist'; list?: string }
   | { page: 'mexc'; market?: MexcMarket; pair?: string }
@@ -189,7 +190,8 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
     const group = params.get('group')?.trim();
     const market = params.get('market')?.trim().toLowerCase();
     const f = params.get('f')?.trim();
-    route = { page, ...(market === 'tw' || market === 'us' ? { market } : {}),
+    const kept = market === 'tw' || market === 'us' ? { market } as const : {};
+    route = params.get('view')?.trim().toLowerCase() === 'near' ? { page, view: 'near', ...kept } : { page, ...kept,
       ...(group && GROUP_KEY.test(group) ? { group } : {}), ...(f && FILTER_PARAM.test(f) ? { f } : {}) };
   } else if (page === 'console' || page === 'watchlist') {
     const list = params.get('list');
@@ -242,6 +244,7 @@ export function serializeRoute(route: Route): string {
   if (route.page === 'themes' && route.market) params.set('market', route.market);
   if (route.page === 'themes' && route.v) params.set('v', route.v);
   if (route.page === 'themes' && route.theme) params.set('theme', route.theme);
+  if (route.page === 'screener' && route.view) params.set('view', route.view);
   if (route.page === 'screener' && route.market) params.set('market', route.market);
   if (route.page === 'screener' && route.group) params.set('group', route.group);
   if (route.page === 'screener' && route.f) params.set('f', route.f);
