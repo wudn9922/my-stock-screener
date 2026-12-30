@@ -198,7 +198,7 @@ def decide_sec(doc, kind, sec, i, end, old, cik, rows, other):
         return next((p for p in keep if p.reason != "filed-presentation"), keep[0])
     if proposals and not unresolved and len({(p.context[:3], p.changes) for p in proposals}) == 1:
         return proposals[-1]
-    return Proof("unconfirmed-filing-basis" if rows else "no-same-period-filing")
+    return Proof("unconfirmed-filing-basis" if rows else "no-matching-companyfacts-duration")
 
 
 
@@ -319,6 +319,8 @@ def apply(doc, cik, archive, pages, day, mops_reader):
     is_tw = doc.get("market") == "TW"
     if not is_tw:
         raw = archive.company_facts(cik) if archive and cik else None
+        missing = ("sec-bulk-unavailable" if not archive else "issuer-cik-unavailable" if not cik else
+                   "issuer-not-in-bulk" if not raw else None)
         rows, other = index(raw, cik, currency, {gp.cell(s, "secEnd", i) or e for _, s, i, e, _ in cases}, day)
     for kind, s, i, end, vals in cases:
         actual = gp.cell(s, "secEnd", i) or end
@@ -332,8 +334,8 @@ def apply(doc, cik, archive, pages, day, mops_reader):
         else:
             filings = rows.get((kind, actual), {})
             proof = decide_sec(doc, kind, s, i, actual, vals, cik, filings, other)
-            if proof.reason in ("unconfirmed-filing-basis", "no-same-period-filing"):
-                proof = direct_sec_face(doc, kind, actual, vals, s, i, cik, filings) or proof
+            if proof.reason in ("unconfirmed-filing-basis", "no-matching-companyfacts-duration"):
+                proof = direct_sec_face(doc, kind, actual, vals, s, i, cik, filings) or (Proof(missing) if missing else proof)
         if proof.changes and any((*period, f) in pins or (*period, f, new) in rejected for f, new in proof.changes):
             proof = Proof("existing-filed-value-or-rejection")
         for f, new in proof.changes:

@@ -37,6 +37,15 @@ def costs(**extra):
 
 
 class FiledBridgeTest(unittest.TestCase):
+    def test_absent_local_bulk_is_not_evidence_that_a_company_filed_nothing(self):
+        d = document()
+        events, touched = bridge.apply(d, 42, None, {}, DAY, gate.official_mops)
+        self.assertFalse(touched)
+        self.assertEqual(events[0]["reason"], "sec-bulk-unavailable")
+        events, touched = run(d, None)
+        self.assertFalse(touched)
+        self.assertEqual(events[0]["reason"], "issuer-not-in-bulk")
+
     def test_threshold_exactly_two_percent_missing_and_zero_are_not_candidates(self):
         for vals in ((100, 50, 48), (100, 50, None), (True, 0, 5), (0, 5, 7)):
             self.assertFalse(bridge.mismatch(vals))

@@ -28,6 +28,7 @@ def replay(root, *, tickers=None, archive=None, day=None, csv_path=None):
             cik.setdefault(row[cols.index("symbol")], row[cols.index("cik")])
     pages = gate.read(root / "fundamentals/tw-mops-backfill.json").get("pages", {})
     stats, issuers, reasons, rows = defaultdict(Counter), defaultdict(set), Counter(), []
+    taiwan = {}
     for path in sorted((root / "financials").glob("*.json")):
         doc = gate.read(path)
         if not isinstance(doc, dict) or doc.get("symbol") != path.stem or doc.get("market") not in ("TW", "US"):
@@ -35,7 +36,13 @@ def replay(root, *, tickers=None, archive=None, day=None, csv_path=None):
         market = "TW" if doc["market"] == "TW" else "foreign" if doc.get("foreignReporter") else "US"
         group = stats[market]
         group["files"] += 1
-        flagged = sum(1 for _ in bridge.candidates(doc))
+        flagged_rows = list(bridge.candidates(doc))
+        flagged = len(flagged_rows)
+        positive = sum(v[0] > 0 for _, _, _, _, v in flagged_rows)
+        group["positiveRevenueBefore"] += positive
+        group["negativeRevenueBefore"] += flagged - positive
+        if positive:
+            issuers[market, "positive"].add(path.stem)
         if not flagged and not any(r.get("grossBridge") for r in (doc.get("quality") or {}).get("revisions", ())):
             continue
         if flagged:
@@ -54,6 +61,9 @@ def replay(root, *, tickers=None, archive=None, day=None, csv_path=None):
         if remaining:
             issuers[market, "after"].add(path.stem)
         group["after"] += remaining
+        if market == "TW" and flagged:
+            taiwan[path.stem] = {"before": flagged, "after": remaining,
+                                 "reasons": dict(Counter(row["reason"] for row in events))}
         first = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
         _, again = bridge.apply(doc, cik.get(path.stem), archive, pages, day, gate.official_mops)
         if again or first != json.dumps(doc, ensure_ascii=False, separators=(",", ":")):
@@ -64,8 +74,9 @@ def replay(root, *, tickers=None, archive=None, day=None, csv_path=None):
             writer.writeheader()
             writer.writerows(rows)
     return {"secBulkAvailable": archive is not None, "mopsPages": sum(bool(x) for x in pages.values()),
+            "taiwan": taiwan,
             "byMarket": {m: {**c, "beforeIssuers": len(issuers[m, "before"]), "afterIssuers": len(issuers[m, "after"]),
-                             "secondPassChanges": 0} for m, c in stats.items()},
+                             "positiveRevenueIssuers": len(issuers[m, "positive"]), "secondPassChanges": 0} for m, c in stats.items()},
             "reasons": {f"{m}/{k}": n for (m, k), n in sorted(reasons.items())}}
 
 
