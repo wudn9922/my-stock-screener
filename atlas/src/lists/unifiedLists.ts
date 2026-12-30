@@ -78,6 +78,26 @@ export function buildUnifiedLists(input: {
   return lists;
 }
 
+/** Count the device's known list cards, not its stock memberships. As in the backup
+ * summary, one favourites collection and each (even empty) fixed/custom group count
+ * as one list. An unknown/unloaded source is not a list and should not be supplied. */
+export function countDeviceLists(lists: readonly Pick<UnifiedList, 'key' | 'kind' | 'symbols'>[]) {
+  const keys = new Set<string>();
+  const groups = new Set<string>();
+  const favorites = new Set<string>();
+  for (const list of lists) {
+    keys.add(list.key);
+    if (list.kind === 'group') groups.add(list.key);
+    if (list.kind === 'favorites') {
+      for (const symbol of list.symbols) {
+        const ticker = symbol.trim().toUpperCase();
+        if (ticker) favorites.add(ticker);
+      }
+    }
+  }
+  return { lists: keys.size, favorites: favorites.size, groups: groups.size };
+}
+
 export function listHasSymbol(list: UnifiedList, symbol: string): boolean {
   if (list.kind === 'favorites') return list.symbols.includes(symbol);
   const key = parameterTickerKey(symbol);
