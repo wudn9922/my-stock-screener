@@ -12,6 +12,8 @@ import {
   type IChartApi,
   type ISeriesApi,
   type LogicalRange,
+  type TickMarkType,
+  type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { getDailyBarResult, getLegacyDailyResult, getWatchlistDailyResult } from '../app/dataSources';
@@ -240,7 +242,7 @@ export function MiniChart({
       },
       timeScale: {
         borderVisible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true,
-        tickMarkFormatter: marketMonthTicks ? (time, kind) => marketIndexTick(time, kind, monthStarts) : undefined,
+        tickMarkFormatter: marketMonthTicks ? (time: Time, kind: TickMarkType) => marketIndexTick(time, kind, monthStarts) : undefined,
       },
       handleScroll: interactive ? { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false } : false,
       handleScale: interactive ? { mouseWheel: wheelZoom, pinch: true, axisPressedMouseMove: { time: true, price: false } } : false,
