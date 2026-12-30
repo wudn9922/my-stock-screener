@@ -1,5 +1,6 @@
 import { insiderCoverageNotice } from '../report/insiderBuys';
 import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
+import { useDismissOutside } from '../ui/dismissOutside';
 import { PageFooterNote } from '../ui/PageFooterNote';
 // Keep the original stylesheet order even when display controls live in child modules.
 import './screener-display-group.css';
@@ -89,6 +90,8 @@ function ScreenerView({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  useDismissOutside(moreOpen, () => [...document.querySelectorAll('#screener-more,[aria-controls="screener-more"]')], () => setMoreOpen(false), true);
+  useDismissOutside(noteOpen, () => [...document.querySelectorAll('.screener-note')], () => setNoteOpen(false), true);
   const [explainSymbol, setExplainSymbol] = useState("");
   const [draftNeedsGrowth, setDraftNeedsGrowth] = useState(false);
   const [pe, setPe] = useState<Record<string, PeFigures>>({});

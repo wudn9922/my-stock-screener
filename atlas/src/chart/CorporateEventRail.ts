@@ -9,6 +9,7 @@ import type {
   Timeframe,
 } from "../market-data/MarketDataProvider";
 import { formatPrice } from "../ui/format";
+import { dismissOutside } from "../ui/dismissOutside";
 import "./corporateEventRail.css";
 
 export type ChartAction = Pick<
@@ -124,6 +125,7 @@ export class CorporateEventRail {
   private readonly buttons = new Map<string, HTMLButtonElement>();
   private readonly tip = document.createElement("div");
   private pinned: HTMLButtonElement | null = null;
+  private release: (() => void) | null = null;
   private frame = 0;
   private observer?: ResizeObserver;
   private items: ReturnType<typeof locateCorporateEvents> = [];
@@ -157,8 +159,7 @@ export class CorporateEventRail {
   set(items: ReturnType<typeof locateCorporateEvents>) {
     this.items = items;
     this.dates = new Map(items.map((item) => [item.event.time, item.date]));
-    this.pinned = null;
-    this.tip.hidden = true;
+    this.close();
     if (!items.length) this.rail.hidden = true;
     this.schedule();
   }
@@ -170,11 +171,20 @@ export class CorporateEventRail {
       });
   };
   private keydown = (event: KeyboardEvent) => {
-    if (event.key === "Escape") {
-      this.pinned = null;
-      this.tip.hidden = true;
-    }
+    if (event.key === "Escape") this.close();
   };
+  private close = () => {
+    this.release?.();
+    this.release = null;
+    this.pinned = null;
+    this.tip.hidden = true;
+  };
+  private pin(button: HTMLButtonElement) {
+    this.pinned = button;
+    // iOS never focuses a tapped button, so losing focus cannot be what closes this.
+    this.release ??= dismissOutside({ parts: () => [this.rail], close: this.close });
+    this.describe(button);
+  }
   private describe(button: HTMLButtonElement) {
     // If the attribution displaced this marker upwards, keep its detail above
     // the touch target too. Hover-to-open must not steal the subsequent click.
@@ -217,14 +227,10 @@ export class CorporateEventRail {
             this.tip.hidden = true;
         };
         b.onfocus = () => { if (!this.compactRail()) this.describe(b); };
-        b.onblur = () => {
-          this.pinned = null;
-          this.tip.hidden = true;
-        };
+        b.onblur = this.close;
         b.onclick = () => {
-          this.pinned = this.pinned === b ? null : b;
-          if (this.pinned) this.describe(b);
-          else this.tip.hidden = true;
+          if (this.pinned === b) this.close();
+          else this.pin(b);
         };
         this.buttons.set(key, b);
         this.rail.append(b);
@@ -252,15 +258,14 @@ export class CorporateEventRail {
           b === this.pinned ||
           document.activeElement === b ||
           b.matches(":hover")
-        ) {
-          this.pinned = null;
-          this.tip.hidden = true;
-        }
+        )
+          this.close();
         b.remove();
         this.buttons.delete(key);
       }
   }
   destroy() {
+    this.close();
     this.observer?.disconnect();
     cancelAnimationFrame(this.frame);
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.schedule);

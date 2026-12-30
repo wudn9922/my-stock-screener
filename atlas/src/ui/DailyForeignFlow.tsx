@@ -1,5 +1,6 @@
 import { palette } from '../app/palette';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useDismissOutside } from './dismissOutside';
 import { reserveForeignFlowSpace, retainForeignTimeWindow, useCompactForeignFlow, useNarrowForeignFlow, isCompactForeignFlow } from './mobileForeignFlow';
 import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { upDownColors, type ColorConvention } from '../app/sitePreferences';
@@ -181,6 +182,8 @@ function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, rati
   const label = useRef<HTMLSpanElement>(null);
   const mirror = useRef<HTMLSpanElement>(null);
   const control = useRef<HTMLButtonElement>(null);
+  // A card over the chart on phones; between 481 and 600px a row that takes room above the time axis.
+  useDismissOutside(expanded, () => [control.current, document.getElementById(detailsId)], () => setExpanded(false), !compact);
   const legend = useRef<ForeignPaneLegend | null>(null);
   const selection = chartReadoutSession(chart);
   const histogram = useRef<ISeriesApi<'Histogram'> | null>(null);
