@@ -407,10 +407,10 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(provider.failures, {"groq-qwen": {"http-429": 1}})
         session.post.assert_called_once()
 
-    def test_normal_main_summary_counts_fallback_and_repeated_invalid_answers(self):
+    def test_normal_main_summary_counts_repeated_invalid_answers_and_never_asks_a_weaker_model(self):
         session = Mock()
         session.post.side_effect = [
-            response(503), response(429), model_answer("gemini", "not JSON"), model_answer("gemini", "not JSON"),
+            response(503), model_answer("gemini", "not JSON"), model_answer("gemini", "not JSON"),
         ]
         stamp = m.now()
         state = m.empty_budget(stamp)
@@ -435,12 +435,13 @@ class ScenarioTests(unittest.TestCase):
                   patch.object(m, "evidence_for", return_value=(PUBLIC, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
-        self.assertIn("| gemini-hydrogen | http-429 | 1 |", content)
         self.assertIn("| gemini-hydrogen | http-503 | 1 |", content)
-        self.assertIn("| gemini-hydrogen | 2 | 1 | 2 |", content)
-        self.assertIn("| gemini-flash | invalid-json | 2 |", content)
+        self.assertIn("| gemini-hydrogen | invalid-json | 2 |", content)
+        self.assertIn("| gemini-hydrogen | 3 | 1 | 3 |", content)
+        self.assertIn("Not used, below DeepSeek 1214 or unrated: gemini-flash", content)
+        self.assertNotIn("| gemini-flash |", content)
         self.assertNotIn("not JSON", content)
-        self.assertEqual(session.post.call_count, 4)
+        self.assertEqual(session.post.call_count, 3)
 
     def test_retry_waits_reserve_before_each_post_and_probe_success(self):
         session, publish = Mock(), Mock()
