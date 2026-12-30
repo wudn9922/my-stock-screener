@@ -22,7 +22,11 @@ ADJUSTMENTS = {
     "ExciseTaxes": "separate-excise-tax",
     "CostOfGoodsAndServicesSoldExcludingDepreciationDepletionAndAmortization": "cost-excludes-depreciation",
 }
-TAGS = (*TOTALS, *COSTS, *PARTS, DA_COST, *ADJUSTMENTS, "GrossProfit", "OperatingIncomeLoss", "NetIncomeLoss", "ProfitLoss")
+ANCHOR_TAGS = {"us-gaap": (("operatingIncome", "OperatingIncomeLoss"), ("netIncome", "NetIncomeLoss")),
+               "ifrs-full": (("operatingIncome", "ProfitLossFromOperatingActivities"),
+                             ("netIncome", "ProfitLossAttributableToOwnersOfParent"))}
+TAGS = (*TOTALS, *COSTS, *PARTS, DA_COST, *ADJUSTMENTS, "GrossProfit",
+        *(t for anchors in ANCHOR_TAGS.values() for _, t in anchors))
 TRIO = gp.FIELDS
 
 # Historical face statements missing from the rolling MOPS cache. Store only exact
@@ -34,6 +38,22 @@ TW_FACES = {
         "pretax": -81_802_000, "filing": "https://www.fong-chien.com.tw/data/a03/2016052313165253983.pdf#page=81",
         "comparative": "https://www.fong-chien.com.tw/data/a01/2017041111343966476.pdf#page=12",
     },
+}
+
+
+# The Q4 face is in EX-99, not the SEC bulk projection. This is a corroborated
+# statement receipt keyed by issuer/period, not a ticker multiplier or a residual.
+# Refuse mismatching issuer/basis/inputs; a conflicting adopted filing takes precedence.
+SEC_FACES = {
+    ("PH", "quarterly", "2017-06-30"): {
+        "cik": 76334, "currency": "USD", "observed": (3_496_238_000, 2_584_749_000, 841_556_000),
+        "printed": (3_496_238_000, 2_654_682_000, 841_556_000),
+        "anchors": {"netIncome": 293_305_000, "pretaxIncome": 400_611_000, "epsDiluted": 2.15},
+        "accn": "0000076334-17-000073",
+        "filing": "https://www.sec.gov/Archives/edgar/data/76334/000007633417000073/exhibit9914qfy17.htm",
+        "comparativeAccn": "0000076334-18-000069",
+        "comparative": "https://www.sec.gov/Archives/edgar/data/76334/000007633418000069/exhibit9914qfy18.htm",
+    }
 }
 
 
@@ -144,8 +164,7 @@ def decide_sec(doc, kind, sec, i, end, old, cik, rows, other):
         values = sec.get("values", {})
         # Require an independent face line from the chosen statement; no borrowing
         # costs/gross from a business which was subsequently sold or restated.
-        anchors = [(gp.cell(values, name, i), row.get(t, ())) for name, t in
-                   (("operatingIncome", "OperatingIncomeLoss"), ("netIncome", "NetIncomeLoss"))]
+        anchors = [(gp.cell(values, field, i), row.get(tag, ())) for field, tag in ANCHOR_TAGS[tax]]
         anchored = any(gp.number(v) and v in amounts for v, amounts in anchors)
         contradiction = any(gp.number(v) and amounts and v not in amounts for v, amounts in anchors)
         if not anchored or contradiction:
@@ -173,11 +192,36 @@ def decide_sec(doc, kind, sec, i, end, old, cik, rows, other):
                 unresolved = True
         else:
             unresolved = True
+    if not expected_tax and len({tax for (tax, _, _) in rows}) > 1:
+        return Proof("unconfirmed-filing-basis")
     if keep:
         return next((p for p in keep if p.reason != "filed-presentation"), keep[0])
     if proposals and not unresolved and len({(p.context[:3], p.changes) for p in proposals}) == 1:
         return proposals[-1]
     return Proof("unconfirmed-filing-basis" if rows else "no-same-period-filing")
+
+
+
+def direct_sec_face(doc, kind, end, vals, sec, i, cik, rows):
+    face = SEC_FACES.get((doc["symbol"], kind, end))
+    if (not face or str(cik or "").lstrip("0") != str(face["cik"]) or doc.get("currency") != face["currency"]
+            or doc.get("foreignReporter") or face["observed"] != vals
+            or gp.cell(sec, "secEnd", i) not in (None, end)
+            or any(gp.cell(sec.get("values", {}), field, i) != v for field, v in face["anchors"].items())):
+        return None
+    basis = gp.cell(sec, "secFilingBasis", i) or {}
+    if basis.get("asReported") or basis.get("accn") not in (None, face["accn"], face["comparativeAccn"]):
+        return None
+    # An accession which *directly* supports the currently stored trio on the
+    # same basis outweighs the historical receipt. Never overrule a known conflict.
+    for row in rows.values():
+        if (any(v == vals[0] for _, v in filed_choices(row, TOTALS)) and vals[2] in row.get("GrossProfit", ())
+                and any(v == vals[1] for _, v in filed_choices(row, COSTS))):
+            return None
+    changes = tuple((field, new) for field, old, new in zip(TRIO, vals, face["printed"], strict=True) if old != new)
+    return Proof("filed-face-and-later-comparative", face["filing"], face["accn"],
+                 ("Net sales", "Cost of sales", "Gross profit"), face["printed"], changes,
+                 ("us-gaap", "USD", end, face["comparative"]))
 
 
 def mops_proof(symbol, kind, end, vals, section, i, table_values, pages):
@@ -286,7 +330,10 @@ def apply(doc, cik, archive, pages, day, mops_reader):
             proof = (mops_proof(doc["symbol"], kind, end, vals, s, i, td, pages)
                      if currency == "TWD" else Proof("unconfirmed-currency"))
         else:
-            proof = decide_sec(doc, kind, s, i, actual, vals, cik, rows.get((kind, actual), {}), other)
+            filings = rows.get((kind, actual), {})
+            proof = decide_sec(doc, kind, s, i, actual, vals, cik, filings, other)
+            if proof.reason in ("unconfirmed-filing-basis", "no-same-period-filing"):
+                proof = direct_sec_face(doc, kind, actual, vals, s, i, cik, filings) or proof
         if proof.changes and any((*period, f) in pins or (*period, f, new) in rejected for f, new in proof.changes):
             proof = Proof("existing-filed-value-or-rejection")
         for f, new in proof.changes:

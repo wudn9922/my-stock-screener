@@ -119,11 +119,34 @@ class FiledBridgeTest(unittest.TestCase):
         p = costs()
         self.assertFalse(run(d, p)[1])
         facts = p["facts"]["us-gaap"]
+        # Use actual IFRS face concepts, not US GAAP names under an IFRS namespace.
+        for old, new in (("Revenues", "Revenue"), ("CostOfRevenue", "CostOfSales"),
+                         ("OperatingIncomeLoss", "ProfitLossFromOperatingActivities"),
+                         ("NetIncomeLoss", "ProfitLossAttributableToOwnersOfParent")):
+            facts[new] = facts.pop(old)
         for v in facts.values():
             v["units"] = {"CAD": v["units"]["USD"]}
         p["facts"] = {"ifrs-full": facts}
         self.assertTrue(run(d, p)[1])
         self.assertEqual(d["quality"]["revisions"][0]["currency"], "CAD")
+
+
+    def test_printed_quarterly_face_receipt_needs_cik_and_corroborating_columns(self):
+        original = doc("PH", (3496238000, 2584749000, 841556000), "2017-06-30", "quarterly")
+        original["quarterly"]["values"].update(netIncome=[293305000], pretaxIncome=[400611000], epsDiluted=[2.15])
+        # Q4 rendered GAAP table repeated in next year's comparative. No network or solved figures.
+        d = deepcopy(original)
+        self.assertFalse(bridge.apply(d, 1, None, {}, DAY, gate.official_mops)[1])
+        self.assertTrue(bridge.apply(d, "0000076334", None, {}, DAY, gate.official_mops)[1])
+        self.assertEqual(d["quarterly"]["values"]["costOfRevenue"], [2654682000])
+        self.assertEqual(d["quality"]["revisions"][0]["accession"], "0000076334-17-000073")
+        self.assertFalse(bridge.apply(d, 76334, None, {}, DAY, gate.official_mops)[1])
+        d = deepcopy(original)
+        d["quarterly"]["values"]["pretaxIncome"] = [1]
+        self.assertFalse(bridge.apply(d, 76334, None, {}, DAY, gate.official_mops)[1])
+        d = deepcopy(original)
+        d["quarterly"]["secFilingBasis"] = [{"accn": B}]
+        self.assertFalse(bridge.apply(d, 76334, None, {}, DAY, gate.official_mops)[1])
 
     def test_mops_no_ytd_subtraction_and_legitimate_biological_gains_retained(self):
         # 6952 Q1 2026: verified MOPS t163sb04, TWD thousands; the three columns
