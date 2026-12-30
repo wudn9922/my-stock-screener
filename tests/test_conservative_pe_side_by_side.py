@@ -132,6 +132,42 @@ class SideBySide(unittest.TestCase):
         self.assertIs(one.state, providers.state)
         self.assertIs(one.ledger, providers.ledger)
 
+    def test_a_busy_route_rests_and_is_tried_again_in_the_same_run(self):
+        clock = [0.]
+        providers = m.Providers(Mock(), {"GROQ_API_KEY": "fake"}, config=[route("busy")], clock=lambda: clock[0],
+                                deadline=m.DAILY_RUN_SECONDS, sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+                                current=lambda: NOW, state=m.empty_budget(NOW))
+        lane = providers.lane("busy")
+        with redirect_stdout(StringIO()) as log:
+            for symbol in ("AAA", "BBB", "CCC"):
+                lane.cool_down("busy", symbol)
+            self.assertEqual(providers.disabled, set())
+            self.assertEqual(lane.available(), [])
+            self.assertEqual(lane.available(wait=True), ["busy"])
+            self.assertEqual(clock[0], m.BUSY_REST)
+            # Still no answer: rest again, and end only after the last rest.
+            for index in range(m.BUSY_REST_LIMIT - 1):
+                lane.cool_down("busy", f"D{index}")
+                self.assertEqual(lane.available(wait=True), ["busy"])
+            lane.cool_down("busy", "EEE")
+        self.assertEqual(providers.disabled, {"busy"})
+        self.assertEqual(log.getvalue().count("provider_rest"), m.BUSY_REST_LIMIT)
+        # The wait never crosses the end of the run.
+        self.assertLess(clock[0], m.DAILY_RUN_SECONDS)
+
+    def test_a_route_without_a_thread_of_its_own_still_ends_after_three_busy_stocks(self):
+        providers = m.Providers(Mock(), {"GROQ_API_KEY": "fake"}, config=[route("busy")])
+        for symbol in ("AAA", "BBB", "CCC"):
+            providers.cool_down("busy", symbol)
+        self.assertEqual(providers.disabled, {"busy"})
+
+    def test_the_daily_run_leaves_the_job_time_to_publish(self):
+        workflow = (Path(m.__file__).resolve().parents[1] / ".github/workflows/conservative-pe-ai.yml").read_text()
+        refresh = workflow.split("\n  refresh:\n", 1)[1]
+        limit = int(refresh.split("timeout-minutes: ", 1)[1].split("\n", 1)[0])
+        self.assertLessEqual(m.DAILY_JOB_SECONDS + 15 * 60, limit * 60)
+        self.assertLess(m.DAILY_RUN_SECONDS, m.DAILY_JOB_SECONDS)
+
     def test_evidence_is_read_one_stock_at_a_time(self):
         reading, most = [], []
 

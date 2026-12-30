@@ -51,6 +51,8 @@ PROMPT_VERSION = 3  # Existing report freshness and replacement schedule.
 PRODUCTION_EVIDENCE_POLICY = 4  # New prompt is not the reviewed dynamic-provider v3 contract.
 PROVIDER_COOLDOWN = 300
 PROVIDER_FAILURE_LIMIT = 3
+BUSY_REST = 30 * 60  # A route of the daily run that stays busy is tried again after this, not dropped.
+BUSY_REST_LIMIT = 4  # Rests in a row without one answer; then the route ends for this run.
 UTC = dt.timezone.utc
 SYMBOL = re.compile(r"^(?:[0-9]{4,6}[A-Z]?\.(?:TW|TWO)|[A-Z][A-Z0-9-]{0,14})$")
 CONFIG = ROOT / "config/conservative-pe-providers.json"
@@ -85,6 +87,9 @@ OPENROUTER_BUSY_WAIT = 25
 GROQ_RECEIPTED_MIN_GAP = 2  # Without a complete minute receipt keep the configured 60s pacing.
 NEWS_INTERVAL = 2
 RUN_SECONDS = 45 * 60
+# The daily run ends when the free quotas do. 50 requests of a slow free model take about 150 minutes.
+DAILY_RUN_SECONDS = 4 * 60 * 60
+DAILY_JOB_SECONDS = 255 * 60  # The refresh job stops at 270 minutes; the rest is for publishing.
 MIN_REMAINING = 180  # Do not start another stock late in the analysis window.
 MIN_REQUEST_SECONDS = 10
 REQUEST_CLEANUP_SECONDS = 15  # Preserve the buffer before the analysis deadline.
@@ -3137,6 +3142,7 @@ class Providers:
         self.transient_streak = {}
         self.rate_limit_streak = Counter()
         self.last_failed_symbol = {}
+        self.rests = None  # provider id -> rests in a row, only for a route with a thread of its own
         self.rows = {}
         self.ledger = threading.RLock()  # Every change of the shared daily ledger, with its publication.
         self.used = {}
@@ -3252,6 +3258,7 @@ class Providers:
         lane = copy.copy(self)
         lane.rows = {provider: self.rows[provider]}
         lane.failures = {}
+        lane.rests = {}
         lane.repair_eligible = lane.repair_posts = lane.repair_recovered = 0
         lane.tpm_wait_count, lane.tpm_wait_seconds = 0, 0.
         session = requests.Session()
@@ -3309,7 +3316,13 @@ class Providers:
             self.transient_streak[provider] = self.transient_streak.get(provider, 0) + 1
             self.last_failed_symbol[provider] = symbol
         if self.transient_streak.get(provider, 0) >= PROVIDER_FAILURE_LIMIT:
-            self.disabled.add(provider)
+            if self.rests is None or self.rests.get(provider, 0) >= BUSY_REST_LIMIT:
+                self.disabled.add(provider)
+                return
+            # Waiting holds up no other route, and a busy hour must not cost the day's free requests.
+            self.rests[provider] = self.rests.get(provider, 0) + 1
+            self.cooling[provider] = self.clock() + BUSY_REST
+            print(f"provider_rest provider={provider} minutes={BUSY_REST // 60} rest={self.rests[provider]}", flush=True)
         else:
             self.cooling[provider] = self.clock() + PROVIDER_COOLDOWN
 
@@ -3465,6 +3478,8 @@ class Providers:
                     self.rate_limit_streak.pop(provider, None)
                     self.last_failed_symbol.pop(provider, None)
                     self.cooling.pop(provider, None)
+                    if self.rests:
+                        self.rests.clear()
                     break
                 reason = status
                 provider_wait = retry_seconds(response.headers.get("Retry-After"), self.current())
@@ -4790,7 +4805,7 @@ def refresh_side_by_side(chosen, output, state, session, sec, providers, publish
                          aa_thresholds=None, input_holds=None, focus=()):
     """Every route writes one stock at a time, all routes at once, until its free quota, the time or the queue ends.
 
-    One route after another leaves most free quotas unused: a report takes minutes, and a run has about 40.
+    One route after another leaves most free quotas unused: a report takes minutes.
     Stocks leave the queue in the given order. One that a route could not write goes back to the front for
     the routes that have not tried it; a rejected answer is final, as in refresh_reports."""
     counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
@@ -5202,7 +5217,8 @@ def main():
         raise Invalid("Explicit free-tier analysis opt-in required")
     # Also account for time consumed by checkout/npm before the analysis step.
     job_started = int(env.get("CONSERVATIVE_PE_AI_JOB_STARTED") or time.time())
-    deadline = time.monotonic() + min(RUN_SECONDS, max(0, 55 * 60 - (time.time() - job_started)))
+    elapsed = time.time() - job_started
+    began = time.monotonic()
     cap = analysis_limit(env)
     # Only repository public financial records are read; no user data or Supabase key (ADR-031).
     current = now()
@@ -5211,6 +5227,9 @@ def main():
     private = owner_window(env, state, current, args.mode)
     if private and (not cap or not BUDGET.is_file()):
         raise Invalid("Missing analysis budget or disabled")
+    run_seconds, job_seconds = ((DAILY_RUN_SECONDS, DAILY_JOB_SECONDS) if args.mode == "normal" and not private
+                                else (RUN_SECONDS, 55 * 60))
+    deadline = began + min(run_seconds, max(0, job_seconds - elapsed))
     selected = select_public(args.selector, current)
     sec = SecSegments()
     if args.mode == "normal":
