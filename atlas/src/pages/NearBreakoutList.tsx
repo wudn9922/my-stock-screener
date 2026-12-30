@@ -1,5 +1,7 @@
-import { useMemo, useState, type MouseEvent } from 'react';
+import { useLayoutEffect, useMemo, useState, type MouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { chartList } from '../app/listContext';
+import { usePageActive } from '../app/pageActivity';
 import { serializeRoute, type Route } from '../app/routes';
 import { CHART_PATTERN_LABELS, nearBreakouts, type NearBreakout } from '../report/chartPatterns';
 import type { GroupItem } from '../report/schema';
@@ -21,17 +23,23 @@ const MARKETS = [['TW', '台股'], ['US', '美股']] as const;
 const SORTS = [['near', '最接近'], ['strong', '最強勢']] as const;
 const plainClick = (event: MouseEvent) => !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
 
-/** The two halves of 選股: the condition screener and the ready-made 快突破 list. */
+/** The two halves of 選股: the condition screener and the ready-made 快突破 list. Phones and tablets show it beside the page title. */
 export function ScreenerViewNav({ near, filterRoute, navigate }: { near: boolean; filterRoute: ScreenerRoute; navigate: PageProps['navigate'] }) {
+  const compact = useCompactLayout();
+  const active = usePageActive();
+  const [titleSlot, setTitleSlot] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => setTitleSlot(document.getElementById('site-title-nav')), []);
   const tabs = [['篩選', filterRoute, !near], ['快突破', { page: 'screener', view: 'near' }, near]] as const;
-  return <nav className="market-section-nav screener-view-nav" aria-label="選股分頁">
-    {tabs.map(([label, route, active]) => <a key={label} href={serializeRoute(route)} className={active ? 'active' : ''}
-      aria-current={active ? 'page' : undefined} onClick={event => {
+  const nav = <nav className="market-section-nav screener-view-nav" aria-label="選股分頁">
+    {tabs.map(([label, route, current]) => <a key={label} href={serializeRoute(route)} className={current ? 'active' : ''}
+      aria-current={current ? 'page' : undefined} onClick={event => {
         if (!plainClick(event)) return;
         event.preventDefault();
-        if (!active) navigate(route);
+        if (!current) navigate(route);
       }}>{label}</a>)}
   </nav>;
+  if (!compact) return nav;
+  return titleSlot && active ? createPortal(nav, titleSlot) : null;
 }
 
 export function sortNear(rows: readonly Row[], sort: Sort): Row[] {

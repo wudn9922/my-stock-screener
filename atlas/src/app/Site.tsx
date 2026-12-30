@@ -381,6 +381,8 @@ export function Site() {
           <span className="brand-sub">股市報告</span>
         </a>
         <h1 className="site-page-title">{pageTitleOf(route)}</h1>
+        {/* Phones and tablets: a page's own switch (選股) sits beside the title and takes no row from its list. */}
+        <div id="site-title-nav" />
         {!mobile && (
           <div className="site-search">
             <SymbolSearch mode="dropdown" includeTaiwanFunds localSymbols={localSymbols} onSelect={onSearchSelect} />

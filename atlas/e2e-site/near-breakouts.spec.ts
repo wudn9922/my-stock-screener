@@ -22,6 +22,17 @@ test('the near-breakout list opens from 選股, sorts, switches market and steps
   await page.goto('./?page=screener');
   const tabs = page.getByRole('navigation', { name: '選股分頁' });
   await expect(tabs.getByRole('link', { name: '篩選' })).toHaveAttribute('aria-current', 'page');
+  if (isMobile) {
+    // The switch shares the title row, so the condition screener keeps its rows; it still fits the narrowest phone.
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 320, height: viewport.height });
+    const topbar = page.locator('.site-topbar');
+    await expect(topbar.getByRole('navigation', { name: '選股分頁' })).toBeVisible();
+    const right = await tabs.evaluate(element => element.getBoundingClientRect().right);
+    expect(right).toBeLessThanOrEqual(await topbar.getByRole('button', { name: '搜尋股票', exact: true }).evaluate(element => element.getBoundingClientRect().left));
+    expect(await topbar.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    await page.setViewportSize(viewport);
+  }
   await tabs.getByRole('link', { name: '快突破' }).click();
   await expect(page).toHaveURL(/page=screener&view=near$/);
   const failed = page.getByRole('alert').filter({ hasText: '快突破清單暫時無法取得' });

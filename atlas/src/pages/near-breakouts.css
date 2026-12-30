@@ -4,6 +4,13 @@
   margin: 0 0 12px;
   box-shadow: none;
 }
+@media (max-width: 1099px) {
+  /* Beside 選股 in the top bar: 44px tall like the buttons next to it. */
+  .screener-view-nav { flex: none; margin: 0 0 0 8px; padding: 2px; border-radius: 12px; }
+  .screener-view-nav > a { position: relative; flex: none; min-height: 40px; padding: 0 clamp(8px, 4vw, 16px); border-radius: 10px; }
+  .screener-view-nav > a::before { content: ''; position: absolute; inset: -2px 0; }
+}
+@media (max-width: 767px) { .screener-view-nav { background: var(--surface); } }
 .near-breakouts {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
