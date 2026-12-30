@@ -8,6 +8,10 @@ on:
       - 'tests/test_setup_python_deps.py'
       - 'scripts/*kline_archive*.py'
       - 'scripts/ci_input_snapshot.py'
+      - 'scripts/audit_cash_dividend_signals.py'
+      - 'scripts/audit_cash_decision_metrics.py'
+      - 'tests/test_cash_report_decisions.py'
+      - 'tests/test_cash_dividend_signals.py'
       - 'scripts/generated_branch.py'
       - 'scripts/kline_instruments.py'
       - 'scripts/archive_tpex_index.py'
@@ -53,6 +57,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # Parent one of a pull_request merge ref is the base branch.
+          fetch-depth: 2
       - name: Pin the archive SHA at the start of verification
         id: remote
         run: |
@@ -79,6 +86,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_alpaca_bars.py' -v
           python -m unittest discover -s tests -p 'test_twii_volume.py' -v
           python -m unittest discover -s tests -p 'test_data_freshness.py' -v
+          python -m unittest discover -s tests -p 'test_cash_dividend_signals.py' -v
       - name: Probe live Yahoo TWII last 20 daily volumes (diagnostic; no artifact)
         continue-on-error: true
         run: |
@@ -108,6 +116,14 @@ jobs:
             base=(--base HEAD^)
           fi
           python scripts/kline_archive.py verify --archive-dir .cache/kline-archive "${base[@]}"
+      - name: Replay 2025–26 TW cash-dividend incidence (offline; no publication)
+        if: steps.remote.outputs.sha != ''
+        run: |
+          set -euo pipefail
+          if ! git diff --quiet HEAD^1 HEAD -- scripts/audit_cash_dividend_signals.py tests/test_cash_dividend_signals.py; then
+            python scripts/audit_cash_dividend_signals.py --archive .cache/kline-archive \
+              --financials docs/report/financials --start 2025-01-01 --end 2026-12-29
+          fi
   daily-performance:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -120,3 +136,38 @@ jobs:
         env:
           KLINE_ARCHIVE_PERFORMANCE: '1'
         run: python -u -m unittest discover -s tests -p test_kline_archive_performance.py -v
+
+  report-comparison:
+    name: Decision-only cash / raw paired replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run only when the diagnostic or its consumers change on this PR
+        id: gate
+        run: |
+          if ! git diff --quiet HEAD^1 HEAD -- scripts/audit_cash_decision_metrics.py scripts/analytical_cash_series.py scripts/build_breakouts.py scripts/build_breakout_warning.py report_metrics.py tests/test_cash_report_decisions.py; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/setup-python-deps
+        if: steps.gate.outputs.run == 'true'
+        with:
+          group: archive-review
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: steps.gate.outputs.run == 'true'
+        with:
+          # Same frozen source as the independently reproduced ex-day / EMA20 study.
+          ref: 5ed2d0de62140b6ee41d25ec6b141c1c074055d4
+          path: .cache/cash-comparison
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Compare screened / five-day outcomes on archived raw prices; never publish or notify
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests -p 'test_cash_report_decisions.py' -v
+          python -u scripts/audit_cash_decision_metrics.py --archive .cache/cash-comparison \
+            --financials docs/report/financials --start 2025-01-01 --end 2026-12-29

@@ -128,3 +128,42 @@ describe('swing check', () => {
     expect(sortSwing(rows).map(({ check }) => check?.ok ? check.state + check.distancePct : '-')).toEqual(['broken9', 'near1', 'locked4', 'normal6', 'locked8', '-']);
   });
 });
+
+describe('point-in-time TW cash basis (no holdings book or chart writes)', () => {
+  const day = '2026-10-09', issuer = '2330.TW', known = Date.parse(day + 'T00:35:00Z');
+  const event = { day, at: known, factor: 0.95 };
+  it('lowers the stop before the opening print, preserves its original price and raw closing price', () => {
+    const data = result(bars()), before = JSON.stringify(data);
+    const run = (at: number) => swingLevels(issuer, data, completed, at, 'tw-stock', [event]);
+    expect(run(known - 1)).toMatchObject({ ok: true, stop: '98.5', close: 100 });
+    const levels = run(known);
+    expect(levels).toMatchObject({ ok: true, originalStop: '98.5', stop: '93.5', close: 100, brokenOn: null });
+    const position = { ...holding('90'), market: 'TW' as const, symbol: issuer, costCurrency: 'TWD' as const };
+    const resultAtStop = swingCheck(position, undefined, levels);
+    expect(resultAtStop).toMatchObject({ ok: true, price: '100', priceDay: '2026-10-08', stop: '93.5',
+      originalStopForProfit: '98.5', profit: '85' }); // 10 shares × (original 98.5 − cost 90), not (93.5 − 90).
+    const previous = swingCheck(position, undefined, swingLevels(issuer, data, completed, now, 'tw-stock'));
+    expect(previous.ok && resultAtStop.ok && [resultAtStop.profit, resultAtStop.profitPct]).toEqual(previous.ok && [previous.profit, previous.profitPct]);
+    expect(resultAtStop.ok && resultAtStop.notes.join(' ')).toContain('原停損價 98.5');
+    expect(Number(resultAtStop.ok && resultAtStop.distancePct)).toBeCloseTo((95 - 93.5) / 95 * 100);
+    expect(position.averageCost).toBe('90');
+    expect(JSON.stringify(data)).toBe(before);
+  });
+  it('compares the ex-date close on the same basis; an actual break still freezes the stop', () => {
+    const settle = { day, closesAt: Date.parse(day + 'T05:30:00Z') / 1000 };
+    const end = (p: number) => result([...bars(), { time: LAST + DAY, open: p, high: p + 1, low: p - 1, close: p, volume: 100 }]);
+    const run = (p: number) => swingLevels(issuer, end(p), settle, now, 'tw-stock', [event]);
+    expect(run(95)).toMatchObject({ ok: true, brokenOn: null });
+    expect(run(92)).toMatchObject({ ok: true, brokenOn: day, stop: '93.5', close: 92 });
+  });
+  it('only withholds a known unresolved issuer/day, never changes a US holding or an index', () => {
+    const data = result(bars()), unresolved = [{ ...event, factor: null }];
+    expect(swingLevels(issuer, data, completed, known, 'unverified', unresolved)).toMatchObject({ ok: false, reason: '除息未確認，暫不判定停損' });
+    for (const symbol of ['AAPL', '^TWII']) {
+      const raw = swingLevels(symbol, data, completed, known, 'unverified');
+      expect(swingLevels(symbol, data, completed, known, 'unverified', [event])).toEqual(raw);
+    }
+    expect(swingLevels(issuer, data, completed, known, 'unverified', []))
+      .toEqual(swingLevels(issuer, data, completed, known, 'unverified'));
+  });
+});

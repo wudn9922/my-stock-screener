@@ -83,6 +83,30 @@ class LatentRulesTest(unittest.TestCase):
         metrics = report_metrics.compute_stock_metrics(frame(RISING))
         self.assertAlmostEqual(round(report_metrics.ma20_slope5(frame(RISING)["Close"].to_numpy()), 2), metrics["ma20Slope5"])
 
+    def test_cash_changes_the_latent_decision_but_not_the_raw_chart_or_quote(self):
+        from datetime import datetime, time
+        from decimal import Decimal
+
+        from scripts import analytical_cash_series as cash
+
+        # A real 10% ex-cash gap hides an otherwise rising MA20 under raw closes.
+        # Today's raw quote is above its adjusted MA, within +1% of it.
+        raw = frame([100.] * 25 + [100.2, 100.4, 100.6, 100.8, 91.])
+        effective = raw.index[-1].date()
+        ledger = cash.Ledger()
+        ledger.add("2330.TW", effective, datetime.combine(effective, time(8, 35), cash.TZ), Decimal(".9"))
+        self.assertEqual(scan({"2330.TW": raw.copy()}, latent_rules=True, cash_ledger=cash.Ledger()), [])
+        with patch.object(market_scan, "get_tw_stock_name", return_value="台積電"):
+            result = market_scan._market_scan_report(["2330.TW"], {"2330.TW":raw.copy()}, latent_rules=True,
+                                                      cash_ledger=ledger)
+        self.assertEqual(tickers_of(result), ["2330.TW"])
+        chart = result[0]["chart_data"]
+        self.assertAlmostEqual(chart["candles"][-2]["close"], 100.8)
+        self.assertAlmostEqual(chart["candles"][-1]["close"], 91.)
+        self.assertAlmostEqual(chart["moving_averages"][0]["data"][-1]["value"], raw.Close.tail(20).mean())
+        self.assertEqual(result[0]["volume"], 2_000_000)
+        self.assertEqual(scan({"AAPL":raw.copy()}, latent_rules=True, cash_ledger=ledger), [])
+
     def test_sorted_by_rs_rank_descending_then_volume(self):
         frames = {
             "A.TW": frame(RISING, volume=5_000_000),
