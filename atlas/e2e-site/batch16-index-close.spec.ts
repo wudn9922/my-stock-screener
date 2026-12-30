@@ -46,13 +46,13 @@ test('world chooses the newer OTC report and the confirmed TAIEX end for the tab
   });
   await page.goto('./?page=world&view=indices');
   const otcRow = page.getByRole('row', { name: /櫃買/ });
-  await expect(otcRow.locator('td').nth(0)).toContainText(/280\.77\s*日報 2026-12-15/);
+  await expect(otcRow.locator('td').nth(0)).toContainText(/280\.77\s*日報 2026\/12\/15/);
   await expect(otcRow.locator('td').nth(1)).toHaveText('-2.16%');
   // #804 keeps the shared source next to the close; both values use the same dated report.
-  await expect(otcRow.getByText('日報 2026-12-15', { exact: true })).toHaveCount(1);
+  await expect(otcRow.getByText('日報 2026/12/15', { exact: true })).toHaveCount(1);
   await expect(otcRow.locator('td').nth(3)).toContainText('至 12/14');
   const taiex = page.getByRole('row', { name: /加權/ });
-  await expect(taiex.locator('td').nth(0)).toContainText(/36,102\.06\s*收盤 2026-12-15/);
+  await expect(taiex.locator('td').nth(0)).toContainText(/36,102\.06\s*收盤 2026\/12\/15/);
   await expect(taiex.locator('td').nth(3)).toHaveText('-9.74%');
   await page.getByRole('button', { name: '1個月', exact: true }).click();
   const taiexToggle = page.getByRole('list', { name: '圖例（點選顯示或隱藏）' })

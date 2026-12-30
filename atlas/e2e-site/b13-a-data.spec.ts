@@ -59,7 +59,7 @@ test('Atlas 13 A: after-close Taiwan and OTC quotes and date-stamped report indi
   await page.goto('./?page=world&view=indices');
   const row = page.getByRole('row', { name: /台灣加權指數/ }).first();
   await expect(row).toContainText('42,306.23');
-  await expect(row).toContainText('收盤 2026-11-05');
+  await expect(row).toContainText('收盤 2026/11/05');
   await expect(row.locator('td').first().locator('.index-price-stamp')).toHaveAttribute('title', /收盤報價 2026\/11\/05 13:30 · 更新 2026\/11\/05 14:00（台北）/);
 });
 
@@ -259,7 +259,7 @@ test('[B18 R1 R2] prior overseas session and same-day official TPEx close reach 
   await page.goto('./?page=world&view=indices');
   for (const symbol of symbols) {
     const index = page.getByRole('row').filter({ has: page.getByRole('rowheader').filter({ hasText: symbol }) });
-    const date = symbol === '^TWOII' ? '2026-12-16' : '2026-12-15';
+    const date = symbol === '^TWOII' ? '2026/12/16' : '2026/12/15';
     await expect(index.getByText(`收盤 ${date}`, { exact: true })).toHaveAttribute('title', new RegExp(`完成日 K 資料日 ${date}`));
     await expect(index).toContainText(symbol === '^TWOII' ? '286.55' : '110.00');
     await expect(index.locator('td').nth(1)).toContainText(symbol === '^TWOII' ? '2.06%' : '10.00%');

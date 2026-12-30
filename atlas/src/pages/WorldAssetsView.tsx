@@ -22,6 +22,8 @@ const keys = {
   commodities: ["wti", "brent", "gas", "gold", "silver", "copper"],
   fx: ["usdtwd", "usdjpy", "eurusd", "usdcny", "usdkrw"],
 };
+// Change only civil dates in display strings; keep offsets, minus signs and source data intact.
+const displayDates = (text: string) => text.replace(/(\d{4})-(\d{2})-(\d{2})/g, '$1/$2/$3');
 const assetProvider = new WorldAssetProvider();
 // The tab and gallery unmount the list. Retain only validated public row readouts,
 // never chart history, and still revalidate on every visit.
@@ -68,7 +70,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
             : (asset.quoteDirection ?? "尚未取得OHLC報價")}{" "}
         · {fxDirectionLabel(id) ?? asset.unit ?? ""}
         {id === 'btcusdt' ? (cryptoClose !== null ? ` · 最近日 K 收盤 ${formatDateTime(cryptoClose)}（台北）` : ' · 日 K 時間尚未確認')
-          : ` · 資料日 ${asset.asOf ?? '尚未確認'}`}{retainedBars ? " · 保存資料" : ""}{quoteNotice && ` · ${quoteNotice}`}{error && verified ? " · 更新失敗，沿用上次日線" : ""}
+          : ` · 資料日 ${displayDates(asset.asOf ?? '尚未確認')}`}{retainedBars ? " · 保存資料" : ""}{quoteNotice && ` · ${displayDates(quoteNotice)}`}{error && verified ? " · 更新失敗，沿用上次日線" : ""}
       </p>
       {near ? (
         <DrawableCandleChart
@@ -96,7 +98,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
           筆開高低收不一致，已排除並保留缺口。
         </p>
       )}
-      <Provenance data={asset} />
+      <Provenance data={asset} formatDates={displayDates} />
     </article>
   );
 }
@@ -163,9 +165,9 @@ function AssetRow({ id, asset, openChart }: { id: string; asset?: WorldAsset } &
     <span><b className="world-asset-name">{quote?.name ?? asset?.name ?? definition.name}</b><small>{fxDirectionLabel(id) ?? `${definition.ticker} · ${definition.unit.replace('／', '/')}`}</small></span>
     <span className={toneClass(change)}><b>{formatPrice(price, precision)}</b><small>{formatPercent(change)}</small></span>
     <small>{cryptoClose !== null ? `最近完成日 K ${formatDateTime(cryptoClose)}（台北）`
-      : reference ? `參考報價 ${formatDateTime(reference.observedAt)}（台北） · 已完成日 K ${quote?.asOf}`
-      : quote?.asOf ? `資料日 ${quote.asOf}` : (error ? '暫無有效報價' : '載入中…')}
-      {error ? ` · K 線無法核對${quote ? '，沿用上次報價' : ''}` : freshness && ` · ${freshness}`}</small>
+      : reference ? `參考報價 ${formatDateTime(reference.observedAt)}（台北） · 已完成日 K ${displayDates(quote?.asOf ?? '尚未確認')}`
+      : quote?.asOf ? `資料日 ${displayDates(quote.asOf)}` : (error ? '暫無有效報價' : '載入中…')}
+      {error ? ` · K 線無法核對${quote ? '，沿用上次報價' : ''}` : freshness && ` · ${displayDates(freshness)}`}</small>
   </button>;
 }
 type YuanReference = WorldAsset['cnyReference'];
@@ -178,7 +180,7 @@ function YuanRow({ rate }: { rate: YuanReference }) {
     onClick={() => { const plot = document.getElementById(yuanPlot); plot?.focus({ preventScroll: true }); plot?.scrollIntoView({ block: 'start' }); }}>
     <span><b className="world-asset-name">USD/CNY</b><small>1 美元兌人民幣 · ECB 每日參考價</small></span>
     <span className={toneClass(change)}><b>{formatPrice(last?.[1], 4)}</b><small>{formatPercent(change)}</small></span>
-    <small>{last ? `參考價資料日 ${last[0]}` : '暫無 ECB 參考價'}{last && rate?.status !== 'ok' && ' · 沿用上次參考價'}</small>
+    <small>{last ? `參考價資料日 ${displayDates(last[0])}` : '暫無 ECB 參考價'}{last && rate?.status !== 'ok' && ' · 沿用上次參考價'}</small>
   </button>;
 }
 
@@ -187,9 +189,9 @@ function UsdCnyReference({ rate }: { rate: YuanReference }) {
   return <article className="card world-reference-card" id={yuanPlot} tabIndex={-1} aria-label="美元／人民幣 ECB 參考匯率">
     <h3>USD/CNY 每日參考價</h3>
     {last && <p className="world-reference-value"><strong>{formatPrice(last[1], 4)}</strong>
-      <small>1 美元兌人民幣 · 參考匯率資料日 {last[0]}</small></p>}
+      <small>1 美元兌人民幣 · 參考匯率資料日 {displayDates(last[0])}</small></p>}
     <p className="source-note">歐洲央行（ECB）每日公布，由兩組歐元匯率換算；非市場收盤價。</p>
-    {rate?.status !== 'ok' && <p className="source-note" role="status">{rate?.missingReason ?? '暫無 ECB 參考匯率。'}</p>}
+    {rate?.status !== 'ok' && <p className="source-note" role="status">{displayDates(rate?.missingReason ?? '暫無 ECB 參考匯率。')}</p>}
     {rate?.history && rate.history.length > 1 && <TimeChart
       ariaLabel="ECB 美元／人民幣參考匯率折線"
       className="world-reference-plot"
@@ -197,7 +199,7 @@ function UsdCnyReference({ rate }: { rate: YuanReference }) {
         points: rate.history.map(([time, value]) => ({ time, value })) }]}
       format={value => formatPrice(value, 4)}
     />}
-    {rate && <Provenance data={rate} />}
+    {rate && <Provenance data={rate} formatDates={displayDates} />}
   </article>;
 }
 
@@ -244,10 +246,10 @@ export default function WorldAssetsView({
     <>
       <div className="asset-view-controls" role="group" aria-label={view === 'fx' ? '匯率顯示方式' : '商品顯示方式'}>
         <button type="button" className="ghost-button" aria-pressed={!gallery} onClick={() => setGallery(false)}>清單</button>
-        <button type="button" className="ghost-button" aria-pressed={gallery} onClick={() => setGallery(true)}>連續看全部圖表（{keys[view].length}）</button>
+        <button type="button" className="ghost-button" aria-pressed={gallery} onClick={() => setGallery(true)}>連續看全部圖表（{keys[view].length + (view === 'commodities' ? 1 : 0)}）</button>
         {refreshButton}
       </div>
-      <p className="source-note">{dates && <>已完成日 K 資料日 {dates} · </>}快照更新 {formatDateTime(data.generatedAt)}（台北）。</p>
+      <p className="source-note">{dates && <>已完成日 K 資料日 {displayDates(dates)} · </>}快照更新 {formatDateTime(data.generatedAt)}（台北）。</p>
       {error && <Status error={`${error}，沿用上次讀取的快照。`} />}
       <HelpDisclosure label="報價與商品說明">
         {view === "commodities"

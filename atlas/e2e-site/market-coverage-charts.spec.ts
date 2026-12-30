@@ -33,16 +33,16 @@ test('world index archive restores guest period returns without replacing the da
   });
   await page.goto('./?page=world&view=indices');
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225.getByRole('rowheader')).toContainText('週月年報酬算到 2026-12-02');
+  await expect(n225.getByRole('rowheader')).toContainText('週月年報酬算到 2026/12/02');
   await expect(n225.getByRole('rowheader').locator('time')).toHaveAttribute('datetime', '2026-12-02');
-  await expect(n225.locator('.world-chart-link')).toHaveAttribute('title', /日報 2026-12-03.*道氏波段.*30、5 根日 K.*756 根/);
-  await expect(n225.locator('td').first().getByText('日報 2026-12-03')).toBeVisible();
+  await expect(n225.locator('.world-chart-link')).toHaveAttribute('title', /日報 2026\/12\/03.*道氏波段.*30、5 根日 K.*756 根/);
+  await expect(n225.locator('td').first().getByText('日報 2026/12/03')).toBeVisible();
   const table = page.getByRole('region', { name: '世界指數表現' });
   await expect(table.getByRole('columnheader', { name: '收盤快照' })).toBeVisible();
   await expect(table.getByRole('columnheader', { name: '1日快照' })).toBeVisible();
   await expect(table.getByText(/不是即時報價/)).toBeVisible();
-  await expect(n225.locator('td').nth(1).getByText('日報 2026-12-03')).toHaveCount(0);
-  await expect(n225.locator('td')).toHaveText([/112\.00\s*日報 2026-12-03$/, '+2.65%', /0.00%\s*至 12\/02/, /\+5.77%\s*至 12\/02/, /\+10.00%\s*至 12\/02/, /./]);
+  await expect(n225.locator('td').nth(1).getByText('日報 2026/12/03')).toHaveCount(0);
+  await expect(n225.locator('td')).toHaveText([/112\.00\s*日報 2026\/12\/03$/, '+2.65%', /0.00%\s*至 12\/02/, /\+5.77%\s*至 12\/02/, /\+10.00%\s*至 12\/02/, /./]);
   await expect(page.getByRole('row', { name: /英國富時100/ })).toContainText('暫無資料');
   const legend = page.getByRole('list', { name: '圖例（點選顯示或隱藏）' });
   const n225Toggle = legend.getByRole('button', { name: '日經225', exact: true });
@@ -69,7 +69,7 @@ test('world index archive restores guest period returns without replacing the da
   if (info.project.name === 'mobile-chromium') {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    await expect(n225.locator('td').first()).toContainText('日報 2026-12-03');
+    await expect(n225.locator('td').first()).toContainText('日報 2026/12/03');
     await table.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }));
     const png = await page.screenshot({ path: info.outputPath('world-layout-b44-indices-390.png'), scale: 'css', animations: 'disabled' });
     await info.attach('group2-global-indices-390.png', { body: png, contentType: 'image/png' });
@@ -104,7 +104,7 @@ test('world index uses a newer archived close and one-day return with the actual
   } finally { release(); }
   const n225 = page.getByRole('row', { name: /日經225/ });
   await expect(n225.getByRole('rowheader')).not.toContainText(/資料至|週月年報酬算到/);
-  await expect(n225.locator('td').nth(0)).toHaveText(/105\.00\s*日 K 2026-12-11$/);
+  await expect(n225.locator('td').nth(0)).toHaveText(/105\.00\s*日 K 2026\/12\/11$/);
   await expect(n225.locator('td').nth(1)).toHaveText('+5.00%');
   await expect(n225.locator('td').nth(2)).toHaveText('+5.00%');
   expect(requested).not.toContain('^N225');
@@ -397,7 +397,7 @@ test('world daily moves use the matching archived precision rather than the roun
   for (const index of [a, b]) {
     const daily = world.getByRole('row').filter({ has: page.getByText(index.name, { exact: true }) }).getByRole('cell').nth(1);
     await expect(daily).toContainText('小跌 <0.01%');
-    await expect(daily).toContainText('日 K 2026-12-14');
+    await expect(daily).toContainText('日 K 2026/12/14');
     await expect(daily).not.toContainText('0.00%');
   }
 });
@@ -469,14 +469,17 @@ for (const scenario of ['daily', 'wrong-currency', '5m'] as const) {
     await expect.poll(() => requests).toBeGreaterThan(0);
     const row = world.getByRole('row', { name: /澳洲ASX 200/ });
     if (verified) {
-      await expect(row.locator('td').nth(0)).toHaveText(/8,788\.30\s*收盤 2026-12-18$/);
+      await expect(row.locator('td').nth(0)).toHaveText(/8,788\.30\s*收盤 2026\/12\/18$/);
       await expect(row.locator('td').nth(1)).toHaveText('+0.73%');
       await expect(row.locator('td').nth(2)).toHaveText('-0.97%');
       await expect(row.getByText('至 12/17')).toHaveCount(0);
     } else {
-      await expect(row.locator('td').nth(0)).toHaveText(/8,800\.00\s*日報 2026-12-18$/);
+      await expect(row.locator('td').nth(0)).toHaveText(/8,800\.00\s*日報 2026\/12\/18$/);
       await expect(row.locator('td').nth(2)).toHaveText(/-1\.69%\s*至 12\/17$/);
     }
+    const toggle = page.getByRole('button', { name: '澳洲ASX 200', exact: true });
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await toggle.click(); // Sydney is available for comparison but not one of the default six.
     await expect(page.locator('.world-legend-range')).toHaveAttribute('data-through', verified ? date : previous);
   });
 }
