@@ -91,7 +91,6 @@ jobs:
       - name: Collect new SEC cash announcements for the US pilot
         if: steps.session.outputs.is_session == 'true' && needs.delivery-slot.outputs.cron == '17 9 * * 1-5'
         timeout-minutes: 2
-        continue-on-error: true
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
