@@ -108,6 +108,7 @@
     "network-boundary.spec.ts",
     "insider-buys.spec.ts",
     "chart-patterns.spec.ts",
+    "near-breakouts.spec.ts",
     "analyst-eps.spec.ts"
   ],
   "focused": {
