@@ -304,6 +304,7 @@ test('six compact stock rows precede totals and operations, with full details on
 });
 
 test('the entry calculator opens over a holding, works out adding to it and leaves the holding open', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-10-09T06:00:00Z')); // The mocked daily bars end on 2026-10-08.
   await mockMarketLogin(page); // Prices need a login; the holding itself stays in memory.
   await open(page); await create(page, 'kgi');
   await paste(page, '代號,股數,平均成本\n2330,1000,100');
