@@ -112,7 +112,10 @@ export function OwnershipPlot({ symbol, timeframe, bars, chart, net, legend, sel
     const scaleMargins = { top: 0, bottom: 0 };
     net.series.priceScale().applyOptions({
       entireTextOnly: true,
-      ...(!listed && !compact ? { ensureEdgeTickMarksVisible: true, tickMarkDensity: 1.5 } : {}),
+      // Edge labels belong to a scale that fills the pane. Under the holding line the net bars have about
+      // half of it, so closer ticks are what still puts a number on both sides of zero.
+      ...(!listed && !compact ? showHoldingSeries ? { ensureEdgeTickMarksVisible: false, tickMarkDensity: 1.15 }
+        : { ensureEdgeTickMarksVisible: true, tickMarkDensity: 1.5 } : {}),
       scaleMargins,
     });
     if (!showHoldingSeries) return;
