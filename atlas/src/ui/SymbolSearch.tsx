@@ -395,7 +395,7 @@ export function SymbolSearch({
           </ul>
           {!trimmed && !!idle.favorites.length && <>
             <div className="search-section-title">
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Star size={14} aria-hidden="true" /> 自選</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Star size={14} aria-hidden="true" /><span>自選</span></span>
             </div>
             <ul id={listId + '-favorites'} role="listbox" aria-label="自選股票">
               {results.slice(idle.recent.length, idle.recent.length + idle.favorites.length)
