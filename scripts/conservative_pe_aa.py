@@ -294,6 +294,26 @@ def model_score(ranking, model, effort):
     return None, None
 
 
+FLOOR = 40.0  # DeepSeek 1214 at max effort, for a day its own rating cannot be read.
+
+
+def below_floor(ranking, rows):
+    """Routes the daily run may not write with: rated below DeepSeek 1214, or not rated at all.
+
+    On a day without the live index the dated snapshot decides, so the run keeps its best configured route."""
+    floor = model_score(ranking, ORCA_1214_ID, orcarouter_effort(ORCA_1214_ID))[0]
+    floor = FLOOR if floor is None else floor
+    snapshot = {} if ranking else snapshot_scores()
+    weak = set()
+    for key, row in rows.items():
+        value, source = model_score(ranking, row["model"], provider_effort(row))
+        value = snapshot.get(row["model"]) if value is None else value
+        # The owner placed the self-tested model above DeepSeek 1214, wherever the index moves.
+        if value is None or value < floor and source != "自測":
+            weak.add(key)
+    return weak
+
+
 def openrouter_effort(row):
     info = row.get("reasoning")
     if not isinstance(info, dict) or "supported_efforts" not in info:

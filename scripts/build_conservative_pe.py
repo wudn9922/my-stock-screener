@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import calendar
 from collections import Counter, defaultdict
+import contextlib
+import copy
 import datetime as dt
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -17,6 +19,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 import time
 from typing import NamedTuple
 from urllib.parse import parse_qs, urlparse
@@ -3135,6 +3138,7 @@ class Providers:
         self.rate_limit_streak = Counter()
         self.last_failed_symbol = {}
         self.rows = {}
+        self.ledger = threading.RLock()  # Every change of the shared daily ledger, with its publication.
         self.used = {}
         self.retry_hint = {}  # provider id -> last Retry-After seconds from a free route, or None
         self.orca_1214_final_rate_limit = set()
@@ -3239,6 +3243,28 @@ class Providers:
         if row["id"] in self.rows or not self.env.get(row["secret"], "").strip():
             raise Invalid("Duplicate or unusable free route")
         self.rows[row["id"]] = row
+
+    def lane(self, provider):
+        """The same run seen by one route only, for a thread of its own.
+
+        The per-provider maps, the ledger and its lock stay shared; failures are counted apart,
+        so another route's error on another stock is never read as this stock's."""
+        lane = copy.copy(self)
+        lane.rows = {provider: self.rows[provider]}
+        lane.failures = {}
+        lane.repair_eligible = lane.repair_posts = lane.repair_recovered = 0
+        lane.tpm_wait_count, lane.tpm_wait_seconds = 0, 0.
+        session = requests.Session()
+        lane.session = session if type(self.session) is type(session) else self.session
+        return lane
+
+    def merge(self, lane):
+        for provider, reasons in lane.failures.items():
+            total = self.failures.setdefault(provider, {})
+            for reason, count in reasons.items():
+                total[reason] = total.get(reason, 0) + count
+        for name in ("repair_eligible", "repair_posts", "repair_recovered", "tpm_wait_count", "tpm_wait_seconds"):
+            setattr(self, name, getattr(self, name) + getattr(lane, name))
 
     def fits_groq_bucket(self, provider, prompt):
         window = self.groq_windows.get(provider)
@@ -3379,7 +3405,8 @@ class Providers:
                 raise last_error or StopRun()
             try:
                 reserved_at = self.current()
-                reserve_provider(self.state, row, reserved_at, prompt, self.publish)
+                with self.ledger:
+                    reserve_provider(self.state, row, reserved_at, prompt, self.publish)
             except (Exhausted, StopRun):
                 if last_error is not None:
                     raise last_error from None
@@ -3497,7 +3524,6 @@ class Providers:
             sandbase_daily = sandbase and reason == "http-429" and sandbase_allowance_spent(response)
             if (reason == "http-402" or sandbase_daily
                     or not sandbase and provider_wait is not None and provider_wait >= PROVIDER_DAY_HOLD_SECONDS):
-                held = self.state.setdefault("providerHolds", {})
                 until = provider_hold_deadline(row, self.current(), None if sandbase else provider_wait).isoformat()
                 if sandbase:
                     account_hold = True
@@ -3507,12 +3533,14 @@ class Providers:
                     # Preserve the existing scope for lengthy Retry-After.
                     account_hold = row["type"] != "gemini"
                 scope = provider_hold_scope(row, account=account_hold)
-                prior = held.get(scope)
-                if not prior or dt.datetime.fromisoformat(prior["until"]) < dt.datetime.fromisoformat(until):
-                    cause = SANDBASE_DAILY_HOLD if sandbase_daily else "http-402" if reason == "http-402" else "long-retry-after"
-                    held[scope] = {"until": until, "cause": cause}
-                self.disabled.add(provider)
-                self.publish(self.state)
+                with self.ledger:
+                    held = self.state.setdefault("providerHolds", {})
+                    prior = held.get(scope)
+                    if not prior or dt.datetime.fromisoformat(prior["until"]) < dt.datetime.fromisoformat(until):
+                        cause = SANDBASE_DAILY_HOLD if sandbase_daily else "http-402" if reason == "http-402" else "long-retry-after"
+                        held[scope] = {"until": until, "cause": cause}
+                    self.disabled.add(provider)
+                    self.publish(self.state)
                 print(f"provider_hold provider={provider} until={held[scope]['until']} cause={held[scope]['cause']}", flush=True)
                 # A 402 already blocks this model. Don't let the pool flag
                 # turn a model-scoped rejection into an account-wide pause.
@@ -3587,7 +3615,8 @@ class Providers:
                     self.disabled.add(provider)
                 raise last_error
             transient_failures += 1
-            refund_provider(self.state, row, reserved_at, self.publish)
+            with self.ledger:
+                refund_provider(self.state, row, reserved_at, self.publish)
             # Cloudflare has already spent its upstream timeout on this stock.
             # Refund our reservation but keep the gross physical-attempt cap.
             # Daily Gemini routes stop after two read timeouts, even with another error in between.
@@ -3726,8 +3755,9 @@ class Providers:
         # No retry or second sweep of an uncertain receipt in the same UTC day.
         self.disabled.add(provider)
         self.pool.status = "halted"
-        self.state["poolHalted"] = True
-        self.publish(self.state)
+        with self.ledger:
+            self.state["poolHalted"] = True
+            self.publish(self.state)
 
     def analyze(self, public, news, segments, *, one_post=False):
         before = {key: Counter(reasons) for key, reasons in self.failures.items()}
@@ -4652,8 +4682,267 @@ def reserve_upgrade(public, news, segments, providers, state, publish):
     publish(state)
 
 
+STOCK_ERRORS = (Skipped, StopRun, Invalid, Transient, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError)
+
+
+def reserve_stock(state, symbol, publish, *, count=True):
+    """Durable before any evidence or model request. Returns the previous attempt day."""
+    if count:
+        state["used"] += 1
+    last_attempt = state["attempted"].get(symbol)
+    state["attempted"][symbol] = state["day"]
+    publish(state)  # Fail closed if the reservation cannot be published.
+    return last_attempt
+
+
+def stock_evidence(company, output, session, sec, stamp, input_holds, focus):
+    # A stock named for a manual run is a full recheck, so it reads half a year again.
+    window = (FIRST_LOOKBACK_DAYS if company["symbol"] in focus
+              else evidence_window(output / (company["symbol"] + ".json")))
+    return (*public_evidence_with_hold(company, session, sec, stamp, input_holds, window=window), window)
+
+
+def settle_stock(error, company, last_attempt, stamp, counts, state, output, publish):
+    """Record one stock's final error; returns (status, reason, whether a serial run ends here)."""
+    symbol = company["symbol"]
+    if isinstance(error, UnresolvedEvidence):
+        reason = stock_failure_reason(error)
+        counts.setdefault("validation_skips", {})[symbol] = (reason, error.retry_reason)
+        return "validation-skip", reason, False
+    if isinstance(error, (Skipped, StopRun)):
+        return "skipped", stock_failure_reason(error), isinstance(error, StopRun)
+    reason = stock_failure_reason(error)
+    if isinstance(error, RssUnavailable):
+        reason = str(error)
+        counts.setdefault("news_unavailable", {})[symbol] = reason
+        # No model was asked, so a later sweep of the same day may try this stock again.
+        report = output / (symbol + ".json")
+        if recent(report, stamp, company["baseline"]) and scenario_refresh(json.loads(report.read_text()), company):
+            pass  # A recent report being rewritten keeps its daily reservation.
+        elif last_attempt is None:
+            state["attempted"].pop(symbol, None)
+        else:
+            state["attempted"][symbol] = last_attempt
+        publish(state)
+    elif isinstance(error, BoundedEvidenceFailure) and (str(error) in EVIDENCE_REPAIR or str(error) in CUT_ANSWERS):
+        # Finite known rejection only. Schema, receipts, unauthorized
+        # routes, no provider and file/publication failures remain hard.
+        counts.setdefault("bounded_followup", {})[symbol] = reason
+    if isinstance(error, UpstreamFailure):
+        counts["upstream_failed"] += 1
+        counts["capacity_failed"] += int(error.capacity_only)
+        return "failed", reason, error.exhausted
+    return "failed", reason, isinstance(error, Exhausted)
+
+
+def finish_stock(counts, symbol, status, reason, need):
+    counts["skipped" if status == "validation-skip" else status] += 1
+    print(f"stock_result symbol={normalize(symbol) or '-'} status={status} reason={reason}"
+          + (" kind=aa-upgrade" if need is not None else ""), flush=True)
+
+
+class WholeLines:
+    """Standard output for several threads: each thread's text goes out one complete line at a time."""
+
+    def __init__(self, stream):
+        self.stream, self.lock, self.part = stream, threading.Lock(), threading.local()
+
+    def write(self, text):
+        head, newline, tail = (getattr(self.part, "text", "") + text).rpartition("\n")
+        self.part.text = tail
+        if newline:
+            with self.lock:
+                self.stream.write(head + newline)
+        return len(text)
+
+    def flush(self):
+        with self.lock:
+            self.stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+class QueuedStock:
+    def __init__(self, company, need):
+        self.company, self.symbol, self.need = company, company["symbol"], need
+        self.tried = set()  # Routes that could not write this stock in this run.
+        self.errors = []
+        self.evidence = self.stamp = self.last_attempt = None
+
+
+def unwritten(errors):
+    """The one error of a stock no route could write, by the rules of a stock tried on one route after another."""
+    asked = [error for error in errors if not isinstance(error, (StopRun, Exhausted))]
+    cuts = [error for error in asked if isinstance(error, BoundedEvidenceFailure)]
+    rest = [error for error in asked if not isinstance(error, BoundedEvidenceFailure)]
+    capacity = all(isinstance(error, UpstreamFailure) and error.capacity_only for error in rest)
+    if cuts:
+        # Never mask another route's non-capacity failure on the same stock.
+        return cuts[0] if capacity else ProviderInvalid(str(cuts[0]))
+    if rest and all(isinstance(error, UpstreamFailure) for error in rest):
+        return UpstreamFailure(capacity_only=capacity)
+    stopped = [error for error in errors if isinstance(error, StopRun)]
+    return (rest or stopped or errors)[-1]
+
+
+def refresh_side_by_side(chosen, output, state, session, sec, providers, publish, current=now, *,
+                         aa_thresholds=None, input_holds=None, focus=()):
+    """Every route writes one stock at a time, all routes at once, until its free quota, the time or the queue ends.
+
+    One route after another leaves most free quotas unused: a report takes minutes, and a run has about 40.
+    Stocks leave the queue in the given order. One that a route could not write goes back to the front for
+    the routes that have not tried it; a rejected answer is final, as in refresh_reports."""
+    counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
+    aa_thresholds = aa_thresholds or {}
+    queue = [QueuedStock(company, aa_thresholds.get(company["symbol"])) for company in chosen]
+    routes = sorted(providers.rows, key=lambda key: -providers.aa_scores.get(key, -1.0))
+    counts["routes"] = {key: dict(written=0, stocks=0, seconds=0.) for key in routes}
+    turn = threading.Condition(providers.ledger)
+    evidence_turn = threading.Lock()  # The news and SEC sources keep their pace: one stock is read at a time.
+    working, active, crashes = set(), set(routes), []
+    halted = False
+    news_down = 0
+
+    def suits(route, stock):
+        return route not in stock.tried and (stock.need is None or providers.aa_scores.get(route, -1.0) >= stock.need)
+
+    def next_for(route):
+        return next((stock for stock in queue if suits(route, stock)
+                     and (stock.evidence is not None or state["used"] < DAILY_LIMIT)), None)
+
+    def wait_for_work(route):
+        """False when nothing in the queue, or still with another route, can become this route's."""
+        with turn:
+            while not halted:
+                if next_for(route):
+                    return True
+                if not any(suits(route, stock) for stock in working):
+                    return False
+                turn.wait()
+            return False
+
+    def claim(route):
+        with turn:
+            stock = None if halted else next_for(route)
+            if stock is None:
+                return None
+            stamp = current()
+            if stamp.date().isoformat() != state["day"]:
+                raise StopRun()
+            queue.remove(stock)
+            working.add(stock)
+            if stock.stamp is None:
+                stock.stamp = stamp
+                counts["attempted"] += 1
+                stock.last_attempt = reserve_stock(state, stock.symbol, publish)
+            return stock
+
+    def settle(stock, error):
+        status, reason, _ = settle_stock(error, stock.company, stock.last_attempt, stock.stamp, counts, state, output, publish)
+        finish_stock(counts, stock.symbol, status, reason, stock.need)
+
+    def read_evidence(stock):
+        nonlocal halted, news_down
+        unread = False
+        with evidence_turn:
+            try:
+                stock.evidence = stock_evidence(stock.company, output, session, sec, stock.stamp, input_holds, focus)
+                public, news = stock.evidence[:2]
+                unread = bool(getattr(news, "unavailable", None))
+                keep_published(output / (public["symbol"] + ".json"), public, news)
+            except RssUnavailable:
+                unread = True
+                raise
+            finally:
+                with turn:
+                    news_down = news_down + 1 if unread else 0
+                    if news_down >= NEWS_OUTAGE_STOP and not halted:
+                        halted = True
+                        print(f"news_outage stopped_after={news_down}", flush=True)
+
+    def write_one(lane, route, stock):
+        if stock.evidence is None:
+            read_evidence(stock)
+        public, news, segments, window = stock.evidence
+        lane.min_aa = stock.need
+        try:
+            answer = lane.analyze(public, news, segments)
+        except (BoundedEvidenceFailure, Transient, StopRun) as error:
+            if isinstance(error, BoundedEvidenceFailure) and str(error) not in CUT_ANSWERS:
+                raise
+            # This route is busy, spent or too small for the input; the evidence is fine for another one.
+            with turn:
+                stock.tried.add(route)
+                stock.errors.append(error)
+                if not halted and any(suits(other, stock) for other in active):
+                    print(f"stock_requeued symbol={normalize(stock.symbol) or '-'} provider={route}", flush=True)
+                    queue.insert(0, stock)
+                    return
+            raise unwritten(stock.errors) from None
+        with turn:
+            write_report(output / (public["symbol"] + ".json"), public, answer, current(), window=window,
+                         news_read=not getattr(news, "unavailable", None))
+            if answer.get("affectedEarningsRatio") is None:
+                counts["unquantified"] = counts.get("unquantified", 0) + 1
+            if stock.need is not None:
+                counts["aa_upgraded"] = counts.get("aa_upgraded", 0) + 1
+            counts["routes"][route]["written"] += 1
+            finish_stock(counts, stock.symbol, "written", "Report written", stock.need)
+
+    def run(route, lane):
+        nonlocal halted
+        tally = counts["routes"][route]
+        try:
+            while wait_for_work(route) and lane.available(wait=True):
+                stock = claim(route)
+                if stock is None:
+                    continue
+                tally["stocks"] += 1
+                started = lane.clock()
+                try:
+                    write_one(lane, route, stock)
+                except STOCK_ERRORS as error:
+                    with turn:
+                        settle(stock, error)
+                finally:
+                    tally["seconds"] += lane.clock() - started
+                    with turn:
+                        working.discard(stock)
+                        turn.notify_all()
+        except StopRun:
+            pass
+        except BaseException as error:  # A failed ledger publication or an unknown error ends the whole run.
+            with turn:
+                crashes.append(error)
+                halted = True
+        finally:
+            with turn:
+                active.discard(route)
+                turn.notify_all()
+
+    lanes = {route: providers.lane(route) for route in routes}
+    threads = [threading.Thread(target=run, args=item, name=item[0]) for item in lanes.items()]
+    with contextlib.redirect_stdout(WholeLines(sys.stdout)):
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    for lane in lanes.values():
+        providers.merge(lane)
+    if crashes:
+        raise crashes[0]
+    for stock in queue:
+        if stock.errors:  # Given back for a route that then ended.
+            settle(stock, unwritten(stock.errors))
+    if not counts["attempted"] and not any(provider_available(state, row, current()) for row in providers.rows.values()):
+        counts["quota_exhausted"] = True
+    return counts
+
+
 def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now, *, upgrade=None,
                     aa_thresholds=None, input_holds=None, focus=()):
+    """One stock after another, each on the best route available: owner-verified routes and their upgrades."""
     counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
     aa_thresholds = aa_thresholds or {}
     no_evidence = set()
@@ -4695,18 +4984,11 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         symbol = company["symbol"]
         if old is not None:
             chosen.append(company)  # Include upgrades in coverage diagnostics.
-        if providers.extra_only is not True:
-            state["used"] += 1
-        last_attempt = state["attempted"].get(symbol)
-        state["attempted"][symbol] = state["day"]
-        publish(state)  # Fail closed if the reservation cannot be published.
+        last_attempt = reserve_stock(state, symbol, publish, count=providers.extra_only is not True)
         counts["attempted"] += 1
         stop = unread = False
         try:
-            # A stock named for a manual run is a full recheck, so it reads half a year again.
-            window = (FIRST_LOOKBACK_DAYS if symbol in focus
-                      else evidence_window(output / (company["symbol"] + ".json")))
-            public, news, segments = public_evidence_with_hold(company, session, sec, stamp, input_holds, window=window)
+            public, news, segments, window = stock_evidence(company, output, session, sec, stamp, input_holds, focus)
             path = output / (public["symbol"] + ".json")
             unread = bool(getattr(news, "unavailable", None))
             keep_published(path, public, news)
@@ -4736,42 +5018,13 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             if need is not None:
                 counts["aa_upgraded"] = counts.get("aa_upgraded", 0) + 1
             status, reason = "written", "Report written"
-        except UnresolvedEvidence as error:
-            status, reason = "validation-skip", stock_failure_reason(error)
-            counts.setdefault("validation_skips", {})[symbol] = (reason, error.retry_reason)
-        except (Skipped, StopRun) as error:
+        except STOCK_ERRORS as error:
             if isinstance(error, NoEvidence):
                 no_evidence.add(symbol)
-            status, reason = "skipped", stock_failure_reason(error)
-            stop = isinstance(error, StopRun)
-        except (Invalid, Transient, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError) as error:
-            status, reason = "failed", stock_failure_reason(error)
-            if isinstance(error, RssUnavailable):
-                reason, unread = str(error), True
-                counts.setdefault("news_unavailable", {})[symbol] = reason
-                # No model was asked, so a later sweep of the same day may try this stock again.
-                report = output / (symbol + ".json")
-                if recent(report, stamp, company["baseline"]) and scenario_refresh(json.loads(report.read_text()), company):
-                    pass  # A recent report being rewritten keeps its daily reservation.
-                elif last_attempt is None:
-                    state["attempted"].pop(symbol, None)
-                else:
-                    state["attempted"][symbol] = last_attempt
-                publish(state)
-            elif isinstance(error, BoundedEvidenceFailure) and (str(error) in EVIDENCE_REPAIR or str(error) in CUT_ANSWERS):
-                # Finite known rejection only. Schema, receipts, unauthorized
-                # routes, no provider and file/publication failures remain hard.
-                counts.setdefault("bounded_followup", {})[symbol] = reason
-            if isinstance(error, UpstreamFailure):
-                counts["upstream_failed"] += 1
-                counts["capacity_failed"] += int(error.capacity_only)
-                stop = error.exhausted
-            else:
-                stop = isinstance(error, Exhausted)
+            unread = unread or isinstance(error, RssUnavailable)
+            status, reason, stop = settle_stock(error, company, last_attempt, stamp, counts, state, output, publish)
         providers.min_aa = None
-        counts["skipped" if status == "validation-skip" else status] += 1
-        print(f"stock_result symbol={normalize(symbol) or '-'} status={status} reason={reason}"
-              + (" kind=aa-upgrade" if need is not None else ""), flush=True)
+        finish_stock(counts, symbol, status, reason, need)
         if stop:
             break
         news_down = news_down + 1 if unread else 0
@@ -4993,6 +5246,7 @@ def main():
                                                                        "CONSERVATIVE_PE_AA_OPENROUTER_KEY"))))
     from scripts import conservative_pe_aa as aa
     ranking, free_picks, orca_picks, gemini_picks, upgrader = aa.Ranking(status="not-used"), [], [], [], None
+    weak = []
     gemini_paid = set()
     openrouter_catalog_rows = {}
     if args.mode == "normal" and not private and cap:
@@ -5042,6 +5296,12 @@ def main():
                                    providers.aa_scores)
     if not providers.rows:
         raise Invalid("No usable free-tier provider route")
+    if args.mode == "normal" and not private:
+        # Owner rule: the daily run writes only with models at least as good as DeepSeek 1214.
+        # Without one the published reports stay; a weaker model never replaces them.
+        weak = sorted(aa.below_floor(ranking, providers.rows) - providers.verified_routes)
+        providers.rows = {key: row for key, row in providers.rows.items() if key not in weak}
+        providers.aa_scores = {key: score for key, score in providers.aa_scores.items() if key not in weak}
     news_session = NewsPacer(session)
     if args.mode == "probe":
         summary(env, probe(selected, news_session, sec, providers) + "\n" +
@@ -5086,10 +5346,13 @@ def main():
         # Named stocks stay first, whatever else this sweep adds.
         chosen.sort(key=lambda r: r["symbol"] not in focus)
     changes_from = len(REPORT_CHANGES)
-    counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget,
-                             upgrade=eligible if extra and not private else None,
-                             aa_thresholds=upgrader.thresholds if upgrader else None, input_holds=input_holds,
-                             focus=frozenset(focus))
+    options = dict(aa_thresholds=upgrader.thresholds if upgrader else None, input_holds=input_holds, focus=frozenset(focus))
+    if private or providers.verified_routes:
+        # Owner-verified routes have allocations of their own that one stock at a time accounts for.
+        counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget,
+                                 upgrade=eligible if extra and not private else None, **options)
+    else:
+        counts = refresh_side_by_side(chosen, OUTPUT, state, news_session, sec, providers, publish_budget, **options)
     if not counts["attempted"] and state["used"] >= cap and not extra:
         counts["quota_exhausted"] = True
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
@@ -5117,11 +5380,16 @@ def main():
                f'reports by unrated models: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.unrated.items())) if upgrader and upgrader.unrated else "-"} | '
                f'scored from the dated AA snapshot: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.from_snapshot.items())) if upgrader and upgrader.from_snapshot else "-"}\n\n'
                f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, ranked_candidates)}\n'
+               f'Not used, below DeepSeek 1214 or unrated: {", ".join(weak) or "-"}\n\n'
                f'{validation_skip_summary(counts)}'
                f'{report_change_summary(REPORT_CHANGES[changes_from:])}'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
     for key in providers.rows:
         content += f'| {key} | {providers.used.get(key, 0)} | {providers.retries.get(key, 0)} | {state["providers"].get(key, 0)} |\n'
+    if counts.get("routes"):
+        content += "\n| Provider | Reports written | Stocks tried | Busy minutes |\n|---|---:|---:|---:|\n" + "".join(
+            f'| {key} | {row["written"]} | {row["stocks"]} | {row["seconds"] / 60:.0f} |\n'
+            for key, row in counts["routes"].items())
     content += (f'\nGroq TPM waits: {providers.tpm_wait_count} | '
                 f'{providers.tpm_wait_seconds:.1f} seconds slept on minute-token pacing.\n')
     summary(env, content + "\n" + segment_coverage(chosen[:counts["attempted"]], sec, current.date())

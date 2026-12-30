@@ -216,7 +216,8 @@ class EvidenceRepairTests(unittest.TestCase):
                   patch.object(m, "budget_state", return_value=provider.state),
                   patch.object(m.requests, "Session", return_value=self.session),
                   patch.object(m, "Providers", return_value=provider),
-                  patch.object(m, "refresh_reports", partial(m.refresh_reports, current=lambda: NOW)),
+                  patch.object(m, "refresh_side_by_side", partial(m.refresh_side_by_side, current=lambda: NOW)),
+                  patch("scripts.conservative_pe_aa.below_floor", return_value={"gemini-flash"}),  # The other fixture route stands for any rated one.
                   patch.object(m, "OUTPUT", reports),
                   patch.object(m, "STRESS_OUTPUT", tmp / "stress.json"),
                   patch.object(m, "publish_budget"),
