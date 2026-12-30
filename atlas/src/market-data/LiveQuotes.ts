@@ -4,7 +4,7 @@ import { atTaiwanClose, taiwanCloseDue } from './stockClosingQuote';
 import { calendarDate, calendarPeriodStart, getMarketProfile, marketDateTime, type MarketProfile } from './MarketProfile';
 import { normalizeYahooResponse, TWSE_MIS_SOURCE, YAHOO_SOURCE } from './YahooNormalizer';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from './EdgeYahooProvider';
-import { foreignIndexPrintDate, type IndexObservation } from './foreignIndex';
+import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone, type IndexObservation } from './foreignIndex';
 import { worldAssetFor } from './worldAssets';
 import { calendarSessionOpen, marketCalendar, type MarketCalendarStore } from './MarketCalendar';
 import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess, type MarketProxyAccess } from './marketProxyAccess';
@@ -43,6 +43,8 @@ export interface LiveDaily {
   missingVolumeAt?: number[];
   healedDailyCloseAt?: number;
   quote?: Quote;
+  /** Unrepaired Yahoo regular print matching a unique native, same-venue daily close. */
+  asiaCashDaily?: { market: 'JP' | 'KR' | 'HK'; day: string; time: number; price: number };
   /** Native Sydney proof remains available when the previous complete candle is absent. */
   sydneyObservation?: IndexObservation;
   /** Unix seconds the batch was received. */
@@ -63,11 +65,16 @@ export interface LiveSubscriptionOptions {
 }
 
 export const LIVE_INTERVAL_MS = 60_000;
-/** Sydney alone uses its published cash session rather than the US storage profile. */
+const ASIA_CASH = { '^N225': ['JP', 'JPY'], '^KS11': ['KR', 'KRW'], '^HSI': ['HK', 'HKD'] } as const;
+function asianCashVenue(symbol: string) {
+  return Object.hasOwn(ASIA_CASH, symbol) ? ASIA_CASH[symbol as keyof typeof ASIA_CASH] : undefined;
+}
+/** These cash indices trade on their own venue clocks, not their US storage profile. */
 function liveCalendarOpen(calendar: MarketCalendarStore, symbol: string, nowMs: number) {
-  if (symbol !== '^AXJO') return calendarSessionOpen(calendar, getMarketProfile(symbol), nowMs);
+  const venue = symbol === '^AXJO' ? 'AU' : asianCashVenue(symbol)?.[0];
+  if (!venue) return calendarSessionOpen(calendar, getMarketProfile(symbol), nowMs);
   const day = foreignIndexPrintDate(symbol, { asOf: nowMs / 1000 });
-  const session = day ? calendar.sessionForDate('AU', day) : undefined;
+  const session = day ? calendar.sessionForDate(venue, day) : undefined;
   return !!session && nowMs >= session.open * 1000 && nowMs < (session.close + 1800) * 1000;
 }
 
@@ -159,6 +166,40 @@ function corroboratedTaiwanRange(raw: unknown, result: BarResult, symbol: string
       && (meta.regularMarketOpen == null || meta.regularMarketOpen === bar.open))) return { asOf: quote.asOf, bar };
 }
 
+/** A fallback across a missing/late regular window needs more proof than time passing:
+ * the cash index identity, venue and day, its regular print, and its native raw 1d bar.
+ * A duplicate, repaired or intraday-rebuilt bar is not an independent receipt. */
+type RawDailyRow = { meta?: Record<string, unknown>; timestamp?: unknown[] };
+function rawDaily(raw: unknown) {
+  return (raw as { chart?: { result?: RawDailyRow[] } })?.chart?.result?.[0];
+}
+function sourceMarkedExtended(meta: Record<string, unknown> | undefined, time: number | undefined) {
+  return time !== undefined && !!meta && (meta.preMarketTime === time || meta.postMarketTime === time);
+}
+function asianCashDaily(first: RawDailyRow | undefined, result: BarResult, symbol: string): LiveDaily['asiaCashDaily'] {
+  const venue = asianCashVenue(symbol);
+  const quote = result.quote;
+  if (!venue || !quote || quote.indexObservation?.asOf !== quote.asOf) return;
+  const meta = first?.meta;
+  if (!meta || meta.symbol !== symbol || meta.currency !== venue[1] || meta.exchangeTimezoneName !== indexZone(symbol) ||
+      meta.instrumentType !== 'INDEX' || meta.dataGranularity !== '1d' || meta.regularMarketTime !== quote.asOf ||
+      meta.regularMarketPrice !== quote.price || sourceMarkedExtended(meta, quote.asOf)) return;
+  const day = foreignIndexPrintDate(symbol, quote.indexObservation);
+  const latest = result.bars.at(-1);
+  if (!day || !latest || foreignIndexDailyDate(symbol, latest.time) !== day ||
+      result.normalization?.healedDailyClose?.time === latest.time || result.normalization?.liveBarBounds?.time === latest.time ||
+      Math.abs(latest.close - quote.price) >= 0.005) return;
+  const prior = result.bars.at(-2);
+  if (prior && latest.open === prior.open && latest.high === prior.high && latest.low === prior.low &&
+      latest.close === prior.close && latest.volume === prior.volume) return;
+  const fill = meta.atlasIntradayFill;
+  if (fill !== undefined && (!Array.isArray(fill) || fill.some(value => typeof value !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(value) ||
+      new Date(value).toJSON()?.slice(0, 10) !== value || value === day))) return;
+  const stamps = first?.timestamp;
+  if (!Array.isArray(stamps) || stamps.filter(t => typeof t === 'number' && foreignIndexDailyDate(symbol, t) === day).length !== 1) return;
+  return { market: venue[0], day, time: quote.asOf, price: quote.price };
+}
+
 /** Normalizes one symbol of a batch with the same validation as the chart; returns null when no usable response remains. */
 export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number): LiveDaily | null {
   if (symbol === '^TWOII' && raw && typeof raw === 'object' && 'atlasTpexIndexDaily' in raw) {
@@ -189,10 +230,13 @@ export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number)
   try {
     const result: BarResult = normalizeYahooResponse(raw, retrievedAt, '1D', symbol);
     const quote = result.quote && { ...result.quote, market: result.market, source: (result.quote.source ?? YAHOO_SOURCE).replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
-    const sydneyObservation = result.indexObservation?.sydneyCashIndex ? result.indexObservation : undefined;
+    const rawRow = rawDaily(raw);
+    const sydneyObservation = result.indexObservation?.sydneyCashIndex && !sourceMarkedExtended(rawRow?.meta, result.indexObservation.asOf)
+      ? result.indexObservation : undefined;
     const taiwanRange = corroboratedTaiwanRange(raw, result, symbol);
+    const asiaCashDaily = asianCashDaily(rawRow, result, symbol);
     return { symbol, bars: result.bars, ...(quote ? { quote } : {}), ...(taiwanRange ? {taiwanRange} : {}), retrievedAt,
-      ...(sydneyObservation ? { sydneyObservation } : {}),
+      ...(sydneyObservation ? { sydneyObservation } : {}), ...(asiaCashDaily ? { asiaCashDaily } : {}),
       ...(result.normalization?.healedDailyClose ? { healedDailyCloseAt: result.normalization.healedDailyClose.time } : {}),
       ...(result.missingVolumeAt?.length ? { missingVolumeAt: result.missingVolumeAt } : {}),
       source: result.source.replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
@@ -204,6 +248,7 @@ export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number)
 interface Entry {
   listeners: Map<LiveListener, LiveSubscriptionOptions>;
   fetchedAt: number;
+  lastAttemptAt?: number; // independent from freshness: a failed request is still an attempt
   last?: LiveDaily;
 }
 
@@ -427,13 +472,40 @@ export class LiveQuoteFeed {
       closing.set(symbol, close);
       if (now / 1000 < close + 3600 && entry.last?.taiwanRange?.asOf !== close) closeSymbols.add(symbol);
     }
+    // No continuous closed-market polling. Recheck missing cash closes at three
+    // fixed milestones; a fresh official row ends the catch-up. An offline or
+    // rate-limited response cannot cause the same milestone to be retried each minute.
+    const lateIndices = new Set<string>();
+    for (const [symbol, entry] of this.entries) {
+      const venue = symbol === '^TWOII' ? 'TW' : symbol === '^AXJO' ? 'AU' : asianCashVenue(symbol)?.[0];
+      if (!venue) continue;
+      const day = venue === 'TW' ? calendarDate(now / 1000, getMarketProfile(symbol)) : foreignIndexPrintDate(symbol, { asOf: now / 1000 });
+      const session = day ? this.calendar.sessionForDate(venue, day) : undefined;
+      if (!session || !day) continue;
+      const last = entry.last;
+      const print = last?.asiaCashDaily;
+      const au = last?.sydneyObservation;
+      const bar = last?.bars.at(-1);
+      const settled = last?.officialTpexCloseDay === day ||
+        (venue === 'TW' && last?.quote?.dataState === 'live' && last.quote.asOf === session.close) ||
+        (print && last && print.time <= last.retrievedAt && print.day === day && print.time >= session.close + (venue === 'HK' ? 480 : 0) &&
+          (venue !== 'HK' || last.retrievedAt >= session.close + 600)) ||
+        (venue === 'AU' && last && au?.asOf && au.asOf <= last.retrievedAt && last.retrievedAt >= session.close + 900 &&
+          au.regular && au.sydneyCashIndex?.price && bar &&
+          foreignIndexPrintDate(symbol, au) === day && au.asOf >= Math.max(au.regular.end, session.close + (session.earlyClose ? 60 : 660)) &&
+          au.sydneyCashIndex.rawDailyTimes.includes(bar.time) && Math.abs(au.sydneyCashIndex.price - bar.close) < 0.005);
+      if (!settled && [15, 90, 240].some(minutes => {
+        const at = (session.close + minutes * 60) * 1000;
+        return Math.max(entry.lastAttemptAt ?? 0, entry.fetchedAt) < at && at <= now;
+      })) lateIndices.add(symbol);
+    }
     const due = [...this.entries].filter(([symbol, entry]) =>
       now - entry.fetchedAt >= FRESH_MS &&
-      // Opening still reads the last close once. Known closed sessions never
-      // retry periodically, including an unsuccessful first quote request.
-      (!periodic || !this.loadCalendar || liveCalendarOpen(this.calendar, symbol, now) !== false || closeSymbols.has(symbol)) &&
+      // Opening still reads the last close once. Closed sessions retry only for
+      // an explicitly pending settlement or one of the dated milestones above.
+      (!periodic || !this.loadCalendar || liveCalendarOpen(this.calendar, symbol, now) !== false || closeSymbols.has(symbol) || lateIndices.has(symbol)) &&
       (!entry.fetchedAt || (this.refreshRequested && now - entry.fetchedAt >= (this.minimumInterval(entry) > LIVE_INTERVAL_MS
-        ? Math.max(this.minimumInterval(entry), this.interval - 5000) : this.interval - 5000) && (this.inSession(symbol, now) || closeSymbols.has(symbol)))))
+        ? Math.max(this.minimumInterval(entry), this.interval - 5000) : this.interval - 5000) && (this.inSession(symbol, now) || closeSymbols.has(symbol) || lateIndices.has(symbol)))))
       .map(([symbol]) => symbol);
     let failed = false;
     for (let i = 0; i < due.length; i += MAX_BATCH) {
@@ -441,7 +513,7 @@ export class LiveQuoteFeed {
       const batch = due.slice(i, i + MAX_BATCH);
       for (const symbol of batch) {
         const entry = this.entries.get(symbol);
-        if (entry) entry.fetchedAt = now;
+        if (entry) entry.fetchedAt = entry.lastAttemptAt = now;
       }
       const controller = new AbortController();
       const signal = lifetime ? AbortSignal.any([controller.signal, lifetime]) : controller.signal;

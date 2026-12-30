@@ -165,19 +165,20 @@ export function usesAsiaClose(symbol: string): boolean {
 /** Select price and day return as a pair only when the source proves a final same-session print. */
 export const usesWorldIndexClose = (symbol: string) => usesAsiaClose(symbol) || usesWesternClose(symbol);
 
-export function worldClosedIndexQuote(symbol: string, minimumDay: string | null, live: LiveDaily | undefined, now = Date.now() / 1000) {
+export function worldClosedIndexQuote(symbol: string, minimumDay: string | null, live: LiveDaily | undefined, now = Date.now() / 1000,
+  calendar: Pick<MarketCalendarStore, 'sessionForDate' | 'recentSessions'> = marketCalendar) {
   if (usesWesternClose(symbol) && live) {
-    const western = worldWesternClose(symbol, live, now);
+    const western = worldWesternClose(symbol, live, now, calendar);
     return western && (!minimumDay || western.day >= minimumDay) ? western : null;
   }
   const quote = live?.quote;
-  if (!usesAsiaClose(symbol) || !quote || !live || quote.symbol !== symbol || quote.dataState === 'simulated' ||
-      !Number.isFinite(new Date(live.retrievedAt * 1000).getTime()) || !Number.isFinite(quote.asOf) || quote.asOf <= 0 ||
+  if (!usesAsiaClose(symbol) || !quote || !live || live.symbol !== symbol || quote.symbol !== symbol || quote.dataState === 'simulated' ||
+      !Number.isFinite(new Date(live.retrievedAt * 1000).getTime()) || live.retrievedAt > now || !Number.isFinite(quote.asOf) || quote.asOf <= 0 ||
       quote.asOf > live.retrievedAt || quote.asOf > now || !Number.isFinite(new Date(quote.asOf * 1000).getTime()) ||
       !Number.isFinite(quote.price) || quote.price <= 0 ||
       !Number.isFinite(quote.changePercent)) return null;
   const officialTpexDay = symbol === '^TWOII' ? live.officialTpexCloseDay : undefined;
-  if (officialTpexDay && (!minimumDay || officialTpexDay >= minimumDay)) {
+  if (officialTpexDay && officialTpexDay === calendarDate(quote.asOf, getMarketProfile(symbol)) && (!minimumDay || officialTpexDay >= minimumDay)) {
     return { day: officialTpexDay, last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${officialTpexDay}`,
       asOf: quote.asOf, retrievedAt: live.retrievedAt, sourceDayOnly: true };
   }
@@ -191,9 +192,25 @@ export function worldClosedIndexQuote(symbol: string, minimumDay: string | null,
   } else {
     const observation = quote.indexObservation;
     const regular = observation?.regular;
-    if (!regular || observation.asOf !== quote.asOf || quote.asOf < regular.end || quote.asOf > regular.end + 900) return null;
+    if (!observation || observation.asOf !== quote.asOf) return null;
     day = foreignIndexPrintDate(symbol, observation);
-    if (day !== foreignIndexPrintDate(symbol, { asOf: regular.end })) return null;
+    if (!day) return null;
+    const native = live.asiaCashDaily;
+    // Yahoo may roll currentTradingPeriod to tomorrow or timestamp the official
+    // final print more than 15 minutes after the auction. Only extend the old
+    // window with an independently matching, native daily row for this cash index.
+    const venue = symbol === '^N225' ? 'JP' : symbol === '^KS11' ? 'KR' : symbol === '^HSI' ? 'HK' : null;
+    const session = venue ? calendar.sessionForDate(venue, day) : undefined;
+    if (session === null) return null; // a known holiday
+    const sourceEnd = regular && day === foreignIndexPrintDate(symbol, { asOf: regular.end }) ? regular.end : undefined;
+    const end = Math.max(session?.close ?? 0, sourceEnd ?? 0);
+    if (!end || quote.asOf < end) return null; // delayed intraday trades remain intraday
+    const nativeFinal = native && venue === native.market && native.day === day &&
+      native.time === quote.asOf && native.price === quote.price;
+    // HKEX's closing auction matches at a random moment 8–10 minutes after the
+    // regular session (including half days). An earlier auction indication is not final.
+    if (venue === 'HK' && session && (quote.asOf < session.close + 480 || live.retrievedAt < session.close + 600)) return null;
+    if (!nativeFinal && (!sourceEnd || quote.asOf > sourceEnd + 900)) return null;
   }
   if (!day || (minimumDay && day < minimumDay)) return null;
   return { day, last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${day}`, asOf: quote.asOf, retrievedAt: live.retrievedAt };

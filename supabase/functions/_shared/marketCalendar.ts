@@ -3,11 +3,14 @@ import { sessionDate, type MarketProfile } from './marketProfile.ts';
 export interface CalendarSession { open: number; close: number; earlyClose: boolean }
 export interface MarketCalendar {
   version: 1; generatedAt: string; validFrom: string; validTo: string;
-  markets: Record<'TW' | 'US', CalendarPart> & { AU?: CalendarPart };
+  markets: Record<'TW' | 'US', CalendarPart> & Partial<Record<OptionalMarket, CalendarPart>>;
 }
 interface CalendarPart { timezone: string; sessions: Record<string, CalendarSession> }
-type CalendarMarket = 'TW' | 'US' | 'AU';
-const zones = { TW: 'Asia/Taipei', US: 'America/New_York', AU: 'Australia/Sydney' } as const;
+const optionalMarkets = ['AU', 'JP', 'KR', 'HK'] as const;
+type OptionalMarket = (typeof optionalMarkets)[number];
+type CalendarMarket = 'TW' | 'US' | OptionalMarket;
+const zones = { TW: 'Asia/Taipei', US: 'America/New_York', AU: 'Australia/Sydney',
+  JP: 'Asia/Tokyo', KR: 'Asia/Seoul', HK: 'Asia/Hong_Kong' } as const;
 function validDate(value: unknown): value is string {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
     && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
@@ -34,14 +37,13 @@ export function parseMarketCalendar(value: unknown): MarketCalendar | null {
     return true;
   };
   if (!validPart('TW') || !validPart('US')) return null;
-  // The optional Australian schedule must not turn an older or malformed AU feed
-  // into a holiday (or disable the independently validated TW and US schedules).
-  if (doc.markets.AU !== undefined && !validPart('AU')) {
-    const markets = { ...doc.markets };
-    delete markets.AU;
-    return { ...doc, markets } as MarketCalendar;
+  // Validate independently: an older calendar may lack an overseas venue. Invalid
+  // optional data means "unknown", never "holiday", and cannot disable the other markets.
+  const markets = { ...doc.markets };
+  for (const market of optionalMarkets) {
+    if (markets[market] !== undefined && !validPart(market)) delete markets[market];
   }
-  return doc as MarketCalendar;
+  return { ...doc, markets } as MarketCalendar;
 }
 
 export interface MarketCalendarOptions { fetcher?: typeof fetch; url: string | (() => string); timeoutMs?: number }
