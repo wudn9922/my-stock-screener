@@ -63,7 +63,7 @@ export function PrincipalSummary({ account, metrics, initialize, confirmBoundary
         <div><dt>帳戶總值</dt><dd>{money(metrics.total)}</dd></div>
         <div><dt>{name}</dt><dd>{money(metrics.principal)}</dd></div>
         <div><dt>現金</dt><dd>{money(metrics.cash)}</dd></div>
-        { (metrics.ledgerStatus !== 'unlinked' || metrics.realized !== null) && <div><dt>已實現損益{metrics.ledgerStatus==='unlinked' ? '（手動記錄）' : ''}</dt><dd>{money(metrics.realized)}</dd></div>}
+        { (metrics.ledgerStatus !== 'unlinked' || metrics.realized !== null) && <div><dt>已實現損益{metrics.ledgerStatus==='unlinked' ? '（手動記錄）' : ''}</dt><dd>{metrics.ledgerStatus==='unlinked' && metrics.realized!==null && Number(metrics.realized)>0 ? '+' : ''}{money(metrics.realized)}</dd></div>}
         <div><dt>持股比重</dt><dd>{percent(metrics.weight)}</dd></div>
       </dl>
       {setTotal && typedCash && Number(typedCash) > 0 && <CashWasTotal amount={typedCash} disabled={disabled} onConfirm={setTotal} />}

@@ -953,7 +953,10 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             : accountPrincipal(selected.account, rowsOf(selected.account.id), pendingAccounts,cashLedgers.get(selected.account.id),evaluated)?.cash)}
           manualCash={!draft && !initial && selected?.account.kind !== 'crypto-exchange'
             && !!(selected?.account.principal || selected && shared?.sharing.includes(selected))
-            && !statementLinked && !!selected && !cashLedgers.has(selected.account.id)}
+            && !statementLinked && !!selected}
+          saleDisabledReason={statementLinked || selected && cashLedgers.has(selected.account.id)
+            ? '此帳戶按券商成交記錄計算；匯入僅修正庫存，不重複計入賣款。'
+            : '未設定獨立本金或屬於加密資產帳戶；這次只更新庫存，不記入手動賣款。'}
           canRecordSales={!!selected?.account.principal && importRevision === selected.revision
             && !selected.holdings.some(h => h.source==='api') && !statementLinked && !cashLedgers.has(selected.account.id)}
           onCancel={() => {

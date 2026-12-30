@@ -26,10 +26,11 @@ interface Props {
   /** A funded manual account has no broker statement to settle a sale. */
   manualCash?: boolean;
   canRecordSales?: boolean;
+  saleDisabledReason?: string;
   onCancel: () => void;
   onSave: (account: HoldingAccount, holdings: Holding[], sales: ImportSale[]) => Promise<void>;
 }
-export function ImportHoldings({ account, directory, initial, previous = [], closes = {}, availableCash, manualCash = false, canRecordSales = false, onCancel, onSave }: Props) {
+export function ImportHoldings({ account, directory, initial, previous = [], closes = {}, availableCash, manualCash = false, canRecordSales = false, saleDisabledReason, onCancel, onSave }: Props) {
   const section = useRef<HTMLElement>(null);
   useEffect(() => { section.current?.scrollIntoView?.({ block: 'start' }); }, []);
   const [prices, setPrices] = useState<Record<string, string>>({});
@@ -319,9 +320,11 @@ export function ImportHoldings({ account, directory, initial, previous = [], clo
               </li>;
             })}</ul>
             {shortfall !== null && <p role="note">按匯入成本估算，買進金額超過可用現金 {formatAmount(shortfall)} {account.currency}，仍可匯入。</p>}
+            {!manualCash && saleDisabledReason && comparison.differences.some(c => c.kind==='減碼' || c.kind==='移除')
+              && <p role="note">{saleDisabledReason}</p>}
             {salesToBook.length > 0 && <p role="note">{canRecordSales
               ? '確認後會同時儲存庫存與賣款，扣除已釋出的持股成本，賣款不會重複計入。此損益依你確認的價格估算，未扣交易稅及手續費。'
-              : '此帳戶無法單獨記入共用資金的賣款；目前僅能修正庫存，不會另記銷售收入。'}</p>}
+              : '此帳戶的本金或券商記帳狀態尚不支援自動記入賣款；若確實賣出，請先保留舊持股及成交記錄，不要當成庫存修正。'}</p>}
           </section>}
           <div className="holdings-preview">
             {preview.rows.map((row: PreviewRow, i) => (
