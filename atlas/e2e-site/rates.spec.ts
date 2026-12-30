@@ -60,6 +60,8 @@ test('rates view renders every section without the daily report', async ({ page 
   await page.goto('./?page=rates');
   await expect(page).toHaveURL(/page=world$/);
   await expect(page.locator('.rates-key')).toHaveCount(3);
+  await expect(page.locator('.world-page-head')).toContainText('美債資料日 2026/10/09');
+  await expect(page.locator('.world-page-head')).not.toContainText('每日報告日');
   await expect(page.locator('.rates-key').first()).toContainText('%');
   for (const title of [/^利差/, /存續期間情境分析/, /長天期美債 ETF 比較/])
     await expect(card(page, title)).toBeVisible();
@@ -178,8 +180,10 @@ test('batch17 G4 keeps the daily report date distinct from the Treasury observat
   await mockRates(page, 'ok', report);
   await page.goto('./?page=world');
   const header = page.locator('.world-page-head');
-  await expect(header).toContainText('每日報告日 2026/10/12 · 美債觀測日另列');
-  await expect(header.locator('time')).toHaveAttribute('datetime', '2026-10-12');
+  await expect(header).toContainText('美債資料日 2026/10/09');
+  await expect(header.locator('time[datetime="2026-10-09"]')).toBeVisible();
+  await expect(header).toContainText('每日報告日 2026/10/12');
+  await expect(header.locator('time[datetime="2026-10-12"]')).toBeVisible();
   await expect(page.locator('.rates-meta').first()).toContainText('美國 10 年期殖利率觀測日 2026/10/09');
   if (info.project.name === 'mobile-chromium') {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -195,4 +199,24 @@ test('batch17 G4 keeps the daily report date distinct from the Treasury observat
     }
     await info.attach('group2-us-treasury-390.png', { body: png, contentType: 'image/png' });
   }
+});
+
+test('one summary request supplies both the Treasury date and cards on load and retry', async ({ page }) => {
+  await mockRates(page);
+  let calls = 0;
+  await page.route('**/my-stock-screener/report/rates.json', route => ++calls === 1
+    ? route.fulfill({ status: 503, body: 'unavailable' })
+    : route.fulfill({ contentType: 'application/json', body: ratesBody }));
+  await page.goto('./?page=world');
+  await expect(page.getByText('美債利率資料暫時無法顯示')).toBeVisible();
+  const header = page.locator('.world-page-head');
+  await expect(header).not.toContainText('美債資料日');
+  expect(calls).toBe(1);
+  await page.getByRole('button', { name: '重新載入', exact: true }).click();
+  await expect(header).toContainText('美債資料日 2026/10/09');
+  await expect(page.locator('.rates-key')).toHaveCount(3);
+  expect(calls).toBe(2);
+  await page.getByRole('group', { name: '世界頁面' }).getByRole('button', { name: '指數' }).click();
+  await expect(header).not.toContainText('美債資料日');
+  expect(calls).toBe(2);
 });

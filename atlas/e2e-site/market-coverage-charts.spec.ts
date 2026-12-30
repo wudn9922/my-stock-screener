@@ -34,7 +34,8 @@ test('world index archive restores guest period returns without replacing the da
   });
   await page.goto('./?page=world&view=indices');
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225).toContainText('資料至 2026-12-02');
+  await expect(n225.getByRole('rowheader')).toContainText('週月年報酬算到 2026-12-02');
+  await expect(n225.getByRole('rowheader').locator('time')).toHaveAttribute('datetime', '2026-12-02');
   await expect(n225.locator('.world-chart-link')).toHaveAttribute('title', /日報 2026-12-03.*道氏波段.*30、5 根日 K.*756 根/);
   await expect(n225.locator('td').first().getByText('日報 2026-12-03')).toBeVisible();
   const table = page.getByRole('region', { name: '世界指數表現' });
@@ -109,7 +110,7 @@ test('world index uses a newer archived close and one-day return with the actual
     await expect(page.getByRole('row', { name: /日經225/ })).toHaveCount(0);
   } finally { release(); }
   const n225 = page.getByRole('row', { name: /日經225/ });
-  await expect(n225).toContainText('資料至 2026-12-11');
+  await expect(n225.getByRole('rowheader')).not.toContainText(/資料至|週月年報酬算到/);
   await expect(n225.locator('td').nth(0)).toHaveText(/105\.00\s*日 K 2026-12-11$/);
   await expect(n225.locator('td').nth(1)).toHaveText('+5.00%');
   await expect(n225.locator('td').nth(2)).toHaveText('+5.00%');
