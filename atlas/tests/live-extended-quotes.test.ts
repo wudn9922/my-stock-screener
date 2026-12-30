@@ -168,6 +168,25 @@ describe('live extended request', () => {
     expect(liveExtendedUrl('https://edge.test/f?x=1', 'BRK-B')).toBe('https://edge.test/f?x=1&symbol=BRK-B&interval=1m&range=1d&events=0&prepost=1');
   });
 
+  it('only marks a checked empty session for a valid same-ticker minute response', async () => {
+    const at = Date.parse('2026-12-10T12:31:00Z');
+    const calendar = await publishedCalendar();
+    const access = new MarketProxyAccess(staticTokenSource('token-1'));
+    const meta = { hasPrePostMarketData: true, dataGranularity: '1m', exchangeTimezoneName: 'America/New_York' };
+    const receive = (raw: unknown) => fetchLiveExtendedQuote('AAPL', {
+      proxyUrl: 'https://edge.test/f', access, calendar, now: () => at, fetcher: async () => Response.json(raw),
+    });
+    const expected = { symbol: 'AAPL', retrievedAt: at / 1000, emptySessionStart: sec('2026-12-10T09:00:00Z') };
+    expect(await receive(chart([], meta))).toEqual(expected);
+    expect(await receive(chart([['2026-12-10T12:30:00Z', 150, 0]], meta))).toEqual(expected);
+    expect(await receive(chart([], { ...meta, symbol: 'NVDA' }))).toBeNull();
+    expect(await receive(chart([], { ...meta, dataGranularity: '1d' }))).toBeNull();
+    expect(await receive(chart([['2026-12-10T12:30:00Z', 150, null]], meta))).toBeNull();
+    expect(await receive(chart([['2026-12-09T16:30:00Z', 150, 75]], meta))).toBeNull();
+    const wrongShape = chart([], meta);
+    expect(await receive({ chart: { result: [{ ...wrongShape.chart.result[0], timestamp: 'not an array' }] } })).toBeNull();
+  });
+
   it('sends nothing while signed out and throws on an HTTP failure', async () => {
     const fetcher = vi.fn(async () => new Response('', { status: 502 }));
     await expect(fetchLiveExtendedQuote('AAPL', { proxyUrl: 'https://edge.test/f', fetcher, access: new MarketProxyAccess(staticTokenSource(null)) }))
