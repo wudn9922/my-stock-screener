@@ -25,8 +25,8 @@ describe('TimeChart zoom readouts', () => {
   });
 });
 describe('TimeChart price bands', () => {
-  it('re-attaches bands after the chart is rebuilt for fullYearTicks/firstTickDay', () => {
+  it('re-attaches bands after the chart is rebuilt for year labels or opt-in edge alignment', () => {
     const source = readFileSync(new URL('../src/ui/rates/TimeChart.tsx', import.meta.url), 'utf8');
-    expect(source).toContain('}, [bands, zoom, fullYearTicks, firstTickDay]);');
+    expect(source).toContain('}, [bands, zoom, fullYearTicks, firstTickDay, alignTimeAxisEdges]);');
   });
 });

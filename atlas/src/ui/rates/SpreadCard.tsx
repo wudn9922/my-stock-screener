@@ -139,6 +139,7 @@ export function SpreadCard({
             <TimeChart
               lines={lines}
               zeroLine
+              alignTimeAxisEdges
               format={(value) => fmtBp(value, false)}
               ariaLabel={`${def.label} 利差走勢（%），低於 0 為倒掛`}
               onHover={(values, time) => setHover({ value: values?.[def.key] ?? null, time })}
