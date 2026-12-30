@@ -33,6 +33,7 @@ for (const savedOnly of [false, true]) {
     await expect(card.locator('.candle-ohlc')).toContainText('O ');
     const chart = card.locator('[data-chart-identity="world:CRYPTO-BTCUSDT"]');
     await expect(chart).toHaveAttribute('data-session-calendar', 'continuous-utc');
+    await expect(chart).toContainText(/最後日K 2026\/10\/\d{2}/);
     await expect(chart.locator('canvas').first()).toBeVisible();
     await chart.getByRole('button', { name: '週K', exact: true }).click();
     await expect(chart.locator('.candle-ohlc')).toContainText('O ');

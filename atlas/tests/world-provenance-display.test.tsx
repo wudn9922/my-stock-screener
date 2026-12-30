@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Provenance } from '../src/ui/research/Common';
+import { lastDrawableDay } from '../src/ui/DrawableCandleChart';
 
 const asset = {
   methodVersion: 'research-v1' as const, source: 'ECB', sourceUrl: 'https://www.ecb.europa.eu/',
@@ -21,4 +22,12 @@ describe('world provenance presentation', () => {
     expect(formatted).toContain('資料較舊／沿用快照');
     expect(asset.asOf).toBe('2001-10-29');
   });
+});
+
+it('changes only world date separators and preserves the existing timezone on both sides of midnight', () => {
+  const instant = Date.parse('2026-12-29T23:59:00Z') / 1000;
+  expect(lastDrawableDay('world:FX-USDJPY', instant, 'UTC')).toBe('2026/12/29');
+  expect(lastDrawableDay('world:FX-USDJPY', instant, 'Asia/Taipei')).toBe('2026/12/30');
+  expect(lastDrawableDay('theme:semiconductors', instant, 'Asia/Taipei')).toBe('2026-12-30');
+  expect(lastDrawableDay('mexc:BTCUSDT', instant, 'UTC')).toBe('2026-12-29');
 });
