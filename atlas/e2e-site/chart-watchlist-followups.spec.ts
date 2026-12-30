@@ -136,11 +136,12 @@ test('financials uses the same stock tab sizing and identity-first order as the 
   await page.getByTestId('stock-tab-financials').click();
   await expect(page.locator('.fin-head')).toBeVisible();
   const tabs = page.locator('.fin-head').getByRole('navigation', { name: '個股頁面' });
-  await expect(tabs.getByRole('button')).toHaveText(['K線', '財務', '價量', '研究']);
+  await expect(tabs.getByRole('button')).toHaveText(['K線', '財務', '籌碼', '分析']);
   expect(await tabs.getByRole('button', { name: '財務', exact: true }).evaluate(measure)).toEqual(chartTabs);
   await expect(tabs.getByRole('button', { name: '財務', exact: true })).toHaveAttribute('aria-current', 'page');
   const title = page.locator('.fin-head-main');
   const period = page.locator('.fin-head').getByRole('group', { name: '期間', exact: true });
+  await page.getByTestId('financials-part-reports').click();
   await expect(period).toBeVisible();
   await expect(title.getByRole('button', { name: '切換股票' })).toBeVisible();
   await settleLayout(page);

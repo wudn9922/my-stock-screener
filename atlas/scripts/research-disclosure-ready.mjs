@@ -5,7 +5,7 @@ async function settleResearchLayout(page) {
   });
 }
 
-// The financial statement and optional Taiwan cards settle before the smoke
+// The financial statement and optional Taiwan revenue settle before the smoke
 // uses the stock navigation to open the dedicated volume view. Missing monthly
 // data is legal; the old duplicate finance disclosure must not reappear.
 export async function openVolumeForResearch(page, base, symbol) {
@@ -23,13 +23,12 @@ export async function openVolumeForResearch(page, base, symbol) {
     // also legally produce no monthly card. Wait for transport, not for a chart.
     const response = await monthly.response();
     if (response) await response.finished();
-    await page.locator('.fin-chips-section[aria-busy="false"]').waitFor({ state: 'attached' });
   }
   await settleResearchLayout(page);
   const duplicate = page.locator('.financials-page-body').locator('details.data-research > summary')
     .filter({ hasText: /價量分析|SEC 8-K/ });
   if (await duplicate.count()) throw new Error('Volume analysis or SEC radar leaked into the financials tab');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const volume = page.getByRole('region', { name: '價量', exact: true });
   await volume.waitFor();
   return volume;
@@ -49,21 +48,18 @@ async function openResearchDetails(page, details, label) {
 }
 
 export async function openSecCoverageForResearch(page) {
-  const research = page.getByRole('region', { name: '研究', exact: true });
-  const sec = research.locator('details.data-research').filter({
-    has: page.locator(':scope > summary', { hasText: 'SEC 8-K' }),
-  });
-  const note = sec.locator('details.research-note').filter({
+  const research = page.getByRole('region', { name: '公告', exact: true });
+  const note = research.locator('details.research-note').filter({
     has: page.locator(':scope > summary', { hasText: /^查詢覆蓋與申報類型$/ }),
   });
   try {
-    await openResearchDetails(page, sec, 'SEC 8-K');
+    await research.getByRole('heading', { name: 'SEC 8-K 重大事件', exact: true }).waitFor({ state: 'visible' });
     await openResearchDetails(page, note, '查詢覆蓋與申報類型');
     await note.getByText(/CIK 對應/).waitFor({ state: 'visible' });
   } catch (cause) {
     // Capture only local DOM states, never report data or request headers.
     const fields = await research.locator('details').evaluateAll(nodes => nodes
-      .filter(node => /^(SEC 8-K|查詢覆蓋與申報類型)/.test(node.querySelector(':scope > summary')?.textContent?.trim() ?? ''))
+      .filter(node => /^查詢覆蓋與申報類型/.test(node.querySelector(':scope > summary')?.textContent?.trim() ?? ''))
       .map(node => ({ title: node.querySelector(':scope > summary').textContent.trim(), open: node.open,
         hiddenAncestors: [...(function* () {
           for (let parent = node.parentElement; parent; parent = parent.parentElement) {

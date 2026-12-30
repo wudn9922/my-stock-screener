@@ -3,9 +3,9 @@ import { getMarketProfile } from '../../market-data/MarketProfile';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronLeft, Info } from 'lucide-react';
 import type { FinancialHistory, PeriodKind } from '../../fundamentals/FinancialHistory';
-import type { FinancialsDisplayMode } from '../../app/routes';
+import type { FinancialsDisplayMode, FinancialsPart } from '../../app/routes';
 import { SymbolSearch, type LocalSymbol, type SearchResult } from '../SymbolSearch';
-import { StockTabs, type StockView } from '../StockTabs';
+import { StockSubTabs, StockTabs, type StockView } from '../StockTabs';
 import { displayTicker, formatPrice, formatPercent, toneClass } from '../format';
 import { adrRatioText, type TwAdrListing } from '../../fundamentals/adrListings';
 import { issueText, revisionText } from './financialsView';
@@ -16,6 +16,8 @@ import { isLiveSymbol } from '../../market-data/LiveQuotes';
 import { quoteStatus } from '../../market-data/quoteStatus';
 import '../stockHeader.css';
 
+const PARTS = [{ id: 'overview', label: '總覽' }, { id: 'reports', label: '財報' }, { id: 'valuation', label: '估值' }] as const;
+
 export interface FinancialsHeaderProps {
   symbol: string | undefined;
   name: string | null;
@@ -25,14 +27,17 @@ export interface FinancialsHeaderProps {
   /** Futu spells US share classes with a dot (BRK.B). */
   futuSymbol: string | null;
   mode: FinancialsDisplayMode;
+  /** null: no company reports here, so no sub-pages. */
+  part: FinancialsPart | null;
+  onPart: (part: FinancialsPart) => void;
   localSymbols: readonly LocalSymbol[];
   /** Taiwan listing of the ADR being viewed: the header links to its financials. */
   homeListing?: TwAdrListing | null;
   commonActions?: ReactNode;
-  /** Returns to the chart page, optionally in its 價量／研究 view. */
+  /** Returns to the chart page, optionally in its 籌碼／分析 view. */
   onBack: (view?: StockView) => void;
   onExit: () => void;
-  /** The chart page offers 價量／研究 views (site build); otherwise only 「K線｜財務」. */
+  /** The chart page offers 籌碼／分析 views (site build); otherwise only 「K線｜財務」. */
   stockViews?: boolean;
   onKind: (kind: PeriodKind) => void;
   onMode: (mode: FinancialsDisplayMode) => void;
@@ -61,7 +66,7 @@ function useArchivedClose(symbol: string | undefined): ArchivedClose | null {
 }
 
 export function FinancialsHeader({
-  symbol, name, history, kind, showQuarterly, futuSymbol, mode, localSymbols, homeListing, commonActions, onBack, onExit, stockViews = false, onKind, onMode, onSymbol, onHomeListing,
+  symbol, name, history, kind, showQuarterly, futuSymbol, mode, part, onPart, localSymbols, homeListing, commonActions, onBack, onExit, stockViews = false, onKind, onMode, onSymbol, onHomeListing,
 }: FinancialsHeaderProps) {
   const [searching, setSearching] = useState(!symbol);
   const [qualityOpen, setQualityOpen] = useState(false);
@@ -119,7 +124,8 @@ export function FinancialsHeader({
           </div>
         )}
       </div>
-      <div className="fin-head-row">
+      {part && <div className="stock-subtabs-row"><StockSubTabs label="財務項目" testId="financials-part" items={PARTS} active={part} onSelect={onPart} /></div>}
+      {part === 'reports' && <div className="fin-head-row">
         <div className="fin-head-tools">
             {(futuSymbol || homeListing && onHomeListing) && (
               <FinancialNote label="其他財報查詢" className="fin-other-queries">
@@ -180,7 +186,7 @@ export function FinancialsHeader({
             </button>
           ))}
         </div>
-      </div>
+      </div>}
       {searching && (
         <div className="fin-search" id="fin-symbol-search">
           <SymbolSearch
@@ -194,7 +200,7 @@ export function FinancialsHeader({
           />
         </div>
       )}
-      {qualityOpen && history && (
+      {part === 'reports' && qualityOpen && history && (
         <div className="fin-quality-panel" id="fin-quality-details" role="note">
           <p>
             <b>歷史資料評級：{historyLabel}</b>

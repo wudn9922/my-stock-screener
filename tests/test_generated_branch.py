@@ -258,6 +258,44 @@ class GeneratedStorageTests(unittest.TestCase):
                 self.assertFalse((report / "tw-chips").exists())
                 self.assertTrue((report / "tw-monthly-revenue/30.json").exists())
 
+    def test_foreign_ranking_is_assembled_from_the_chip_file_and_optional(self):
+        axis = [f"2026-10-{day:02d}" for day in range(1, 8)]
+        chips = {"axes": {"foreign": {"twse": axis, "tpex": axis}}, "stocks": {
+            "2330.TW": {"foreign": {"series": [70, 70.5, None, 70.4, 71, 71.2, 71.5]}},
+            "2317.TW": {"foreign": {"series": [40, 41, 42, 43, 44, 45, None]}}, "1101.TW": {"foreign": None}}}
+        # 1101 bought 1 point a day, and was handed 7 more in a share swap on 10/04.
+        chips["stocks"]["1101.TW"] = {"foreign": {"series": [10, 11, 12, 20, 21, 22, 23]},
+                                      "largeHolders": [{"date": axis[0], "totalShares": 1000}]}
+        from scripts.research_store import MarketStore
+        with tempfile.TemporaryDirectory() as folder:
+            store = MarketStore(folder, "institutions")
+            store.put("1101.TW", {"rows": [{"date": day, "foreignExDealer": {"net": 10}} for day in axis]})
+            self.write("docs/report/research/institutions.json", json.dumps({"storage": store.save()}).encode())
+            for market in ("TW", "TWO"):
+                self.write(f"docs/report/research/institutions/{market}.json",
+                           (Path(folder) / f"institutions/{market}.json").read_bytes())
+        self.write("docs/report/tw-chips.json", json.dumps(chips).encode())
+        self.store.publish("chips")
+        self.store.publish("research")
+        out = Path(self.temp.name) / "ranking-site"
+        with redirect_stdout(io.StringIO()):
+            self.store.assemble(self.seed, self.remote("generated"), out)
+        ranking = json.loads((out / "report/tw-foreign-ranking.json").read_bytes())
+        self.assertEqual(ranking["days"]["twse"], {"asOf": axis[-1], "from": [axis[1], None, None]})
+        self.assertEqual(ranking["stocks"], {"2330.TW": {
+            "pct": 71.5, "changes": [[1.0, 3, 1], None, None], "trend": [70, 70.4, 71.5]}, "1101.TW": {
+            "pct": 23, "changes": [[5.0, 5, 0], None, None], "trend": [10, 20, 23]}})
+
+        from rankings import write_rankings
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(write_rankings(Path(folder)), 0)
+            self.assertEqual(output.getvalue(), "")
+            for broken in (b"{", b"[]", b'{"axes":{},"stocks":{}}'):
+                (Path(folder) / "tw-chips.json").write_bytes(broken)
+                self.assertEqual(write_rankings(Path(folder)), 0)
+            self.assertEqual(output.getvalue().count("::warning::No foreign ranking"), 3)
+            self.assertFalse((Path(folder) / "tw-foreign-ranking.json").exists())
+
     def test_legacy_relay_is_optional_but_cannot_be_replaced_or_reintroduced(self):
         entries = self.store.entries(self.seed)
         legacy = gb.git("hash-object", "-w", "--stdin", data=gb.RELAY_BODY).decode().strip()

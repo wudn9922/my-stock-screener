@@ -163,6 +163,9 @@ const noHorizontalScroll = (page: Page) =>
     return Math.max(document.scrollingElement!.scrollWidth - innerWidth, main.scrollWidth - main.clientWidth);
   });
 
+/** 財務 sub-pages: 總覽, 財報 and 估值 (`&part=`). */
+const openPart = (page: Page, part: 'overview' | 'reports' | 'valuation') => page.getByTestId(`financials-part-${part}`).click();
+
 /** Folded sections open on their summary line; a section that is already open is left alone. */
 async function openFold(section: Locator) {
   if (!(await section.evaluate((node) => (node as HTMLDetailsElement).open))) await section.locator(':scope > summary').click();
@@ -175,7 +178,7 @@ test('financial stock and peer controls do not supplement the directory with Tai
     fundCatalogRequests++;
     return route.continue();
   });
-  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=a');
   await page.getByRole('button', { name: '切換股票（目前 AAPL）', exact: true }).click();
   const financialSearch = page.locator('.fin-search');
   await financialSearch.getByRole('combobox').fill('0050');
@@ -201,6 +204,7 @@ test('a long financial history does not badge an EPS-only latest quarter as comp
   await expect(strip.locator('.fin-quarter-value')).toHaveText(['2.70', '—', '—', '—']);
   await strip.getByText('當季資料來源', { exact: true }).click();
   await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/06/28 · 資料來源：Yahoo');
+  await openPart(page, 'reports');
   await page.getByRole('button', { name: '歷史品質佳' }).click();
   await expect(page.locator('.fin-quality-panel')).toContainText('這項評級不代表當季欄位齊全');
 });
@@ -217,12 +221,13 @@ test('the strip identifies the prior full fiscal quarter when the latest contain
   await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2');
   const key = page.locator('.fin-key');
   await expect(key.locator('.fin-fold-summary')).toContainText('FY2025 Q2：EPS 1.76');
-  await key.locator('summary').first().click();
+  await expect(key).toHaveAttribute('open', '');
   await expect(key.locator('.fin-key-period')).toContainText('FY2025 Q2 最近完整季度');
   await expect(strip).not.toContainText('本季缺');
   await expect(strip.locator('.fin-quarter-value').first()).toHaveText('1.76');
   await strip.getByText('當季資料來源', { exact: true }).click();
   await expect(strip.locator('.fin-explanation-content p')).toHaveText('期末日 2025/03/29 · 資料來源：Yahoo');
+  await openPart(page, 'reports');
   await page.getByRole('button', { name: '歷史品質佳' }).click();
   await expect(page.locator('.fin-quality-panel')).toContainText('這項評級不代表當季欄位齊全');
 });
@@ -254,9 +259,14 @@ test('financial controls stay compact and the header scrolls away from the figur
   await expect(head.locator('.fin-head-row .fin-quality')).toBeVisible();
   await expect(head.locator('.fin-head-main').getByRole('button', { name: '切換股票' })).toBeVisible();
   await settleLayout(page);
-  const bounds = await head.boundingBox();
+  const heights = await head.evaluate(node => {
+    const parts = node.querySelector('.stock-subtabs-row')!.getBoundingClientRect().height;
+    return { parts, rest: node.getBoundingClientRect().height - parts };
+  });
   // On phones the title, stock tabs and period controls occupy three rows, raising the measured maximum to 149 px.
-  expect(bounds!.height).toBeLessThanOrEqual(149);
+  // The 總覽／財報／估值 row comes on top of that and stays a single row of buttons.
+  expect(heights.rest).toBeLessThanOrEqual(149);
+  expect(heights.parts).toBeLessThanOrEqual(64);
   if (page.viewportSize()!.width <= 767) {
     const original = page.viewportSize()!;
     const toolbar = head.locator('.fin-head-row');
@@ -271,6 +281,7 @@ test('financial controls stay compact and the header scrolls away from the figur
         const controls = [...row.querySelectorAll(':scope > .segmented, .fin-quality, .fin-other-queries > summary')];
         return {
           rowHeight: bounds.height,
+          partsHeight: row.closest('.fin-head')!.querySelector('.stock-subtabs-row')!.getBoundingClientRect().height,
           headHeight: row.closest('.fin-head')!.getBoundingClientRect().height,
           allInside: controls.every(control => {
             const box = control.getBoundingClientRect();
@@ -281,7 +292,8 @@ test('financial controls stay compact and the header scrolls away from the figur
         };
       });
       expect(geometry.rowHeight).toBeLessThanOrEqual(52);
-      expect(geometry.headHeight).toBeLessThanOrEqual(149);
+      expect(geometry.headHeight - geometry.partsHeight).toBeLessThanOrEqual(149);
+      expect(geometry.partsHeight).toBeLessThanOrEqual(64);
       expect(geometry.allInside).toBe(true);
     }
     await page.evaluate(() => document.documentElement.style.removeProperty('font-size'));
@@ -380,7 +392,6 @@ test('US financials retain quarterly figures and safe web and app links', async 
   await page.goto('./?page=financials&symbol=AAPL&p=q');
   await expect(page).toHaveURL(/page=financials&symbol=AAPL&p=q$/);
   await expect(page.getByRole('group', { name: '期間' })).toHaveCount(1);
-  await expect(page.locator('.fin-quarter')).toHaveCount(1);
   const growth = page.locator('.fin-card[data-group="growth"]');
   await expect(growth.locator('.fin-bar')).toHaveCount(15);
   await page.locator('.fin-other-queries > summary').click();
@@ -393,9 +404,12 @@ test('US financials retain quarterly figures and safe web and app links', async 
   expect(await appLink.getAttribute('target')).toBeNull();
   await expect(page.locator('.financials-page a[href^="https://www.futunn.com/"]')).toHaveCount(1);
   await expect(page.locator('.financials-page a[href^="ftnn://"]')).toHaveCount(1);
+  await openPart(page, 'overview');
+  await expect(page.locator('.fin-quarter')).toHaveCount(1);
 
   await page.goto('./?page=financials&symbol=BRK.B');
   await expect(page.locator('.fin-quarter')).toBeVisible();
+  await openPart(page, 'reports');
   await page.locator('.fin-other-queries > summary').click();
   await expect(page.getByRole('link', { name: '在富途網頁查看財報', exact: true })).toHaveAttribute(
     'href',
@@ -405,6 +419,7 @@ test('US financials retain quarterly figures and safe web and app links', async 
 
   await page.goto('./?page=financials&symbol=BRK-B');
   await expect(page.locator('.fin-quarter')).toBeVisible();
+  await openPart(page, 'reports');
   await page.locator('.fin-other-queries > summary').click();
   await expect(page.getByRole('link', { name: '在富途網頁查看財報', exact: true })).toHaveAttribute(
     'href',
@@ -415,7 +430,7 @@ test('US financials retain quarterly figures and safe web and app links', async 
 
 test('Taiwan quarterly view keeps sparse labels and trailing-four-quarter ROE', async ({ page }) => {
   await mockFinancials(page, {}, { '2330.TW': syntheticTaiwan60 });
-  await page.goto('./?page=financials&symbol=2330.TW');
+  await page.goto('./?page=financials&symbol=2330.TW&part=reports');
   await page.getByRole('group', { name: '期間' }).getByRole('button', { name: '季度' }).click();
   await expect(page).toHaveURL(/page=financials&symbol=2330\.TW&p=q/);
   const growth = page.locator('.fin-card[data-group="growth"]');
@@ -431,11 +446,12 @@ test('missing annual EPS stays as a dash when quarterly EPS exists', async ({ pa
   await mockFinancials(page, {}, { AAPL: annualEpsMissing });
   await page.goto('./?page=financials&symbol=AAPL&p=a');
   await expect(page.getByRole('group', { name: '期間' })).toHaveCount(1);
-  await expect(page.locator('.fin-quarter')).toHaveCount(1);
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   const epsRow = page.locator('.fin-table tbody tr').filter({ hasText: /^EPS/ });
   await expect(epsRow.locator('.fin-cell-value')).toHaveCount(10);
   await expect(epsRow.locator('.fin-cell-value')).toHaveText(Array(10).fill('—'));
+  await openPart(page, 'overview');
+  await expect(page.locator('.fin-quarter')).toHaveCount(1);
   const keyMetrics = page.locator('.fin-key');
   await openFold(keyMetrics);
   await expect(keyMetrics.locator('.fin-key-tile').nth(3).locator('.fin-key-value')).toHaveText('—');
@@ -445,9 +461,10 @@ test('US quarterly-only files remain available when annual figures are absent', 
   await mockFinancials(page, {}, { AAPL: noAnnualRows });
   await page.goto('./?page=financials&symbol=AAPL&p=q');
   await expect(page.getByRole('group', { name: '期間' })).toHaveCount(1);
-  await expect(page.locator('.fin-quarter')).toBeVisible();
   await expect(page.locator('.fin-card[data-group="growth"] .fin-bar')).toHaveCount(15);
   await expect(page.locator('.fin-depth')).toContainText('15 季');
+  await openPart(page, 'overview');
+  await expect(page.locator('.fin-quarter')).toBeVisible();
 });
 
 test('US annual EPS marked as quarter-summed is hidden from statements and P/E', async ({ page }) => {
@@ -457,6 +474,7 @@ test('US annual EPS marked as quarter-summed is hidden from statements and P/E',
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   const epsRow = page.locator('.fin-table tbody tr').filter({ hasText: /^EPS/ });
   await expect(epsRow.locator('.fin-cell-value')).toHaveText(Array(10).fill('—'));
+  await openPart(page, 'valuation');
   const river = page.locator('.pe-river');
   await openFold(river);
   // The annual flag cannot suppress independently usable single-quarter filings. A leaked
@@ -471,7 +489,7 @@ test('US quarter-summed annual EPS cannot supply a P/E fallback without usable q
   file.quarterly.values.epsBasic.fill(null);
   await mockMarketLogin(page);
   await mockFinancials(page, {}, { AAPL: JSON.stringify(file) });
-  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=a');
   const river = page.locator('.pe-river');
   await openFold(river);
   await expect(river).toHaveAttribute('data-state', 'unavailable');
@@ -511,13 +529,14 @@ test('tracked US file exposes all annual periods and retains the quarterly optio
   await page.goto('./?page=financials&symbol=AAPL&p=a');
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   await expect(page.getByRole('group', { name: '期間' })).toHaveCount(1);
-  await expect(page.locator('.fin-quarter')).toHaveCount(1);
   const table = page.locator('.fin-table');
   const annualHeaders = table.locator('thead th');
   expect(await annualHeaders.count()).toBeGreaterThanOrEqual(16);
   await annualHeaders.nth(15).scrollIntoViewIfNeeded();
   await expect(annualHeaders.nth(15)).toContainText(/^FY\d{4}/);
   await expect(page.locator('.fin-table-note')).toContainText('所有已取得期別');
+  await openPart(page, 'overview');
+  await expect(page.locator('.fin-quarter')).toHaveCount(1);
 });
 
 test('SEC actual period end is the displayed fiscal date without the aligned NVDA FY2026 date', async ({ page }) => {
@@ -542,10 +561,11 @@ test('NVDA FY2027 Q3 uses October 25 in its headline and statement without chang
   };
   await page.clock.setFixedTime(new Date('2026-12-16T02:18:00Z'));
   await mockFinancials(page, {}, { NVDA: JSON.stringify(report) });
-  await page.goto('./?page=financials&symbol=NVDA&p=q');
+  await page.goto('./?page=financials&symbol=NVDA&part=overview&p=q');
   const strip = page.getByRole('region', { name: '當季財報' });
   await expect(strip).toContainText('FY2027 Q3');
   await expect(strip).toContainText('2026/10/25');
+  await openPart(page, 'reports');
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   const header = page.getByRole('columnheader', { name: /^FY27 Q3\b/ });
   await expect(header.getByTitle('SEC 申報的實際期末日')).toHaveText('2026/10/25');
@@ -608,7 +628,7 @@ test('bank, loss-maker, Taiwan and short-history files', async ({ page }) => {
   await tax.getByRole('button', { name: '有效稅率', exact: true }).click();
   await expect(tax.locator('.fin-chips')).toContainText('異常');
 
-  await page.goto('./?page=financials&symbol=2330.TW');
+  await page.goto('./?page=financials&symbol=2330.TW&part=reports');
   await expect(page.locator('.fin-title')).toContainText('台積電');
   await page.locator('.fin-card[data-group="growth"]').getByRole('button', { name: '營收', exact: true }).click();
   await expect(page.locator('.fin-card[data-group="growth"] .fin-chart-title')).toContainText('兆元');
@@ -631,7 +651,7 @@ test('missing, garbled and index symbols', async ({ page }) => {
   await page.goto('./?page=financials&symbol=AAPL&p=a');
   await expect(page.getByText('財報資料無法辨識', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '重新載入' })).toBeVisible();
-  await page.goto('./?page=financials&symbol=%5EGSPC');
+  await page.goto('./?page=financials&symbol=%5EGSPC&part=reports');
   await expect(page.getByText('沒有個股財報', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: '在富途網頁查看財報' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: '在富途 App 開啟' })).toHaveCount(0);
@@ -676,9 +696,11 @@ test('retry is one-shot for its symbol, even if the user leaves before the respo
   }
   await settleLayout(page);
   await expect(page.locator('.fin-title')).toContainText('AAPL');
+  await openPart(page, 'reports');
   await page.locator('.fin-quality').click();
   await expect(page.locator('.fin-quality-panel')).toBeVisible();
   await pick('NVDA');
+  await openPart(page, 'overview');
   await expect(page.locator('.fin-quarter')).toBeVisible();
   expect(nvdaRequests).toBe(2);
 });
@@ -703,9 +725,10 @@ test('Taiwan financials retain the quarterly controls and do not show a Futu lin
   await page.goto('./?page=financials&symbol=2330.TW&p=q');
   const period = page.getByRole('group', { name: '期間' });
   await expect(period.getByRole('button', { name: '季度' })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('.fin-quarter')).toBeVisible();
   await expect(page.getByRole('link', { name: '在富途網頁查看財報' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: '在富途 App 開啟' })).toHaveCount(0);
+  await openPart(page, 'overview');
+  await expect(page.locator('.fin-quarter')).toBeVisible();
 });
 
 test('Taiwan statement table choices have shareable URLs and survive reloads and a new session', async ({ page, isolatedContext }) => {
@@ -843,8 +866,8 @@ test('[PR419] legacy and invalid parameters fall back without overriding an expl
   await expect(page.getByRole('group', { name: '報表' }).getByRole('button', { name: '損益表', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('region', { name: '損益表數字表，可左右捲動' })).toBeVisible();
   await settleLayout(page);
-  await page.goto('./?page=financials&symbol=2330.TW&p=invalid&view=invalid&statement=unknown');
-  await expect(page).toHaveURL(/page=financials&symbol=2330\.TW$/);
+  await page.goto('./?page=financials&symbol=2330.TW&part=reports&p=invalid&view=invalid&statement=unknown');
+  await expect(page).toHaveURL(/page=financials&symbol=2330\.TW&part=reports$/);
   await expect(display.getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('group', { name: '期間' }).getByRole('button', { name: '年度', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(growthChart).toBeVisible();
@@ -919,6 +942,7 @@ test('K線｜財務 keeps the symbol, timeframe and quarterly selection', async 
   await expect(page).toHaveURL(/page=financials&symbol=AAPL&tf=1W$/);
   await expect(page.locator('.fin-title')).toContainText('AAPL');
   await expect(financialsTab).toHaveAttribute('aria-current', 'page');
+  await openPart(page, 'reports');
   await expect(page.getByRole('group', { name: '期間' })).toHaveCount(1);
   await page.goto('./?page=financials&symbol=AAPL&tf=1W&p=q');
   await expect(page).toHaveURL(/page=financials&symbol=AAPL&tf=1W&p=q$/);
@@ -932,13 +956,14 @@ test('K線｜財務 keeps the symbol, timeframe and quarterly selection', async 
   await stockTabs(page).getByRole('button', { name: '財務', exact: true }).click();
   await expect(page).toHaveURL(/page=financials&symbol=AAPL&tf=1W&p=q$/);
   await expect(page.getByRole('group', { name: '期間' })).toHaveCount(1);
+  await openPart(page, 'overview');
   await expect(page.locator('.fin-quarter')).toHaveCount(1);
   expect(errors).toEqual([]);
 });
 
 test('key metrics card: seven tiles on the newest period, with YoY and eight mini bars', async ({ page }) => {
   await mockFinancials(page, {}, { AAPL: stableAAPL2025 });
-  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  await page.goto('./?page=financials&symbol=AAPL&part=overview&p=a');
   const key = page.locator('.fin-key');
   await openFold(key);
   await expect(key.locator('.fin-key-tile')).toHaveCount(7);
@@ -970,7 +995,7 @@ test('key metrics card: seven tiles on the newest period, with YoY and eight min
 
 test('key metrics: a bank shows gross profit as not applicable, not as a number', async ({ page }) => {
   await mockFinancials(page);
-  await page.goto('./?page=financials&symbol=JPM&p=a');
+  await page.goto('./?page=financials&symbol=JPM&part=overview&p=a');
   const gross = page.locator('.fin-key-tile').filter({ hasText: '毛利' }).filter({ hasNotText: '毛利率' });
   await expect(gross.locator('.fin-key-reason')).toContainText('不適用（金融業不計毛利）');
   await expect(gross.locator('.fin-key-value')).toHaveText('—');
@@ -1002,6 +1027,8 @@ test('YoY line over money and EPS bars only, and the chart range follows the fil
   await growth.locator('.fin-bar').nth(0).click();
   await expect(growth.locator('.fin-detail')).toContainText('YoY');
   await expect(page.getByRole('group', { name: '期間' })).toHaveCount(1);
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+  await openPart(page, 'overview');
   await expect(page.locator('.fin-quarter')).toHaveCount(1);
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 });
@@ -1045,7 +1072,7 @@ test('financial bar charts independently zoom and move through their full histor
 
 test('a short file disables the ranges it cannot fill', async ({ page }) => {
   await mockFinancials(page);
-  await page.goto('./?page=financials&symbol=2330.TW');
+  await page.goto('./?page=financials&symbol=2330.TW&part=reports');
   const range = page.getByRole('group', { name: '圖表區間' });
   await expect(range.getByRole('button', { name: '5年', exact: true })).toBeDisabled();
   await expect(range.getByRole('button', { name: '10年', exact: true })).toBeDisabled();
@@ -1117,8 +1144,11 @@ test('foreign file with EPS on the ADR basis: the basis note replaces the per-or
   await page.goto('./?page=financials&symbol=TSM&p=a');
   const notes = page.locator('.fin-notes');
   await expect(notes).toContainText('EPS 以每單位 ADR 計（1 ADR ＝ 5 股普通股，由 SEC 每股數字換算）');
-  await expect(page.locator('.pe-river')).toHaveAttribute('data-state', 'unavailable');
   await expect(notes).not.toContainText('EPS 為每普通股');
+  await expect(page.locator('.financials-page')).not.toContainText('EPS 為每普通股');
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+  await openPart(page, 'valuation');
+  await expect(page.locator('.pe-river')).toHaveAttribute('data-state', 'unavailable');
   await expect(page.locator('.financials-page')).not.toContainText('EPS 為每普通股');
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   expect(errors).toEqual([]);
@@ -1132,12 +1162,13 @@ test('same FY2026 Q3 EPS keeps its own denominator on both the quarter strip and
     quarterly: { ...tw.quarterly, src: ['sec'], values: { ...tw.quarterly.values, epsDiluted: [147] } } };
   await mockFinancials(page, {}, { TSM: JSON.stringify(adr), '2330.TW': JSON.stringify(tw) });
   for (const [symbol, value, unit] of [['TSM', '147', '元／ADR'], ['2330.TW', '29.4', '元／普通股']]) {
-    await page.goto(`./?page=financials&symbol=${symbol}&p=q`);
+    await page.goto(`./?page=financials&symbol=${symbol}&part=overview&p=q`);
     const strip = page.getByRole('region', { name: '當季財報' });
     await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2026 Q3');
     const cell = strip.locator('.fin-quarter-cell').first();
     await expect(cell.locator('.fin-quarter-label')).toHaveText(`EPS·${unit}`);
     await expect(cell.locator('.fin-quarter-value')).toHaveText(value!);
+    await openPart(page, 'reports');
     const growth = page.locator('[data-group="growth"]');
     await growth.getByRole('button', { name: 'EPS', exact: true }).click();
     await expect(growth.locator('.fin-headline .fin-big')).toHaveText(value!);
@@ -1153,7 +1184,6 @@ test('layout: annual growth (EPS first) and profitability (ratios first), then f
   await mockFinancials(page, {}, { AAPL: stableAAPL2025 });
   await page.goto('./?page=financials&symbol=AAPL&p=a');
   await expect(page.getByRole('group', { name: '期間' })).toHaveCount(1);
-  await expect(page.locator('.fin-quarter')).toHaveCount(1);
 
   // Sample one layout frame so entrance animations cannot move between reads.
   await settleLayout(page);
@@ -1180,29 +1210,46 @@ test('layout: annual growth (EPS first) and profitability (ratios first), then f
   ]);
 
   // Folded by default, each with a one-line summary in its head.
-  for (const selector of [
-    '.fin-key',
-    '.fin-sumfold',
-    '.pe-river',
-    '.fin-card[data-group="nonOperating"]',
-    '.fin-card[data-group="cashFlow"]',
-    '.fin-card[data-group="returns"]',
-    '.fin-card[data-group="strength"]',
-  ]) {
+  const expectFolded = async (selector: string) => {
     const section = page.locator(selector);
     await expect(section).not.toHaveAttribute('open', '');
     await expect(section.locator('.fin-fold-summary')).not.toHaveText('');
-  }
-  await expect(page.locator('.fin-key .fin-fold-summary')).toContainText('FY2025');
+  };
+  for (const group of ['nonOperating', 'cashFlow', 'returns', 'strength']) await expectFolded(`.fin-card[data-group="${group}"]`);
 
   // Opening a folded section shows its content; closing it folds the content away again.
+  const cash = page.locator('.fin-card[data-group="cashFlow"]');
+  await openFold(cash);
+  await expect(cash.locator('.fin-tabs')).toBeVisible();
+  await cash.locator(':scope > summary').click();
+  await expect(cash).not.toHaveAttribute('open', '');
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+  await page.screenshot({ path: info.outputPath(`financials-layout-${info.project.name}.png`), fullPage: true });
+
+  await openPart(page, 'valuation');
+  await expectFolded('[data-group="conservative-pe"]');
+  await expectFolded('.pe-river');
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+
+  // 總覽 starts with the quarter strip; the key metrics and the summary under it are already open and still fold.
+  await openPart(page, 'overview');
+  await expect(page.locator('.fin-quarter')).toHaveCount(1);
+  for (const selector of ['.fin-key', '.fin-sumfold']) {
+    await expect(page.locator(selector)).toHaveAttribute('open', '');
+    await expect(page.locator(selector).locator('.fin-fold-summary')).not.toHaveText('');
+  }
+  await settleLayout(page);
+  const overview = await page.evaluate(() =>
+    ['.fin-quarter', '.fin-key', '.fin-sumfold'].map((query) => document.querySelector(query)!.getBoundingClientRect().top));
+  expect(overview[0]).toBeLessThan(overview[1]!);
+  expect(overview[1]).toBeLessThanOrEqual(overview[2]!);
   const key = page.locator('.fin-key');
-  await openFold(key);
+  await expect(key.locator('.fin-fold-summary')).toContainText('FY2025');
   await expect(key.locator('.fin-key-tile')).toHaveCount(7);
   await key.locator(':scope > summary').click();
   await expect(key).not.toHaveAttribute('open', '');
+  await expect(key.locator('.fin-key-tile').first()).toBeHidden();
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
-  await page.screenshot({ path: info.outputPath(`financials-layout-${info.project.name}.png`), fullPage: true });
   expect(errors).toEqual([]);
 });
 
@@ -1340,7 +1387,7 @@ test('conservative PE explains eligibility and both inertia calculations at 390p
   await page.setViewportSize({ width: 390, height: 844 });
   await mockMarketLogin(page);
   await mockFinancials(page, {}, { AAPL: conservativePeFinancials() });
-  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=a');
   const section = page.locator('[data-group="conservative-pe"]');
   await expect(section).toContainText('符合適用條件');
   await openFold(section);
@@ -1359,7 +1406,7 @@ test('conservative PE names the five-year growth rule and lists both unmet condi
   await mockMarketLogin(page);
   const files = { AAPL: conservativePeFinancials([6, 7, 8, 9, 10]) };
   await mockFinancials(page, {}, files);
-  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=a');
   const section = page.locator('[data-group="conservative-pe"]');
   await expect(section).toContainText('符合適用條件');
   await openFold(section);
@@ -1392,7 +1439,7 @@ test('AI conservative PE keeps a source-linked unquantified narrative when the e
       cap: 0.15, corroborates: false }],
   };
   await page.route('**/report/conservative-pe/AAPL.json', route => route.fulfill({ json: report }));
-  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=a');
   const card = page.locator('[data-group="conservative-pe"]');
   await openFold(card);
   const panel = card.getByRole('region', { name: '市場擔憂情境' });
@@ -1423,7 +1470,7 @@ test('AI conservative PE hides an archived-looking report without a verifiable w
     confidence: 'low', news: [], segment: null, quantitativeCitations: [],
   };
   await page.route('**/report/conservative-pe/AAPL.json', route => route.fulfill({ json: report }));
-  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=a');
   const card = page.locator('[data-group="conservative-pe"]');
   await openFold(card);
   await expect(card).toContainText('目前沒有能核對來源的情境報告');
@@ -1448,7 +1495,7 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
   };
   let data: Partial<typeof report> = report;
   await page.route('**/my-stock-screener/report/conservative-pe/AAPL.json', route => route.fulfill({ json: data }));
-  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=a');
   const card = page.locator('[data-group="conservative-pe"]');
   await openFold(card);
   const panel = card.getByRole('region', { name: '市場擔憂情境' });
@@ -1547,7 +1594,7 @@ test('Taiwan monthly revenue chart preserves gaps and reuses financial time cont
     coverage: { month: '2026-10', reported: 1, expected: 10 },
     items: { '2330.TW': { rows, yoy3: null } },
   } }));
-  await page.goto('./?page=financials&symbol=2330.TW&p=a');
+  await page.goto('./?page=financials&symbol=2330.TW&part=overview&p=a');
   const card = page.getByRole('region', { name: '台股月營收' });
   await expect(card).toContainText('10 月營收公布中（1/10 家）');
   await expect(card).toContainText('2026-10：-6.9 億元');
@@ -1592,7 +1639,7 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
           ratio: 0.4, url: segment.url, date: segment.date, periodEnd: segment.periodEnd } },
     } } });
   });
-  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=a');
   const card = page.locator('[data-group="conservative-pe"]');
   await openFold(card);
   const scenario = card.getByRole('region', { name: '市場擔憂情境' });
@@ -1619,7 +1666,7 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
   await expect(scenario).toHaveCount(0);
   await expect(stress).toBeVisible();
   expect(stressRequests).toBe(2);
-  await page.goto('./?page=financials&symbol=2330.TW&p=a');
+  await page.goto('./?page=financials&symbol=2330.TW&part=valuation&p=a');
   await openFold(card);
   await expect(card).toContainText('市場擔憂情境');
   await expect(stress).toHaveCount(0);
@@ -1676,7 +1723,7 @@ test.describe('financial peer comparison', () => {
       return json ? route.fulfill({ json }) : route.fulfill({ status: 404 });
     });
 
-    await page.goto('./?page=financials&symbol=AAPL&p=a');
+    await page.goto('./?page=financials&symbol=AAPL&part=valuation&p=a');
     await expect(page.locator('.fin-title')).toContainText('AAPL');
     await expect.poll(() => [...requests]).toEqual(['AAPL']);
     await page.locator('.fin-peers > summary').click();
@@ -1713,7 +1760,7 @@ test.describe('financial peer comparison', () => {
     await expect(table.getByRole('button', { name: '移除比較 BBB' })).toBeVisible();
     await expect(table.getByRole('button', { name: '移除比較 AAPL' })).toBeVisible();
     // AAA has no quarterly file, so the page falls back to annual; peers follow the shown period.
-    await page.goto('./?page=financials&symbol=AAA&p=q');
+    await page.goto('./?page=financials&symbol=AAA&part=valuation&p=q');
     await page.locator('.fin-peers > summary').click();
     await expect(page.locator('.fin-peers')).toContainText('目前比較年度');
     await expect(table.getByText('這檔股票沒有可對齊的期間')).toHaveCount(0);
@@ -1735,12 +1782,20 @@ test('batch14 A7 A9 A11 A12 financial cards disclose their own period and omit o
   const growth = page.locator('.fin-card[data-group="growth"]');
   await expect(growth.locator(':scope > summary')).toContainText(latest);
   await expect(growth.locator('.fin-chips')).toContainText(/FY\d{4} Q\d – FY\d{4} Q\d/);
-  await expect(page.locator('.fin-sumfold > summary')).toContainText(/EPS CAGR.*FY\d{4}.*FY\d{4}/);
   await expect(page.locator('.fin-card[data-group="cashFlow"] > summary')).toContainText('此欄位尚無資料，顯示');
-  await expect(page.getByText('價量分析 · 異常量與放量／縮量比例')).toHaveCount(0);
-  await expect(page.getByText('SEC 8-K 重大事件雷達')).toHaveCount(0);
-  await expect(page.getByText('美股內部人買進資料暫時無法取得。')).toHaveCount(0);
   await expect(page.getByText('其他財報查詢', { exact: true })).toBeVisible();
+  const expectNoOffTabSections = async () => {
+    await expect(page.getByText('價量分析 · 異常量與放量／縮量比例')).toHaveCount(0);
+    await expect(page.getByText('SEC 8-K 重大事件雷達')).toHaveCount(0);
+    await expect(page.getByText('美股內部人買進資料暫時無法取得。')).toHaveCount(0);
+  };
+  await expectNoOffTabSections();
+  await openPart(page, 'valuation');
+  await expect(page.locator('.pe-river')).toBeVisible();
+  await expectNoOffTabSections();
+  await openPart(page, 'overview');
+  await expect(page.locator('.fin-sumfold > summary')).toContainText(/EPS CAGR.*FY\d{4}.*FY\d{4}/);
+  await expectNoOffTabSections();
 });
 
 

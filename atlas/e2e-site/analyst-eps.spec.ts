@@ -6,6 +6,7 @@ import { mockDeviceAccount } from './account-fixture';
 import { mockSite } from './mocks';
 
 const statements = readFileSync(resolve(import.meta.dirname, '../../docs/report/financials/AAPL.json'), 'utf8');
+const taiwan = readFileSync(resolve(import.meta.dirname, '../tests/fixtures/financials/tsmc-twd.json'), 'utf8');
 const quarters = [['2025-12-31', 2.85, 2.67], ['2026-03-31', 2.01, 1.95], ['2026-06-30', 1.92, 2.02], ['2026-09-30', 2.1, 2.1]]
   .map(([end, actual, estimate]) => ({ end, actual, estimate }));
 const answer = { symbol: 'AAPL', quarters, next: [
@@ -16,8 +17,9 @@ test('US statements show the owner the adjusted EPS next to the estimate, and no
   await mockSite(page);
   await mockDeviceAccount(page, true);
   await page.route('**/report/financials/AAPL.json', route => route.fulfill({ contentType: 'application/json', body: statements }));
+  await page.route('**/report/financials/2330.TW.json', route => route.fulfill({ contentType: 'application/json', body: taiwan }));
   await page.route('**/market-chart?analystEps=AAPL', route => route.fulfill({ json: answer }));
-  await page.goto('./?page=financials&symbol=AAPL');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation');
   const card = page.getByRole('article', { name: '調整後 EPS 與法人預估' });
   await expect(card.getByRole('row')).toHaveCount(5);
   await expect(card.getByRole('row').nth(2)).toContainText('−5.0%');
@@ -26,11 +28,15 @@ test('US statements show the owner the adjusted EPS next to the estimate, and no
     part.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1));
   expect(fits).toBe(true);
   for (const view of ['chart', 'table']) {
-    if (view === 'table') await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
+    if (view === 'table') {
+      await page.getByTestId('financials-part-reports').click();
+      await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
+      await page.getByTestId('financials-part-valuation').click();
+    }
     await expect.poll(() => card.evaluate(node => node.getBoundingClientRect().top - node.previousElementSibling!.getBoundingClientRect().bottom)).toBeGreaterThan(8);
   }
-  await page.goto('./?page=financials&symbol=2330.TW');
-  await expect(page.getByRole('region', { name: '籌碼', exact: true })).toBeVisible();
+  await page.goto('./?page=financials&symbol=2330.TW&part=valuation');
+  await expect(page.locator('.pe-river')).toBeVisible();
   await expect(card).toHaveCount(0);
 });
 
@@ -39,21 +45,23 @@ test('anyone else is refused once and sees the statements without the card; a vi
   await mockSite(page);
   await page.route('**/report/financials/AAPL.json', route => route.fulfill({ contentType: 'application/json', body: statements }));
   await page.route('**/market-chart?analystEps=AAPL', route => { asked++; return route.fulfill({ status: 403, json: { status: 'denied' } }); });
-  await page.goto('./?page=financials&symbol=AAPL');
-  await expect(page.locator('.fin-cards').first()).toBeVisible();
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation');
+  await expect(page.locator('.pe-river')).toBeVisible();
   expect(asked).toBe(0);
   await mockDeviceAccount(page);
   await page.reload();
-  await expect(page.locator('.fin-cards').first()).toBeVisible();
+  await expect(page.locator('.pe-river')).toBeVisible();
   await expect.poll(() => asked).toBe(1);
   await expect(page.getByRole('article', { name: '調整後 EPS 與法人預估' })).toHaveCount(0);
+  await page.getByTestId('financials-part-reports').click();
+  await expect(page.locator('.fin-cards').first()).toBeVisible();
 });
 
 test('a visitor sees the company\'s own adjusted EPS next to the filed one, without estimates', async ({ page }) => {
   await mockSite(page);
   await page.route('**/report/financials/AAPL.json', route => route.fulfill({ contentType: 'application/json', body: statements }));
   await page.route('**/report/adjusted-eps/us-view.json', route => route.fulfill({ json: { version: 1, stocks: { AAPL: [['2026-03-31', 2.01], ['2026-06-30', -1.92]] } } }));
-  await page.goto('./?page=financials&symbol=AAPL');
+  await page.goto('./?page=financials&symbol=AAPL&part=valuation');
   const card = page.getByRole('article', { name: '調整後 EPS', exact: true });
   await expect(card.getByRole('row')).toHaveCount(3);
   await expect(card.getByRole('columnheader')).toHaveText(['季度', '調整後', 'GAAP']);

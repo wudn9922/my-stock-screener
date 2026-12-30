@@ -303,6 +303,9 @@ function ThemesView({
   const { period, mode } = prefs;
   const columns = useMemo(() => columnsFor(label, period), [label, period]);
   const periodSort = { key: mode === 'rel' ? 'relative' : period, direction: 'desc' } as const;
+  // Explicit table sorting (including ascending) remains available even when
+  // its column duplicates the default dropdown metric.
+  const usesTableSort = sort !== null && (sort.key === periodSort.key || sort.key === 'momentum');
   const update = (patch: Partial<ViewPrefs>) => {
     const next = { ...prefs, ...patch };
     setPrefs(next);
@@ -422,7 +425,7 @@ function ThemesView({
             <label className="list-sort">
               <span className="sr-only">排序</span>
               <select
-                value={sort?.key ?? 'current'}
+                value={usesTableSort ? 'column' : sort?.key ?? 'current'}
                 onChange={(event) => {
                   if (event.target.value === 'current') { setSort(null); return; }
                   const key = event.target.value as ListSortKey;
@@ -430,8 +433,9 @@ function ThemesView({
                 }}
               >
                 <option value="current">同磚格：{PERIOD_LABELS[period]}{mode === 'rel' ? '相對報酬' : '報酬'}</option>
-                <option value="rank">動能排名</option>
-                {columns.map((column) => (
+                {usesTableSort && <option value="column" hidden disabled>依表格欄位排序</option>}
+                <option value="rank">動能（分數高→低）</option>
+                {columns.filter(({ key }) => key !== 'momentum' && key !== periodSort.key).map((column) => (
                   <option key={column.key} value={column.key}>
                     {column.label}
                   </option>

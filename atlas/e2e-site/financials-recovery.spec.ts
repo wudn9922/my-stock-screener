@@ -21,7 +21,12 @@ test('financials rejects a different issuer and cannot reuse it after a failed r
   const alert = page.locator('.financials-page [role="alert"]');
   const figures = page.locator('.fin-quarter, .fin-card, .fin-quality, .fin-peers');
   await expect(alert).toContainText('財報代號與查詢代號不符');
-  await expect(figures).toHaveCount(0);
+  // The error replaces the figures on every sub-page, without another request.
+  for (const part of ['reports', 'valuation', 'overview']) {
+    await page.getByTestId(`financials-part-${part}`).click();
+    await expect(alert).toContainText('財報代號與查詢代號不符');
+    await expect(figures).toHaveCount(0);
+  }
   if (!isCompactConsole(page)) {
     await page.locator('.data-health summary').click();
     const entry = page.locator('.health-entries li').filter({ hasText: 'AAPL 財報' });

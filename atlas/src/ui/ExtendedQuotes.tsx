@@ -1,3 +1,4 @@
+import { HelpDisclosure } from './HelpDisclosure';
 import { useEffect, useState } from "react";
 import {
   EXTENDED_SNAPSHOT_INTERVAL_MS,
@@ -114,10 +115,11 @@ export function extendedLineText(value: SelectedExtendedPrice, compact = false, 
   return `${value.mode === 'pre' ? '盤前' : '盤後'}${value.indicative ? '參考' : ''} ${formatPrice(value.price)}${value.changePercent === undefined ? '' : ` ${formatPercent(value.changePercent)}`}${compact ? ` · ${time}紐約` : `（${time} 紐約）`}${closeNote}`;
 }
 
-/** Visible price, not a popup trigger. No valid trade means no placeholder or reserved height. */
-export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate, notBefore, onPostPrice, active = true, compact = false, expanded = false, onToggle, signedOut = false }: {
+/** Signed-in watchlist rows distinguish an unvisited rotation slot from a checked, empty session. */
+export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate, notBefore, onPostPrice, active = true, compact = false, expanded = false, onToggle, signedOut = false, boardRotation }: {
   symbol: string; quote: Quote | null | undefined; dailyDate?: string | null; notBefore?: number; live?: LiveExtendedPrices | null; closeQuotes?: readonly (Quote | null | undefined)[];
   onPostPrice?: (price: number | null) => void;
+  boardRotation?: { emptySessionStart?: number };
   active?: boolean; compact?: boolean; expanded?: boolean; onToggle?: () => void; signedOut?: boolean;
 }) {
   useExtendedCalendar(active && !compact);
@@ -146,8 +148,11 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
   const modeName = (current?.mode ?? value?.mode) === 'pre' ? '盤前' : '盤後';
   const signIn = !compact && signedOut && (current || (value?.mode === 'post' && headlineUntil !== null))
     ? <small className="ws-extended-login">{modeName}價需登入才會即時更新</small> : null;
-  if (!value) return signIn;
-  if (compact && current && (value.mode !== current.mode || value.asOf < current.start || value.asOf > now)) return signIn;
+  if (!value || (compact && current && (value.mode !== current.mode || value.asOf < current.start || value.asOf > now))) {
+    if (!compact || !current || !boardRotation) return signIn;
+    const empty = boardRotation.emptySessionStart === current.start;
+    return <small className="wb-extended-time" title={empty ? '來源暫未提供此時段的成交報價' : undefined}>{modeName} {empty ? '暫無成交' : '等待更新'}</small>;
+  }
   if (!compact && headlineUntil === null) return <><button type="button" className="ws-extended-line" data-testid="extended-quotes-toggle"
     aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{current ? `${current.mode === 'pre' ? '盤前' : '盤後'}待更新 · 查看歷史` : '查看歷史延長時段報價'}</button>{signIn}</>;
   const headline = extendedLineText(value, compact, now * 1000, dailyDate);
@@ -235,9 +240,10 @@ export function ExtendedQuotes({
         );
       })}
       {current?.error && current.data && <p role="status">{current.error}；保留上次取得的快照與成交時間。</p>}
-      <p>
-        延長時段與正常交易報價分開；盤前盤後時段開著圖表時每分鐘更新 Yahoo 延遲行情，公開快照可見時每五分鐘重讀，皆非即時行情。未成交／尚未收錄不使用收盤價代替。
-      </p>
+      <p>延遲行情，不是即時報價。</p>
+      <HelpDisclosure label="更新說明">
+        延長時段與正常交易報價分開；盤前盤後時段開著圖表時每分鐘更新 Yahoo 延遲行情，公開快照可見時每五分鐘重讀。未成交／尚未收錄不使用收盤價代替。
+      </HelpDisclosure>
       <button
         type="button"
         className="ghost-button"

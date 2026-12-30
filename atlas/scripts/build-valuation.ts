@@ -26,6 +26,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createSourceFetcher, fixtureDirFromEnv, type SourceFetcher } from './lib/source-fetcher';
 import { directoryItemsFromDocument } from './symbol-directory';
+import { mopsQuarters } from './valuation-tw-verified-ttm';
 import { enrichTaiwanValuation, parseMopsAnnualEps, taipeiBuildDate } from './taiwan-valuation-history';
 import { chooseTwsePe, twseDatedReportUrl, TWSE_DATED_FIXTURE } from './twse-valuation-date';
 import {
@@ -219,7 +220,8 @@ async function main() {
       const supplementalAnnual = parseTaiwanSupplementalAnnual(await readJson(join(OUT_DIR, 'tw-annual.json')));
       const officialPath = process.env.ATLAS_TW_FUNDAMENTALS_PATH ||
         (fixtureDir ? join(fixtureDir, 'fundamentals', 'tw.json') : '../docs/report/fundamentals/tw.json');
-      const mopsAnnual = parseMopsAnnualEps(await readJson(officialPath));
+      const official = await readJson(officialPath);
+      const mopsAnnual = parseMopsAnnualEps(official), quarterStatements = mopsQuarters(official);
       const items: Record<string, ValuationRecord> = {};
       const stats: Record<string, unknown> = {};
       let loggedMismatches = 0;
@@ -237,7 +239,7 @@ async function main() {
               console.log(`[${exchange} ${mismatch.period}] ${mismatch.symbol} ${mismatch.market} ${mismatch.reported} ${mismatch.restated}`);
               loggedMismatches++;
             }
-          }, mopsAnnual, 'retained' in result ? 'retained' : 'fresh'));
+          }, mopsAnnual, 'retained' in result ? 'retained' : 'fresh', quarterStatements));
           stats[exchange] = { records: count, ...result.stats, ttmMismatches: mismatches.ttm, annualMismatches: mismatches.annual };
         } catch (error) {
           failed = true;
@@ -251,9 +253,10 @@ async function main() {
       const document: ValuationDocument = {
         version: 1,
         market: 'TW',
+        twTtmBasis: 'published-v1',
         generatedAt,
         source: 'TWSE dated BWIBBU_d or OpenAPI BWIBBU_ALL / STOCK_DAY_ALL / t187ap14_L; TPEx OpenAPI tpex_mainboard_peratio_analysis / daily_close_quotes / mopsfin_t187ap14_O; Yahoo Finance annual EPS (tw-annual.json); Atlas financial reports (verified complete years)',
-        notes: 'exchangePeTtm is the exchange P/E (latest four quarters); epsTtm = close / exchangePeTtm; epsAnnual from a full-year (Q4) exchange statement, kept until the next one, or from Yahoo Finance annual EPS in TWD (annualSource) when no exchange statement for that or a later year is stored. A newer complete year may come from site financial reports; annualSource records the origin and epsNote identifies a verified four-quarter sum. Optional restated financial-history EPS fields supersede exchange P/E when applicable.',
+        notes: 'exchangePeTtm is the exchange P/E (latest four quarters); epsTtm = close / exchangePeTtm; epsAnnual from a full-year (Q4) exchange statement, kept until the next one, or from Yahoo Finance annual EPS in TWD (annualSource) when no exchange statement for that or a later year is stored. A newer complete year may come from site financial reports; annualSource records the origin and epsNote identifies a verified four-quarter sum. All pages use the same filed and share-adjusted EPS when verified; otherwise the original exchange P/E is retained.',
         items,
       };
       const bytes = await writeAtomic(join(OUT_DIR, 'tw.json'), document);

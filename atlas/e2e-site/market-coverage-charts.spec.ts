@@ -265,6 +265,7 @@ test('published whole-market RS leads comparison and stays independent of compar
     TW: { scope: 'full', benchmark: '^TWII', asOf: '2026-10-29', rows: [['2330.TW', 87, '2026-10-29']] },
   } } });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   const panel = page.getByRole('region', { name: '個股與大盤強弱比較' });
   const rs = panel.getByTestId('stock-rs');
@@ -289,6 +290,7 @@ test('unavailable whole-market RS is explicit while the original comparison stil
   await mockSite(page);
   await page.route('**/report/universe.json', route => route.fulfill({ status: 404 }));
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await page.getByTestId('stock-tab-analysis').click();
   await page.getByTestId('stock-tab-research').click();
   await expect(page.getByTestId('stock-rs')).toContainText('全市場 RS 尚無可用資料');
   await expect(page.getByTestId('stock-rs').locator('b')).toHaveText('—');
@@ -333,7 +335,7 @@ test('single-MA market cards and report summaries show the actual side of MA24',
   await mockSite(page, { report });
   for (const [key, , direction] of cases) {
     await page.goto(`./?page=markets&market=${key}`);
-    await expect(page.locator('.index-score').first()).toHaveText('均線 MA24：' + direction);
+    await expect(page.locator('.index-score').first()).toHaveText(`均線 MA24：${direction}（12/10 收盤）`);
     await expect(page.locator('.line-card')).toContainText('均線 MA24');
     const caption = page.locator('.line-card').getByText('2026/12/10 報告', { exact: true });
     await expect(caption).toBeVisible();
@@ -350,8 +352,8 @@ test('batch 13 global indices preserve the section title, sticky name and announ
   await expect(page.getByRole('heading', { name: '市場 · 全球', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: '世界指數', level: 2 })).toBeVisible();
   const table = page.getByRole('region', { name: '世界指數表現' });
-  await expect(table.getByRole('status').filter({ hasText: '預設今年報酬由高到低' })).toBeVisible();
-  await expect(table.getByText('可左右滑動查看全部欄位，指數名稱固定在左側。')).toBeVisible();
+  await expect(table.getByRole('status').filter({ hasText: '目前依 今年排序（降序）' })).toBeVisible();
+  await expect(table.getByText('可左右滑動查看全部欄位。')).toBeVisible();
   const scroller = table.getByRole('region', { name: '世界指數比較表，可左右捲動' });
   const cell = scroller.locator('tbody th[scope=row]').first();
   await expect(cell).toBeVisible();

@@ -53,10 +53,12 @@ export function Status({ error, retry }: { error?: string; retry?: () => void })
 export function Provenance({
   data,
   maxAgeDays = 10,
+  label = "資料來源",
   formatDates = text => text,
 }: {
   data: ResearchMeta;
   maxAgeDays?: number;
+  label?: string;
   formatDates?: (text: string) => string;
 }) {
   const age = data.asOf
@@ -65,7 +67,7 @@ export function Provenance({
   return (
     <details className="source-note research-provenance research-note">
       <summary>
-        資料來源 · {formatDates(data.asOf ?? "資料日未確認")}
+        {label} · {formatDates(data.asOf ?? "資料日未確認")}
         {(data.status !== "ok" || (age !== null && age > maxAgeDays)) && (
           <span>
             {" "}

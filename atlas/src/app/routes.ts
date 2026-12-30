@@ -10,10 +10,11 @@ import type { Timeframe } from '../market-data/MarketDataProvider';
  * `?page=markets&market=tw`, `?page=world` (US Treasuries and rates, the default; aliases `?page=rates`, `?page=bonds`,
  * old `&view=rates`), `?page=world&view=indices` (world indices),
  * `?page=themes&theme=ai-chips` (`&market=tw` for the Taiwan themes; the US ones are the default; `&v=map` for the heatmap view), `?page=screener&market=us` or `?page=screener&group=tw_g1`, `?page=chart&symbol=2330.TW&tf=1D`, `?page=console&view=status` (a 我的 sub-view),
+ * `?page=rankings` (Taiwan foreign holdings; `&market=us` for US insider purchases),
  * `?page=financials&symbol=AAPL&p=q` (not in the bottom bar; opened from the chart header). Legacy report links (`?symbol=…&tf=…`) open the chart.
  * LINE LIFF wraps the original path and query in `liff.state`, which is unwrapped first.
  */
-export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants', 'mexc'] as const;
+export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'rankings', 'warrants', 'mexc'] as const;
 export type Page = (typeof PAGES)[number];
 
 /** 我的 sub-views (`?page=console&view=status`); desktop presents the corresponding settings as tabs. */
@@ -23,6 +24,11 @@ const CONSOLE_VIEW_ALIASES: Record<string, ConsoleView> = { groups: 'lists' };
 export type ConsoleView = (typeof CONSOLE_VIEWS)[number];
 export type FinancialsDisplayMode = 'chart' | 'table';
 export type FinancialStatement = 'income' | 'balance' | 'cashflow';
+/** 財務 sub-pages: 總覽, 財報, 估值. */
+export type FinancialsPart = 'overview' | 'reports' | 'valuation';
+/** Links without `part` open 總覽, except older links that already picked a period, table or statement. */
+export const financialsPart = (route: { part?: FinancialsPart; p?: unknown; view?: unknown; statement?: unknown }): FinancialsPart =>
+  route.part ?? (route.p || route.view || route.statement ? 'reports' : 'overview');
 
 export type Route =
   | { page: 'markets'; market: MarketKey }
@@ -30,14 +36,17 @@ export type Route =
   | { page: 'world'; view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds' }
   /** `market` is only present for Taiwan (`'tw'`); omitted means the US themes. `v: 'map'` shows the heatmap; omitted means the list. */
   | { page: 'themes'; theme?: string; market?: 'tw'; v?: 'map' }
-  | { page: 'screener'; market?: 'tw' | 'us'; group?: string; f?: string }
+  /** Taiwan foreign holdings; `'us'` shows US insider purchases. */
+  | { page: 'rankings'; market?: 'us' }
+  /** `view: 'near'` is the 快突破 list; it keeps only the market. */
+  | { page: 'screener'; market?: 'tw' | 'us'; group?: string; f?: string; view?: 'near' }
   | { page: 'console'; view?: ConsoleView }
   | { page: 'watchlist'; list?: string }
   | { page: 'mexc'; market?: MexcMarket; pair?: string }
   | { page: 'warrants'; symbol?: string }
-  | ({ page: 'chart'; symbol?: string; tf?: Timeframe; view?: 'volume' | 'research' } & ResearchComparison)
+  | ({ page: 'chart'; symbol?: string; tf?: Timeframe; view?: 'chips' | 'volume' | 'research' | 'notices' } & ResearchComparison)
   /** q/a stores the period choice; US defaults to quarters, Taiwan to annual. tf returns to the chart. */
-  | { page: 'financials'; symbol?: string; p?: 'q' | 'a'; tf?: Timeframe; view?: FinancialsDisplayMode; statement?: FinancialStatement };
+  | { page: 'financials'; symbol?: string; p?: 'q' | 'a'; tf?: Timeframe; view?: FinancialsDisplayMode; statement?: FinancialStatement; part?: FinancialsPart };
 
 export const DEFAULT_MARKET: MarketKey = 'tw';
 const GROUP_KEY = /^[A-Za-z0-9_.:-]{1,80}$/;
@@ -67,6 +76,8 @@ const pageAliases: Record<string, Page> = {
   chart: 'chart',
   financials: 'financials',
   financial: 'financials',
+  rankings: 'rankings',
+  ranking: 'rankings',
   warrants: 'warrants',
   mexc: 'mexc',
 };
@@ -102,6 +113,7 @@ export function defaultRoute(page: Page): Route {
       return { page };
     case 'financials':
     case 'mexc':
+    case 'rankings':
     case 'warrants':
       return { page };
   }
@@ -184,7 +196,8 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
     const group = params.get('group')?.trim();
     const market = params.get('market')?.trim().toLowerCase();
     const f = params.get('f')?.trim();
-    route = { page, ...(market === 'tw' || market === 'us' ? { market } : {}),
+    const kept = market === 'tw' || market === 'us' ? { market } as const : {};
+    route = params.get('view')?.trim().toLowerCase() === 'near' ? { page, view: 'near', ...kept } : { page, ...kept,
       ...(group && GROUP_KEY.test(group) ? { group } : {}), ...(f && FILTER_PARAM.test(f) ? { f } : {}) };
   } else if (page === 'console' || page === 'watchlist') {
     const list = params.get('list');
@@ -203,13 +216,15 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
     const tf = parseLaunchTimeframe(params.get('tf') ?? params.get('timeframe'));
     const rawView = params.get('view')?.trim().toLowerCase();
     const rawSessions = params.get('sessions') ?? '';
-    const view = symbol && !isIndexSymbol(symbol) && (rawView === 'volume' || rawView === 'research') ? rawView : undefined;
+    const view = symbol && !isIndexSymbol(symbol) && (rawView === 'chips' || rawView === 'volume' || rawView === 'research' || rawView === 'notices') ? rawView : undefined;
     route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(view ? { view } : {}),
       ...(view === 'research' ? researchComparison(symbol, params.get('benchmark'), /^\d+$/.test(rawSessions) ? Number(rawSessions) : undefined) : {}) };
   } else if (page === 'world') {
     // US rates (including the old `view=rates`) remains the default `{ page: 'world' }`.
     const view = resolved?.page === 'world' && resolved.view ? resolved.view : params.get('view')?.trim().toLowerCase();
     route = view === 'indices' || view === 'commodities' || view === 'fx' || view === 'jp-bonds' ? { page, view } : { page };
+  } else if (page === 'rankings') {
+    route = { page, ...(params.get('market')?.trim().toLowerCase() === 'us' ? { market: 'us' as const } : {}) };
   } else if (page === 'warrants') {
     route = { page, ...(symbol && /^(?:[0-9]{4,6}[A-Z]?\.TWO?|\^[A-Z0-9]{1,12}|IX[0-9]{4})$/.test(symbol) ? { symbol } : {}) };
   } else if (page === 'financials') {
@@ -217,7 +232,8 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
     const tf = parseLaunchTimeframe(params.get('tf') ?? params.get('timeframe'));
     const view = params.get('view')?.trim().toLowerCase();
     const statement = params.get('statement')?.trim().toLowerCase();
-    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(p === 'q' || p === 'a' ? { p } : {}), ...(view === 'chart' || view === 'table' ? { view } : {}), ...(statement === 'balance' || statement === 'cashflow' ? { statement } : {}) };
+    const part = params.get('part')?.trim().toLowerCase();
+    route = { page, ...(symbol ? { symbol } : {}), ...(tf ? { tf } : {}), ...(part === 'overview' || part === 'reports' || part === 'valuation' ? { part } : {}), ...(p === 'q' || p === 'a' ? { p } : {}), ...(view === 'chart' || view === 'table' ? { view } : {}), ...(statement === 'balance' || statement === 'cashflow' ? { statement } : {}) };
   } else route = { page };
   const canonical = serializeRoute(route);
   const current = normalizeSearch(search);
@@ -236,6 +252,7 @@ export function serializeRoute(route: Route): string {
   if (route.page === 'themes' && route.market) params.set('market', route.market);
   if (route.page === 'themes' && route.v) params.set('v', route.v);
   if (route.page === 'themes' && route.theme) params.set('theme', route.theme);
+  if (route.page === 'screener' && route.view) params.set('view', route.view);
   if (route.page === 'screener' && route.market) params.set('market', route.market);
   if (route.page === 'screener' && route.group) params.set('group', route.group);
   if (route.page === 'screener' && route.f) params.set('f', route.f);
@@ -257,10 +274,12 @@ export function serializeRoute(route: Route): string {
       }
     }
   }
+  if (route.page === 'rankings' && route.market) params.set('market', route.market);
   if (route.page === 'warrants' && route.symbol) params.set('symbol', route.symbol);
   if (route.page === 'financials') {
     if (route.symbol) params.set('symbol', route.symbol);
     if (route.tf) params.set('tf', route.tf);
+    if (route.part) params.set('part', route.part);
     if (route.p) params.set('p', route.p);
     if (route.view) params.set('view', route.view);
     if (route.statement) params.set('statement', route.statement);

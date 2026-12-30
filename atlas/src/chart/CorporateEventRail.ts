@@ -9,12 +9,13 @@ import type {
   Timeframe,
 } from "../market-data/MarketDataProvider";
 import { formatPrice } from "../ui/format";
+import { dismissOutside } from "../ui/dismissOutside";
 import "./corporateEventRail.css";
 
 export type ChartAction = Pick<
   CorporateEvent,
   "type" | "time" | "value" | "currency"
->;
+> & Partial<Pick<CorporateEvent, "symbol">>;
 export function locateCorporateEvents(
   events: readonly ChartAction[],
   bars: readonly { time: number }[],
@@ -95,25 +96,37 @@ export function eventGroups(locations: Located[], width: number, compact = false
   }
   return groups;
 }
-const value = (event: ChartAction) =>
-  event.type === "split" ? "×" + event.value : formatPrice(event.value, 2);
+const fraction = (maximumFractionDigits: number) =>
+  new Intl.NumberFormat("zh-TW", { maximumFractionDigits, useGrouping: false });
+const dividendShortNumber = new Intl.NumberFormat("zh-TW", { maximumFractionDigits: 2 });
+const splitNumber = fraction(2);
+const allocationNumber = fraction(1);
+
+/** Presentation only: preserve the provider's split action and exact ratio for price math. */
+export function corporateEventLabel(event: ChartAction, mode: "full" | "short" = "full") {
+  if (event.type === "dividend") {
+    return mode === "short"
+      ? "息 " + dividendShortNumber.format(event.value)
+      : "除息 " + formatPrice(event.value, 2);
+  }
+  // A reverse split has a ratio below one; it must remain a split.
+  if (/\.(TW|TWO)$/i.test(event.symbol ?? "") && event.value > 1 && event.value < 1.5) {
+    const sharePct = allocationNumber.format((event.value - 1) * 100) + "%";
+    return mode === "short" ? "權 " + sharePct : "除權 配股約 " + sharePct;
+  }
+  const ratio = splitNumber.format(event.value);
+  return (mode === "short" ? "拆 ×" : "分割 ×") + (ratio === "0" && event.value > 0 ? "<0.01" : ratio);
+}
+
 function label(group: Group) {
-  if (group.entries.length > 1)
-    return group.mode === "dot" ? "" : `${group.entries.length} 筆`;
-  const event = group.entries[0]!;
   if (group.mode === "dot") return "";
-  if (group.mode === "short")
-    return event.type === "dividend"
-      ? "息 " + event.value.toLocaleString("zh-TW", { maximumFractionDigits: 2 })
-      : "拆 " + value(event);
-  return (event.type === "dividend" ? "除息 " : "分割 ") + value(event);
+  if (group.entries.length > 1) return `${group.entries.length} 筆`;
+  return corporateEventLabel(group.entries[0]!, group.mode);
 }
 function detail(event: ChartAction, date: string) {
   // Source timestamps, not the date of the enclosing monthly candle / first marker in a cluster.
   return (
-    date +
-    (event.type === "dividend" ? " 除息 " : " 分割 ") +
-    value(event) +
+    date.replaceAll("-", "/") + " " + corporateEventLabel(event) +
     (event.currency && event.type === "dividend" ? " " + event.currency : "")
   );
 }
@@ -124,6 +137,7 @@ export class CorporateEventRail {
   private readonly buttons = new Map<string, HTMLButtonElement>();
   private readonly tip = document.createElement("div");
   private pinned: HTMLButtonElement | null = null;
+  private release: (() => void) | null = null;
   private frame = 0;
   private observer?: ResizeObserver;
   private items: ReturnType<typeof locateCorporateEvents> = [];
@@ -157,8 +171,7 @@ export class CorporateEventRail {
   set(items: ReturnType<typeof locateCorporateEvents>) {
     this.items = items;
     this.dates = new Map(items.map((item) => [item.event.time, item.date]));
-    this.pinned = null;
-    this.tip.hidden = true;
+    this.close();
     if (!items.length) this.rail.hidden = true;
     this.schedule();
   }
@@ -170,11 +183,20 @@ export class CorporateEventRail {
       });
   };
   private keydown = (event: KeyboardEvent) => {
-    if (event.key === "Escape") {
-      this.pinned = null;
-      this.tip.hidden = true;
-    }
+    if (event.key === "Escape") this.close();
   };
+  private close = () => {
+    this.release?.();
+    this.release = null;
+    this.pinned = null;
+    this.tip.hidden = true;
+  };
+  private pin(button: HTMLButtonElement) {
+    this.pinned = button;
+    // iOS never focuses a tapped button, so losing focus cannot be what closes this.
+    this.release ??= dismissOutside({ parts: () => [this.rail], close: this.close });
+    this.describe(button);
+  }
   private describe(button: HTMLButtonElement) {
     // If the attribution displaced this marker upwards, keep its detail above
     // the touch target too. Hover-to-open must not steal the subsequent click.
@@ -217,14 +239,15 @@ export class CorporateEventRail {
             this.tip.hidden = true;
         };
         b.onfocus = () => { if (!this.compactRail()) this.describe(b); };
-        b.onblur = () => {
-          this.pinned = null;
-          this.tip.hidden = true;
+        b.onblur = (e) => {
+          // Pressing the pinned note itself moves focus to no control: that must not close it.
+          const next = e.relatedTarget;
+          if (this.pinned && (!(next instanceof Node) || next.contains(this.rail))) return;
+          this.close();
         };
         b.onclick = () => {
-          this.pinned = this.pinned === b ? null : b;
-          if (this.pinned) this.describe(b);
-          else this.tip.hidden = true;
+          if (this.pinned === b) this.close();
+          else this.pin(b);
         };
         this.buttons.set(key, b);
         this.rail.append(b);
@@ -252,15 +275,14 @@ export class CorporateEventRail {
           b === this.pinned ||
           document.activeElement === b ||
           b.matches(":hover")
-        ) {
-          this.pinned = null;
-          this.tip.hidden = true;
-        }
+        )
+          this.close();
         b.remove();
         this.buttons.delete(key);
       }
   }
   destroy() {
+    this.close();
     this.observer?.disconnect();
     cancelAnimationFrame(this.frame);
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.schedule);

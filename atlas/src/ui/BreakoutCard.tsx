@@ -51,13 +51,14 @@ function StrategyRow({ method, stats, rule, params, index, points, months, asOf,
       <div className="bo-method-name"><span className="bo-method-index">0{index + 1}</span><div>
         <h3 className="bo-label">{method.label}</h3><details className="bo-inline-help"><summary>方法說明</summary><p>{method.hint}</p>
           {swing && stats?.swingCounting ? <p>同一高點再次突破 {count(stats.swingCounting.retry_attempts)} 次，其中 {count(stats.swingCounting.retry_failures)} 次收盤沒有站上門檻。</p> : null}
+          {swing ? <p>每個高點只算第一次、只算更高的高點；收盤沒站上另列，不進成功率分母。</p> : null}
         </details>
       </div></div>
       <b className="bo-win" aria-label={`突破條件達成率 ${note ? '尚無完整結果' : rate(outcome?.winRate ?? null)}`}>
         {note ? '—' : rate(outcome?.winRate ?? null)}<small>{asOf ? formatDateTime(asOf, false) : '資料日'} 測得</small>
       </b>
     </div>
-    {swing ? <p className="bo-note">每個高點只算第一次、只算更高的高點</p> : method.key === 'swingHigh' ? <p className="bo-note">舊口徑：含重試、較低高點及收盤失敗，不與新口徑直接比較。</p> : null}
+    {!swing && method.key === 'swingHigh' ? <p className="bo-note">舊口徑：含重試、較低高點及收盤失敗，不與新口徑直接比較。</p> : null}
     {comparison && stats?.byRegime && <RegimeSummary stats={stats.byRegime} current={currentRegime}
       rule={swing ? 'hold5' : rule} minSample={params.minSample} days={params.observationDays} />}
     <BreakoutHistoryPlot points={points} method={method.key} rule={rule} months={months} countingModel={params.swingCountingModel} />
@@ -76,7 +77,7 @@ function StrategyRow({ method, stats, rule, params, index, points, months, asOf,
         <div><dt>等待觀察</dt><dd>{count(comparison.pendingN)}</dd></div>
         <div><dt>後續缺日</dt><dd>{count(comparison.missingN)}</dd></div>
       </dl>
-      <div className="bo-row-foot"><span>{swing ? '收盤沒站上另列，不進成功率分母' : <>完整樣本中，突破日收盤即失敗 <b>{count(comparison.commonFailedN)}</b> 次</>}</span>
+      <div className="bo-row-foot">{swing ? null : <span>完整樣本中，突破日收盤即失敗 <b>{count(comparison.commonFailedN)}</b> 次</span>}
         {rule === 'firstHit' ? <span title="同根日K同時觸及成功與失敗條件，無法確認先後，保守判失敗；分母包含共通失敗的全部完整訊號樣本">同根先後不明、保守判失敗 {rate(comparison.completeN ? comparison.sameBarFailedN / comparison.completeN * 100 : null)}（{count(comparison.sameBarFailedN)}／{count(comparison.completeN)} 完整訊號樣本）</span> : null}
       </div>
     </> : null}
@@ -206,14 +207,12 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
       {data?.scope === 'full' && data.asOf ? <span className="bo-asof">週報資料日 {formatDateTime(data.asOf, false)}</span> : null}
     </header>
     <div className="bo-body">
-      <p className="bo-note">每週更新一次（週六）；平日顯示上次完成的計算結果。</p>
       <div className="bo-history">
         <label>測試紀錄<select aria-label="突破條件測試日期" value={activeDate} onChange={event => setSelectedDate(event.target.value)}>
           <option value="latest">{latestLabel}</option>
           {snapshots.map(entry => <option key={entry.asOf} value={entry.asOf}>{formatDateTime(entry.markets[market] ?? entry.asOf, false)} 資料日・已保存</option>)}
         </select></label>
-        {result?.status === 'ok' && result.data.generatedAt ? <small>計算時間 {formatDateTime(result.data.generatedAt)}</small> : null}
-        <details className="bo-inline-help"><summary>參考日與保存說明</summary><p>以選取報表的最新有效資料日為基準，往前每個日曆月重算一次，共 6 個月；非交易日退到當時最近的有資料交易日。各次只使用該日以前的 K 線與完整 5 日觀察。月度歷史依真實日K事後回算，沿用計算時的上市名單。原始報表則至少相隔 {history?.status === 'ok' ? history.data.intervalDays : 20} 個日曆天才保存一次，取滿期後第一份成功產出的新資料日，休市或缺報會拉長間隔；不是圖上的每月回算日。下拉選單先標示行情資料日，再標示最新結果的計算日期，或「已保存」的歷史結果。{data?.monthly?.calculatedAt ? ` 歷史回算時間 ${formatDateTime(data.monthly.calculatedAt)}。` : ''}</p></details>
+        <details className="bo-inline-help"><summary>更新、參考日與保存說明</summary><p>每週更新一次（週六），平日顯示上次完成的計算結果。{result?.status === 'ok' && result.data.generatedAt ? `這份的計算時間 ${formatDateTime(result.data.generatedAt)}。` : ''}</p><p>以選取報表的最新有效資料日為基準，往前每個日曆月重算一次，共 6 個月；非交易日退到當時最近的有資料交易日。各次只使用該日以前的 K 線與完整 5 日觀察。月度歷史依真實日K事後回算，沿用計算時的上市名單。原始報表則至少相隔 {history?.status === 'ok' ? history.data.intervalDays : 20} 個日曆天才保存一次，取滿期後第一份成功產出的新資料日，休市或缺報會拉長間隔；不是圖上的每月回算日。下拉選單先標示行情資料日，再標示最新結果的計算日期，或「已保存」的歷史結果。{data?.monthly?.calculatedAt ? ` 歷史回算時間 ${formatDateTime(data.monthly.calculatedAt)}。` : ''}</p></details>
         {history && !snapshots.length ? <small>{history.status === 'ok' ? '尚無已保存的歷史結果。' : history.message}</small> : null}
       </div>
       {result === null ? <p className="muted-text" role="status">載入中…</p> : data?.scope === 'full' ? <BreakoutBody key={`${market}:${activeDate}`} data={data} params={params} /> :

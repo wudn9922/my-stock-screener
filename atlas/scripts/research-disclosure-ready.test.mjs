@@ -14,18 +14,17 @@ function deferred() {
 for (const [symbol, monthlyState] of [['6488.TWO', 'present'], ['2330.TW', 'empty'],
   ['6488.TWO', '404'], ['6488.TWO', 'failed'], ['AAPL', 'not-requested']]) {
   test(`${symbol}: disclosure waits for layout; monthly ${monthlyState} is a legal terminal state`, async () => {
-    const events = [], body = deferred(), chips = deferred(), request = deferred();
+    const events = [], body = deferred(), request = deferred();
     const taiwan = monthlyState !== 'not-requested';
     const l = selector => ({
       first() { return this; }, filter() { return this; }, locator: l,
       async count() { assert.match(selector, /details[.]data-research/); events.push('no-duplicate'); return 0; },
       async waitFor() {
         if (selector.includes('fin-folds')) { assert.match(selector, /page-state/); events.push('statement'); await body.promise; }
-        else if (selector.startsWith('.fin-chips-section')) { assert.match(selector, /aria-busy="false"/); events.push('chips'); await chips.promise; }
         else if (selector === 'volume-region') events.push('open');
         else throw Error('Unexpected readiness wait: ' + selector);
       },
-      async click() { assert.equal(selector, 'stock-tab-volume'); events.push('click'); },
+      async click() { assert.equal(selector, 'stock-tab-analysis'); events.push('click'); },
     });
     const page = {
       locator: l,
@@ -46,10 +45,10 @@ for (const [symbol, monthlyState] of [['6488.TWO', 'present'], ['2330.TW', 'empt
     const opened = openVolumeForResearch(page, base, symbol);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(events, [...(taiwan ? ['listen'] : []), 'navigate', 'statement']);
-    body.resolve(); request.resolve();
+    body.resolve();
     await new Promise(resolve => setImmediate(resolve));
-    if (taiwan) { assert.equal(events.at(-1), 'chips'); assert(!events.includes('click')); }
-    chips.resolve();
+    if (taiwan) assert(!events.includes('click'));
+    request.resolve();
     await opened;
     assert.deepEqual(events.slice(-4), ['paint', 'no-duplicate', 'click', 'open']);
     assert.equal(events.includes('transport-done'), taiwan && monthlyState !== 'failed');

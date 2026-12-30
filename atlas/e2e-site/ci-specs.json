@@ -81,6 +81,7 @@
     "navigation-recovery.spec.ts",
     "market-chart-controls.spec.ts",
     "chart-date-jump.spec.ts",
+    "tap-outside.spec.ts",
     "world-btc.spec.ts",
     "analysis-panel-layout.spec.ts",
     "notes-density.spec.ts",
@@ -107,7 +108,9 @@
     "push-chart-navigation.spec.ts",
     "network-boundary.spec.ts",
     "insider-buys.spec.ts",
+    "rankings.spec.ts",
     "chart-patterns.spec.ts",
+    "near-breakouts.spec.ts",
     "analyst-eps.spec.ts"
   ],
   "focused": {

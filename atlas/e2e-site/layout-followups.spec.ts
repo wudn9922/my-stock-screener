@@ -32,9 +32,11 @@ test('世界 views stay on one row on narrow phones in every view', async ({ pag
 test('the 價量 view opens directly with analysis and recommendations open from the shared header', async ({ page }) => {
   await mockSite(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
-  await page.getByTestId('stock-tab-volume').click();
+  await page.getByTestId('stock-tab-analysis').click();
   const view = page.getByRole('region', { name: '價量', exact: true });
-  await expect(view.locator('.stock-view-card > h2')).toHaveText(['價量分析']);
+  await expect(page.getByRole('navigation', { name: '分析項目' }).getByRole('button')).toHaveText(['價量', '相對大盤', '公告']);
+  await expect(page.getByTestId('stock-tab-volume')).toHaveAttribute('aria-current', 'page');
+  await expect(view.locator('.stock-view-card').first()).toBeVisible();
   await expect(view.getByTestId('ma-recommendation')).toHaveCount(0);
   await openStockMenu(page);
   await page.getByTestId('ma-recommendation-toggle').click();
