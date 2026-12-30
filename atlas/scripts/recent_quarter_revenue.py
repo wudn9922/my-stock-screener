@@ -170,6 +170,18 @@ def get_proof(q, i, rows, cik, receipts):
         if receipt["method"] == "explicit-no-revenue":
             pre_revenue |= number(income) and receipt["netIncome"] == income
             continue
+        if receipt["method"] == "sec-face-extension":
+            # FSDS has a rounded duration (qtrs), not the exact start. Require a
+            # second witness: same original accession, actual 80–100-day USD GAAP
+            # net-income context in the bulk file AND the stored quarter.
+            spans = {start for (start, close, accn), r in rows.items()
+                     if close == end and accn == receipt["accn"] and not r.get("currencyConflict")
+                     and r["form"] in ({"10-Q"}, {"10-K"}) and anchored(r, income)
+                     and r["filed"] == {receipt["filed"]}
+                     and 80 <= (date_value(close)-date_value(start)).days + 1 <= 100}
+            if len(spans) != 1 or receipt["netIncome"] != income:
+                continue
+            receipt = {**receipt, "start": spans.pop()}
         seen = True
         options.append((receipt["value"], receipt, number(income) and receipt["netIncome"] == income))
     if pre_revenue and not options and not conflict:

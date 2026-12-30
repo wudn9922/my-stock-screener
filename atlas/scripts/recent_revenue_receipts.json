@@ -43,6 +43,19 @@
         "url": "https://www.sec.gov/Archives/edgar/data/946673/000094667326000196/banr-09302026xex991earning.htm",
         "netInterest": 161893000,
         "noninterest": 15386000
+      },
+      {
+        "cik": 946673,
+        "accn": "0000946673-26-000196",
+        "end": "2026-06-30",
+        "method": "filing-face",
+        "tag": "Total revenue (GAAP)",
+        "value": 171962000,
+        "netIncome": 48886000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/946673/000094667326000196/banr-09302026xex991earning.htm",
+        "netInterest": 153740000,
+        "noninterest": 18222000
       }
     ],
     "BXMT": [
@@ -99,6 +112,22 @@
         "url": "https://www.sec.gov/Archives/edgar/data/707605/000110465926117201/asrv-ex99d1.htm",
         "netInterest": 10828000,
         "noninterest": 3967000
+      },
+      {
+        "cik": 707605,
+        "accn": "0001104659-26-004852",
+        "end": "2025-12-31",
+        "method": "filing-face",
+        "tag": "Net interest income + total non-interest income",
+        "value": 15302000,
+        "netIncome": 1442000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/707605/000110465926004852/asrv-20260120xex99d1.htm",
+        "netInterest": 10931000,
+        "noninterest": 4371000,
+        "noninterestExpense": 12900000,
+        "pretax": 1678000,
+        "provision": 724000
       }
     ],
     "FRAF": [
@@ -168,6 +197,32 @@
         "pretax": 5824000,
         "noninterestExpense": 10264000,
         "provision": -69000
+      },
+      {
+        "cik": 1605301,
+        "accn": "0001605301-26-000042",
+        "end": "2026-06-30",
+        "method": "filing-face",
+        "tag": "Total revenue (GAAP)",
+        "value": 15506000,
+        "netIncome": 4301000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/1605301/000160530126000042/a20260930ex9913rdqtrearnin.htm",
+        "netInterest": 14534000,
+        "noninterest": 972000
+      },
+      {
+        "cik": 1605301,
+        "accn": "0001605301-26-000042",
+        "end": "2026-03-31",
+        "method": "filing-face",
+        "tag": "Total revenue (GAAP)",
+        "value": 14834000,
+        "netIncome": 3867000,
+        "currency": "USD",
+        "url": "https://www.sec.gov/Archives/edgar/data/1605301/000160530126000042/a20260930ex9913rdqtrearnin.htm",
+        "netInterest": 13872000,
+        "noninterest": 962000
       }
     ],
     "ASUR": [

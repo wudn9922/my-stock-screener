@@ -14,6 +14,7 @@ from zipfile import BadZipFile
 from build_valuation_us import write_atomic
 from recent_quarter_revenue import PENDING, REASON_CODES, apply as fill, prior_sales, targets
 from recent_tw_insurance import load_receipts
+from recent_revenue_faces import read_store
 from sec_legacy_total_sales import cell
 from refresh_sec_eps_gaps import eligible
 from sec_client import FactsArchive, parse_ticker_map
@@ -36,7 +37,7 @@ def inventory(directory):
     return sorted(result, key=lambda it: (not it[0], it[1].stem))
 
 
-def run(directory, bulk=None, mapping=None, *, apply=False, audit=None):
+def run(directory, bulk=None, mapping=None, *, apply=False, audit=None, statement_faces=None):
     candidates = inventory(directory)
     receipts = load_receipts()["usa"]
     stats = {"beforeCompanies": len(candidates), "priorSalesCompanies": sum(prior for prior, _, _, _ in candidates),
@@ -45,6 +46,7 @@ def run(directory, bulk=None, mapping=None, *, apply=False, audit=None):
              "eligibleDomesticUSDPriorSales": sum(prior and ok for prior, _, _, ok in candidates)}
     if bulk is None or mapping is None:
         return stats
+    faces = read_store(statement_faces)
     methods, reasons = Counter(), Counter()
     touched, filled, remaining = 0, 0, 0
     ledger = {}
@@ -56,7 +58,8 @@ def run(directory, bulk=None, mapping=None, *, apply=False, audit=None):
         doc = json.loads(path.read_bytes())
         cik = mapping.get(path.stem)
         facts = bulk.company_facts(cik) if cik else None
-        changed, decisions = fill(doc, cik, facts, receipts.get(path.stem, ()))
+        reviewed = [*receipts.get(path.stem, ()), *faces.get(str(int(cik)), ())] if cik else []
+        changed, decisions = fill(doc, cik, facts, reviewed)
         if not decisions:
             reasons["來源未核實或資料受保護"] += len(targets(doc))
         for end, proof, why in decisions:
@@ -136,6 +139,8 @@ def main():
     p.add_argument("--inventory-only", action="store_true")
     p.add_argument("--taiwan-q4", type=int, help="offline whole-market Taiwan Q4 statement-gap inventory")
     p.add_argument("--audit", type=Path)
+    p.add_argument("--class-store", type=Path, default=ROOT/".cache/us-class-eps.json",
+                   help="same existing SEC class EPS store; custom income-statement totals if already available")
     args = p.parse_args()
     if args.taiwan_q4:
         from datetime import date
@@ -156,7 +161,12 @@ def main():
         bulk = FactsArchive(args.archive)
         mapping = parse_ticker_map(json.loads(args.tickers.read_bytes()))
         out = args.audit.open("w", encoding="utf-8") if args.audit else None
-        print(json.dumps(run(args.dir, bulk, mapping, apply=args.apply, audit=out), ensure_ascii=False))
+        try:
+            faces = json.loads(args.class_store.read_bytes()) if args.class_store.is_file() else {}
+        except (OSError, ValueError):
+            faces = {}  # Optional face cache unavailable; keep ordinary validated companyfacts path.
+        print(json.dumps(run(args.dir, bulk, mapping, apply=args.apply, audit=out, statement_faces=faces),
+                         ensure_ascii=False))
     except BadZipFile:
         print("SEC 離線原檔不可讀，本次未核實的缺值維持空白。")
     finally:

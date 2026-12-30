@@ -5,11 +5,14 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 
 import _test_paths  # noqa: F401
 import build_financials as fin
 import build_financials_tw_finmind as fm
 import build_statement_gaps as gaps
+import recent_revenue_faces as faces
+import sec_class_eps as share_classes
 import recent_quarter_revenue as rev
 import recent_tw_insurance as tw
 import refresh_recent_revenue as cli
@@ -190,6 +193,53 @@ class RecentRevenue(unittest.TestCase):
         d["quarterly"]["values"]["revenue"][0] = None
         self.assertFalse(tw.fill(docs, lambda *args, **kw: {labels[1]: read[labels[1]]},
                                  date(2026,12,30), {})[0])
+
+    def test_future_extension_from_same_is_table_uses_existing_fsds_read_and_exact_bulk_period(self):
+        # Shape of SEC FSDS primary IS. In particular, different dates, report
+        # numbers, segment members and year-to-date columns must not authenticate a total.
+        def archive(path, label="Total net revenue", ni_report="4", segment="", other=None, *, extra_table=False):
+            head = "adsh\treport\tline\tstmt\tinpth\trfile\ttag\tversion\tplabel\tnegating\n"
+            presentation = (f"{ACC}\t4\t12\tIS\t0\tH\tIssuerTotal\t{ACC}\t{label}\t0\n"
+                            f"{ACC}\t{ni_report}\t60\tIS\t0\tH\tNetIncomeLoss\tus-gaap/2026\tNet income\t0\n")
+            if extra_table:
+                presentation += f"{ACC}\t9\t12\tIS\t0\tH\tIssuerTotal\t{ACC}\t{label}\t0\n"
+            num = (f"{ACC}\tIssuerTotal\t{ACC}\t20260930\t1\tUSD\t{segment}\t\t45.0000\t\n"
+                   f"{ACC}\tNetIncomeLoss\tus-gaap/2026\t20260930\t1\tUSD\t\t\t3\t\n"
+                   f"{ACC}\tIssuerTotal\t{ACC}\t20260930\t3\tUSD\t\t\t100\t\n"
+                   f"{ACC}\tIssuerTotal\t{ACC}\t20260930\t1\tUSD\tSector=member\t\t2\t\n")
+            if other:
+                num += f"{ACC}\tIssuerTotal\t{ACC}\t20260930\t1\t{other[0]}\t\t\t{other[1]}\t\n"
+            with ZipFile(path, "w") as z:
+                z.writestr("sub.txt", "adsh\tcik\tform\tfiled\tperiod\n"
+                            + f"{ACC}\t1\t10-Q\t20261112\t20260930\n")
+                z.writestr("pre.txt", head+presentation)
+                z.writestr("num.txt", "adsh\ttag\tversion\tddate\tqtrs\tuom\tsegments\tcoreg\tvalue\tfootnote\n"+num)
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/"already-downloaded.zip"
+            archive(path)
+            before = share_classes.read_quarter(path, {1})
+            cache = {}
+            self.assertEqual(share_classes.read_quarter(path, {1}, recent_revenue=cache), before)
+            p, = faces.read_store({faces.CACHE: {"2026q4": cache}})["1"]
+            self.assertEqual((p["value"], p["netIncome"], p["label"]), (45, 3, "Total net revenue"))
+            self.assertIn("/R4.htm", p["url"])
+            d = doc()
+            rev.apply(d, 1, payload(fact("NetIncomeLoss", 3, start="2026-01-01")), [p])
+            self.assertIsNone(value(d))  # FSDS alone has no exact start: do not accept nine-month income.
+            rev.apply(d, 1, payload(fact("NetIncomeLoss", 3)), [p])
+            self.assertEqual(value(d), 45)
+            self.assertEqual(d["quarterly"][rev.PROOF][-1]["method"], "sec-face-extension")
+            snapshot = deepcopy(d)
+            self.assertFalse(rev.apply(d, 1, payload(fact("NetIncomeLoss", 3)), [p])[0])
+            self.assertEqual(d, snapshot)
+            for args in ({"label":"Rental revenue"}, {"label":"Total revenue (non-GAAP)"},
+                         {"ni_report":"5"}, {"segment":"Region=US"}, {"other":("EUR", 45)},
+                         {"other":("USD", 46)}, {"extra_table":True}):
+                archive(path, **args)
+                supplied = {}
+                share_classes.read_quarter(path, {1}, recent_revenue=supplied)
+                self.assertFalse(supplied, args)
 
     def test_dated_quarter_label_is_not_ytd_and_other_stored_anchors_must_tie(self):
         labels = ["115年04月01日至115年06月30日", "115年01月01日至115年06月30日"]
