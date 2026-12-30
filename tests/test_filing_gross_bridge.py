@@ -180,6 +180,39 @@ class FiledBridgeTest(unittest.TestCase):
         self.assertTrue(run(s, pages=table)[1])
         self.assertEqual(s["quarterly"]["values"]["costOfRevenue"], [60000])
 
+    def test_annual_face_counted_as_q4_requires_all_four_raw_observations(self):
+        old = (1458463000, 358604000, 666769000)
+        face = (742271000, 75502000, 666769000)
+        d = doc("2514.TW", old, "2016-12-31", market="TW")
+        d["annual"]["values"].update(operatingIncome=[467998000], netIncome=[392609000], pretaxIncome=[835707000])
+        d["quarterly"] = {"end": ["2016-" + suffix for suffix in ("03-31", "06-30", "09-30", "12-31")],
+                          "values": {"revenue": [28696000, 64945000, 622551000, 742271000],
+                                     "costOfRevenue": [94711000, 74527000, 113864000, 75502000],
+                                     "grossProfit": [None, None, None, 666769000]}}
+        quarters = deepcopy(d["quarterly"])
+        incomplete = deepcopy(d)
+        incomplete["quarterly"]["values"]["costOfRevenue"][0] = None
+        self.assertFalse(run(incomplete)[1])
+        conflicting = deepcopy(d)
+        conflicting["annual"]["values"]["netIncome"] = [392234000]  # consolidated, not attributable to the parent
+        self.assertFalse(run(conflicting)[1])
+        audit, changed = run(d)
+        self.assertTrue(changed)
+        self.assertEqual(audit[0]["reason"], "annual-filed-total-counted-as-q4")
+        self.assertEqual(bridge.observed(d["annual"], 0), face)
+        self.assertEqual(d["quarterly"], quarters)
+        self.assertEqual(d["annual"]["values"]["pretaxIncome"], [835707000])  # outside this review
+        self.assertFalse(run(d)[1])
+        # An upstream writer must not restore the bad annual roll-up. Do not pin
+        # it mechanically if the quarterly facts have since changed.
+        d["annual"]["values"]["revenue"] = [old[0]]
+        d["quarterly"]["values"]["revenue"][0] += 1000
+        self.assertFalse(run(d)[1])
+        d["quarterly"] = quarters
+        self.assertTrue(run(d)[1])
+        self.assertEqual(bridge.observed(d["annual"], 0), face)
+        self.assertEqual(len(d["quality"]["revisions"]), 2)
+
     def test_both_scheduled_markets_after_import_and_no_double_write(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

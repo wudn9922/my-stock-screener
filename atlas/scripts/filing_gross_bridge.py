@@ -30,13 +30,21 @@ TAGS = (*TOTALS, *COSTS, *PARTS, DA_COST, *ADJUSTMENTS, "GrossProfit",
 TRIO = gp.FIELDS
 
 # Historical face statements missing from the rolling MOPS cache. Store only exact
-# observed/printed columns and an independently matching pretax anchor, not formulas.
+# observed/printed columns and independent reported anchors, not formulas.
 # The following year's audited comparative table independently repeats the three lines.
 TW_FACES = {
     ("5523.TWO", "annual", "2015-12-31"): {
         "observed": (3_214_000, 5_167_000, 2_496_000), "printed": (3_214_000, 533_000, 2_681_000),
-        "pretax": -81_802_000, "filing": "https://www.fong-chien.com.tw/data/a03/2016052313165253983.pdf#page=81",
+        "anchors": {"pretaxIncome": -81_802_000},
+        "filing": "https://www.fong-chien.com.tw/data/a03/2016052313165253983.pdf#page=81",
         "comparative": "https://www.fong-chien.com.tw/data/a01/2017041111343966476.pdf#page=12",
+    },
+    ("2514.TW", "annual", "2016-12-31"): {
+        "observed": (1_458_463_000, 358_604_000, 666_769_000),
+        "printed": (742_271_000, 75_502_000, 666_769_000),
+        "anchors": {"netIncome": 392_609_000, "operatingIncome": 467_998_000}, "annualInQ4": True,
+        "filing": "https://financialfilings.com/filings/long-bon-2514/annual-report/2017/33920945/",
+        "comparative": "https://financialfilings.com/filings/long-bon-2514/annual-report/2018/33920987/",
     },
 }
 
@@ -201,7 +209,6 @@ def decide_sec(doc, kind, sec, i, end, old, cik, rows, other):
     return Proof("unconfirmed-filing-basis" if rows else "no-matching-companyfacts-duration")
 
 
-
 def direct_sec_face(doc, kind, end, vals, sec, i, cik, rows):
     face = SEC_FACES.get((doc["symbol"], kind, end))
     if (not face or str(cik or "").lstrip("0") != str(face["cik"]) or doc.get("currency") != face["currency"]
@@ -224,15 +231,37 @@ def direct_sec_face(doc, kind, end, vals, sec, i, cik, rows):
                  ("us-gaap", "USD", end, face["comparative"]))
 
 
-def mops_proof(symbol, kind, end, vals, section, i, table_values, pages):
+def annual_used_as_q4(doc, kind, end, before, printed):
+    """Prove the mistaken summation without calculating any replacement or changing Q4."""
+    if kind != "annual" or not end.endswith("-12-31") or before[2] != printed[2]:
+        return False
+    qs = doc.get("quarterly") or {}
+    ends = qs.get("end", [])
+    targets = [end[:4] + suffix for suffix in ("-03-31", "-06-30", "-09-30", "-12-31")]
+    if any(ends.count(e) != 1 for e in targets):
+        return False
+    indices = [ends.index(e) for e in targets]
+    if observed(qs, indices[-1]) != tuple(printed):
+        return False
+    for field, old, filing in zip(TRIO[:2], before[:2], printed[:2], strict=True):
+        parts = [gp.cell(qs.get("values", {}), field, i) for i in indices]
+        if old == filing or not all(gp.number(v) for v in parts) or sum(parts) != old:
+            return False
+    return True
+
+
+def mops_proof(doc, kind, end, vals, section, i, table_values, pages):
+    symbol = doc["symbol"]
     face = TW_FACES.get((symbol, kind, end))
     if (face and vals == face["observed"]
-            and gp.cell(section.get("values", {}), "pretaxIncome", i) == face["pretax"]
+            and all(gp.cell(section.get("values", {}), f, i) == v for f, v in face["anchors"].items())
+            and (not face.get("annualInQ4") or annual_used_as_q4(doc, kind, end, vals, face["printed"]))
             and (not table_values or tuple(table_values) == face["printed"])):
         changes = tuple((f, new) for f, old, new in zip(TRIO, vals, face["printed"], strict=True) if old != new)
-        return Proof("filed-face-and-later-comparative", face["filing"], f"{symbol}/{end}/C",
+        return Proof("annual-filed-total-counted-as-q4" if face.get("annualInQ4") else "filed-face-and-later-comparative",
+                     face["filing"], f"{symbol}/{end}/C",
                      ("4000", "5000", "5900"), face["printed"], changes,
-                     ("TWD", "consolidated", end, "7900", face["pretax"], face["comparative"]))
+                     ("TWD", "consolidated", end, *face["anchors"], face["comparative"]))
     if not table_values:
         return Proof("no-direct-mops-quarter-or-year")
     yy, mm, _ = end.split("-")
@@ -256,6 +285,8 @@ def mops_proof(symbol, kind, end, vals, section, i, table_values, pages):
             if gp.number(recorded):
                 anchors.append(entry[0] * 1000 == recorded)
     differences = [(f, new) for f, old, new in zip(TRIO, vals, triples, strict=True) if old != new]
+    if (annual_used_as_q4(doc, kind, end, vals, triples) and anchors and all(anchors) and r-c == g):
+        return Proof("annual-filed-total-counted-as-q4", url, ident, tags, triples, tuple(differences), context)
     if (len(differences) == 1 and differences[0][0] != "revenue" and anchors and all(anchors)
             and r-c == g and (mm == "12" if kind == "annual" else mm == "03")):
         return Proof("mops-filed-face-line", url, ident, tags, triples, tuple(differences), context)
@@ -288,6 +319,8 @@ def restore(doc):
         before, after = r.get("beforeRow") or (), r.get("afterRow") or ()
         if (actual != r.get("asOf") or len(before) != 3 or len(after) != 3
                 or gp.cell(s, "grossReview", i) or gp.cell(s, "grossInput", i)
+                or (r.get("reason") == "annual-filed-total-counted-as-q4"
+                    and not annual_used_as_q4(doc, kind, end, before, after))
                 or arb.independently_filed(s, i, field, actual, r)):
             continue
         vals = observed(s, i)
@@ -329,7 +362,7 @@ def apply(doc, cik, archive, pages, day, mops_reader):
             proof = Proof("existing-review-or-hold")
         elif is_tw:
             td = mops_reader(pages, doc["symbol"], kind, end) if currency == "TWD" else None
-            proof = (mops_proof(doc["symbol"], kind, end, vals, s, i, td, pages)
+            proof = (mops_proof(doc, kind, end, vals, s, i, td, pages)
                      if currency == "TWD" else Proof("unconfirmed-currency"))
         else:
             filings = rows.get((kind, actual), {})
