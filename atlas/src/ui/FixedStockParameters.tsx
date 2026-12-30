@@ -78,7 +78,7 @@ export function FixedStockParameters({
     }
   };
   return (
-    <ConsoleDialog title={`${ticker} 個股均線（所有清單共用）`} busy={busy} onClose={onClose}>
+    <ConsoleDialog title={`${ticker} 個股均線（所有清單共用）`} busy={busy} keepEdits onClose={onClose}>
       <HelpDisclosure label="個股均線（所有清單共用）">
         {access.storageMode === 'cloud'
           ? '個股均線會保存到你的 Supabase 帳號，出榜或刪除清單後仍保留。'
