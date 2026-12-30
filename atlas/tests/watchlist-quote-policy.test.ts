@@ -37,6 +37,23 @@ describe('watchlist completed exchange session', () => {
     expect(watchlistQuoteStatus('^N225', undefined, { time: unix('2026-11-27T00:00:00Z') }, now, now, calendar))
       .toBe('交易時段未確認 · 指數報價 —');
   });
+  it.each([
+    ['2026-11-30T12:31:00Z', '盤前 · 11/27 收盤（紐約）'],
+    ['2026-11-27T19:10:00Z', '盤後 · 11/27 收盤（紐約）'], // Friday's 13:00 early close
+    ['2026-11-28T12:31:00Z', '已收盤 · 11/27 收盤（紐約）'],
+    ['2026-11-30T08:30:00Z', '已收盤 · 11/27 收盤（紐約）'],
+  ])('labels the exchange phase at %s independently of the retained close', async (clock, label) => {
+    const now = Date.parse(clock);
+    await calendar.ensure(now);
+    expect(watchlistQuoteStatus('OKTA', undefined, { time: unix('2026-11-27T14:30:00Z') }, now, now, calendar)).toBe(label);
+    expect(watchlistQuoteStatus('OKTA', undefined, undefined, now, now, calendar)).toBe(label.split(' · ')[0]);
+  });
+  it('does not use premarket fallback on a calendar-confirmed holiday', async () => {
+    const now = Date.parse('2026-11-26T12:31:00Z');
+    await calendar.ensure(now);
+    expect(watchlistQuoteStatus('OKTA', undefined, { time: unix('2026-11-25T14:30:00Z') }, now, now, calendar))
+      .toBe('已收盤 · 11/25 收盤（紐約）');
+  });
   it('hides older extended values even when there is no visible daily quote date', async () => {
     const now = Date.parse('2026-11-30T13:00:00Z');
     await calendar.ensure(now);

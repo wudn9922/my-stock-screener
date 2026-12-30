@@ -529,13 +529,15 @@ test('batch45: the signed-in five-stock board distinguishes pending rows from an
   const rows = page.getByRole('list', { name: '自選行情列表' }).locator('.wb-row');
   await expect(rows).toHaveCount(5);
   await expect(rows.first().getByTestId('board-extended-quote')).toContainText('盤前參考 251.24');
-  await expect(page.getByTestId('board-live-time')).toHaveText('已收盤 · 12/29 收盤（紐約）');
+  await expect(page.getByTestId('board-live-time')).toHaveText('盤前 · 12/29 收盤（紐約）');
+  await expect(rows.getByText('盤前 等待更新', { exact: true })).toHaveCount(4);
+  await expect(rows.getByText('盤前 暫無成交', { exact: true })).toHaveCount(0);
   expect(attempts).toEqual(['OKTA']);
   if (info.project.name === 'desktop-chromium') {
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     const png = await page.screenshot({ animations: 'disabled' });
     const encoded = png.toString('base64');
-    console.log('B45G1_before_390_BYTES=' + png.length);
-    for (let i = 0; i < encoded.length; i += 3000) console.log('B45G1_before_390_' + i + '=' + encoded.slice(i, i + 3000));
+    console.log('B45G1_after_390_BYTES=' + png.length);
+    for (let i = 0; i < encoded.length; i += 3000) console.log('B45G1_after_390_' + i + '=' + encoded.slice(i, i + 3000));
   }
 });

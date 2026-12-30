@@ -217,7 +217,8 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
   const profile = getMarketProfile(row.symbol);
   const supportsExtended = supportsBoardExtended(row.symbol);
   const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, serverMarketAccess);
-  const extended = useLiveExtendedQuote(row.symbol, live && supportsExtended && access.status === 'ready' && !!defaultMarketProxyUrl(), 'board');
+  const canRotate = supportsExtended && access.status === 'ready' && !!defaultMarketProxyUrl();
+  const extended = useLiveExtendedQuote(row.symbol, live && canRotate, 'board');
   const cachedDay = cachedQuote?.time == null ? null : calendarDate(cachedQuote.time, profile);
   const hidingOldDaily = calendarPending || watchlistDailyIsStale(cachedDay, cutoff);
   const print = !calendarPending ? boardIntradayPrint(row.symbol, regularQuote, dailyBar?.time, access.status === 'ready', Date.now()) : null;
@@ -263,7 +264,7 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
               {failure && !bars && !print ? '載入失敗' : changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(changePct).replace(/^[+-]/, '')}`}
             </small>
           </span>
-          {supportsExtended && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} live={extended} signedOut={access.status === 'signed-out'} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
+          {supportsExtended && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} live={extended} boardRotation={canRotate} signedOut={access.status === 'signed-out'} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
         {row.mode && <>

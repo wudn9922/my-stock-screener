@@ -1,4 +1,5 @@
 import { inRegularSession } from './LiveQuotes';
+import { extendedWindowAt } from './extendedMarketHours';
 import { indexZone } from './foreignIndex';
 import { marketCalendar, type MarketCalendarStore } from './MarketCalendar';
 import { calendarDate, getMarketProfile, sessionDate } from './MarketProfile';
@@ -34,12 +35,18 @@ export function watchlistDailyIsStale(day: string | null | undefined, cutoff: Wa
 export function watchlistQuoteStatus(symbol: string, quote: Quote | undefined, bar: Pick<Bar, 'time'> | undefined,
   receivedAt: number, now = Date.now(), calendar: Calendar = marketCalendar): string {
   const profile = getMarketProfile(symbol);
-  if (profile.market !== 'US' || indexZone(symbol) || quote?.dataState === 'simulated' || inRegularSession(profile, now, 0))
+  if (profile.market !== 'US' || indexZone(symbol) || quote?.dataState === 'simulated')
     // This toolbar timestamps a multi-symbol batch, not one stock's price.
     return quoteStatus(symbol, quote, receivedAt, now, 'batch');
-  if (!bar || !Number.isFinite(bar.time) || bar.time > now / 1000 || quote?.cacheStatus === 'stale') return '已收盤';
+  const window = extendedWindowAt(now / 1000, calendar);
+  const today = calendar.sessionForDate('US', sessionDate(now / 1000, profile));
+  const regular = today === undefined ? inRegularSession(profile, now, 0)
+    : !!today && today.open <= now / 1000 && now / 1000 < today.close;
+  if (regular) return quoteStatus(symbol, quote, receivedAt, now, 'batch');
+  const phase = window?.mode === 'pre' ? '盤前' : window?.mode === 'post' ? '盤後' : '已收盤';
+  if (!bar || !Number.isFinite(bar.time) || bar.time > now / 1000 || quote?.cacheStatus === 'stale') return phase;
   const day = calendarDate(bar.time, profile);
   const session = calendar.sessionForDate('US', day);
-  if (!session || now < session.close * 1000 || watchlistDailyIsStale(day, watchlistMarketCutoff('US', now, calendar))) return '已收盤';
-  return `已收盤 · ${day.slice(5).replace('-', '/')} 收盤（紐約）`;
+  if (!session || now < session.close * 1000 || watchlistDailyIsStale(day, watchlistMarketCutoff('US', now, calendar))) return phase;
+  return `${phase} · ${day.slice(5).replace('-', '/')} 收盤（紐約）`;
 }
