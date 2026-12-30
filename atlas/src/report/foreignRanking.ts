@@ -72,7 +72,7 @@ export const canFilterForeignSteady = (file: ForeignRankingFile) => Object.value
 export function foreignSteadyNotice(file: ForeignRankingFile | null | undefined): string | null {
   if (!file || !canFilterForeignSteady(file)) return null;
   const unknown = Object.values(file.stocks).filter(({ steady }) => !steady).length;
-  return `外資持股截至 ${file.days.twse.asOf}${unknown ? `；${unknown} 檔的紀錄未滿 13 週，不會列入。` : ''}`;
+  return `外資持股到 ${file.days.twse.asOf}${unknown ? `；${unknown} 檔未滿 13 週，不列入。` : ''}`;
 }
 
 export function foreignSteadyPill(file: ForeignRankingFile | null | undefined, symbol: string) {

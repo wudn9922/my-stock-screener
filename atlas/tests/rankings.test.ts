@@ -97,7 +97,7 @@ describe('Taiwan foreign 13-week steady buying filter', () => {
   });
 
   it('says which stocks cannot be judged, and blocks without figures instead of showing an unfiltered list', () => {
-    expect(foreignSteadyNotice(file)).toContain('1 檔的紀錄未滿 13 週');
+    expect(foreignSteadyNotice(file)).toContain('1 檔未滿 13 週');
     const older = parseForeignRanking({ ...file, stocks: Object.fromEntries(Object.entries(file.stocks).map(([symbol, { steady: _, ...rest }]) => [symbol, rest])) });
     for (const [context, reason] of [
       [{ market: 'TW', foreignRanking: undefined }, '載入中'], [{ market: 'TW', foreignRanking: null }, '無法取得'],
