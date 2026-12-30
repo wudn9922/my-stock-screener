@@ -454,7 +454,7 @@ export function ImportHoldings({ account, directory, initial, previous = [], clo
                 await onSave(nextAccount, previewHoldings(preview.rows, nextAccount, source), sales);
                 } finally { saving.current=false; }
               });
-            }
+            }}
           >
             {busy ? '儲存中…' : '用這份資料取代此帳戶持股'}
           </button>
