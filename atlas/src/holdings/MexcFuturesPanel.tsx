@@ -43,13 +43,9 @@ export function MexcFuturesPanel({
       <header>
         <h4>合約部位</h4>
         <small>合約權益計入美股總計</small>
+        {updatedAt && <small data-testid="mexc-futures-time">合約資料時間 {formatDateTime(updatedAt)}</small>}
       </header>
       {loading && <p role="status">合約部位讀取中…</p>}
-      {updatedAt && (
-        <p className="holdings-muted" data-testid="mexc-futures-time">
-          合約資料時間 {formatDateTime(updatedAt)}
-        </p>
-      )}
       {failed && futures?.status !== 'unavailable' && (
         <p role="status">
           合約資料暫時無法讀取

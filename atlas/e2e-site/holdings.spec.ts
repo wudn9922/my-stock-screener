@@ -317,7 +317,7 @@ test('the entry calculator opens over a holding, works out adding to it and leav
   const row = (label: string) => tool.locator('.risk-plan dl > div').filter({ has: page.getByText(label, { exact: true }) });
   await expect(row('停損價')).toContainText(/−\d+\.\d+%/);
   // Before any money is entered it already says what the shares held would do at that stop.
-  await expect(row('整筆打到停損')).toContainText('只算原有持股');
+  await expect(row('整筆打到停損')).toContainText('只算原有的持股');
   await tool.getByLabel('總資金（TWD）').fill('100000000');
   await expect(row('可再買')).toContainText('張');
   await expect(row('加碼後均價')).toContainText(/共 [\d,]+ 股/);
