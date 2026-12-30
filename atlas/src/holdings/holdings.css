@@ -203,7 +203,21 @@
 /* Data first; operations and provenance below. Normal positions fit in one compact row. */
 .holdings-panel { gap: 10px; }
 .holdings-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
-.holdings-selectors { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); margin: 0; gap: 8px; }
+.holdings-selectors { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); margin: 0; gap: 6px 12px; }
+.holdings-selector-shortcut { grid-column: 1 / -1; display: flex; justify-content: flex-start; }
+.holdings-account-shortcut {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.3;
+  text-decoration: none;
+}
+.holdings-account-shortcut:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .holdings-selectors label { gap: 2px; font-size: 11px; color: var(--text-3); }
 .holdings-selectors select { font-size: 13px; padding: 6px; }
 .holdings-cards { display: block; }
@@ -263,3 +277,15 @@
 .swing-check dt { color: var(--text-3); font-size: 11px; }
 .swing-check dd { margin: 0; font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .swing-check dd small { display: block; font-size: 12px; }
+
+.holdings-import,
+#holdings-account-settings,
+#holdings-account-actions {
+  scroll-margin-top: 5rem;
+}
+.holdings-changes ul {
+  display: grid;
+  gap: .75rem;
+  padding-inline-start: 1.25rem;
+}
+.holdings-changes li p { margin: .25rem 0; }

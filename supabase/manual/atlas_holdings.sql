@@ -46,6 +46,16 @@ declare
   opening_value jsonb;
   cash_item jsonb;
   ledger_stamp text;
+  sale jsonb;
+  sale_ids text[];
+  sale_note text;
+  basis_note text;
+  sold_quantity numeric;
+  sold_cost numeric;
+  gross_proceeds numeric;
+  previous_quantity numeric;
+  previous_cost numeric;
+  linked boolean;
 begin
   if owner_id is null or owner_id !~ '^[UE][0-9a-f]{32}$' or jsonb_typeof(payload) is distinct from 'object'
     or operation is null
@@ -55,7 +65,7 @@ begin
   if operation <> 'list' then
     -- Serialize ALL of this owner's writes: concurrent tabs cannot bypass row limits.
     perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('atlas-holdings:' || owner_id, 0));
-    if operation = 'replaceAccount' then
+    if operation in ('replaceAccount','replaceWithSales') then
       definition_value := (payload->'account') - 'principalSetAt' - 'principalOpening' - 'cashAdjustments';
       account_uuid := (definition_value->>'id')::uuid;
       if jsonb_typeof(payload->'holdings') is distinct from 'array' or jsonb_typeof(definition_value) is distinct from 'object'
@@ -88,7 +98,7 @@ begin
     end if;
     select count(*) into old_count from public.atlas_holdings h where h.line_user_id = owner_id and h.account_id = account_uuid;
     select count(*) into total_count from public.atlas_holdings h where h.line_user_id = owner_id;
-    if operation = 'replaceAccount' then
+    if operation in ('replaceAccount','replaceWithSales') then
       -- An omitted optional principal is not permission to erase it (older clients and broker sync).
       -- Clearing requires the dedicated, revision-checked setPrincipal action.
       if existing.definition ? 'principal' then
@@ -136,7 +146,8 @@ begin
           or cash_item->>'amount' !~ '[1-9]'
           or jsonb_typeof(cash_item->'note') is distinct from 'string'
           or length(btrim(cash_item->>'note')) not between 1 and 80
-          or cash_item->>'note' ~ '[[:cntrl:]]' then return jsonb_build_object('status','invalid'); end if;
+          or cash_item->>'note' ~ '[[:cntrl:]]'
+          or btrim(cash_item->>'note') like '【匯入成交】%' or btrim(cash_item->>'note') like '【匯入成本】%' then return jsonb_build_object('status','invalid'); end if;
         opening_value := coalesce(existing.definition->'cashAdjustments','[]'::jsonb);
         if exists (select 1 from jsonb_array_elements(opening_value) where value->>'id'=cash_item->>'id') then
           return jsonb_build_object('status','conflict');
@@ -168,7 +179,7 @@ begin
     else
       return jsonb_build_object('status','invalid');
     end if;
-    if operation in ('replaceAccount','upsert') then
+    if operation in ('replaceAccount','replaceWithSales','upsert') then
       -- Validate the entire incoming set BEFORE replacing the previous rows.
       for item in select value from jsonb_array_elements(target) loop
         if jsonb_typeof(item) is distinct from 'object' or not (item ?& array['id','accountId','symbol','market','quantity','averageCost','costCurrency','source'])
@@ -186,7 +197,77 @@ begin
       end loop;
       if (select count(*) from jsonb_array_elements(target)) <> (select count(distinct value->>'symbol') from jsonb_array_elements(target))
         or (select count(*) from jsonb_array_elements(target)) <> (select count(distinct value->>'id') from jsonb_array_elements(target)) then return jsonb_build_object('status','invalid'); end if;
-      if operation = 'replaceAccount' then
+      if operation = 'replaceWithSales' then
+        -- Only manual, independently funded stock accounts. The client cannot
+        -- assert a sale on behalf of a linked broker, or replace a different account type.
+        if not (existing.definition ? 'principal') or existing.definition->>'kind' = 'crypto-exchange'
+          or existing.definition->>'broker' = 'mexc'
+          or existing.definition->>'kind' is distinct from definition_value->>'kind'
+          or existing.definition->>'currency' is distinct from definition_value->>'currency'
+          or existing.definition->>'broker' is distinct from definition_value->>'broker'
+          or exists (select 1 from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=account_uuid and h.source='api')
+          or jsonb_typeof(payload->'sales') is distinct from 'array' then return jsonb_build_object('status','invalid'); end if;
+        if jsonb_array_length(payload->'sales') not between 1 and 20 then return jsonb_build_object('status','limit'); end if;
+        if pg_catalog.to_regclass('public.atlas_statement_links') is not null then
+          execute 'select exists(select 1 from public.atlas_statement_links where line_user_id=$1 and account_id=$2)'
+            into linked using owner_id,account_uuid;
+          if linked then return jsonb_build_object('status','invalid'); end if;
+        end if;
+        if pg_catalog.to_regclass('public.atlas_sinopac_sync') is not null then
+          execute 'select exists(select 1 from public.atlas_sinopac_sync where line_user_id=$1 and account_id=$2)'
+            into linked using owner_id,account_uuid;
+          if linked then return jsonb_build_object('status','invalid'); end if;
+        end if;
+        opening_value := coalesce(existing.definition->'cashAdjustments','[]'::jsonb);
+        ledger_stamp := to_char(greatest(clock_timestamp(), coalesce((existing.definition->>'principalSetAt')::timestamptz + interval '1 millisecond',clock_timestamp()))
+          at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+        sale_ids := array[]::text[];
+        for sale in select value from jsonb_array_elements(payload->'sales') loop
+          if jsonb_typeof(sale) is distinct from 'object'
+            or not (sale ?& array['symbol','price','id','basisId'])
+            or (sale - 'symbol' - 'price' - 'id' - 'basisId') <> '{}'::jsonb
+            or exists(select 1 from unnest(array['symbol','price','id','basisId']) as f(field) where jsonb_typeof(sale->field) is distinct from 'string')
+            or sale->>'symbol' !~ '^[A-Z0-9][A-Z0-9./-]{0,31}$'
+            or sale->>'price' !~ '^(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
+            or sale->>'price' !~ '[1-9]'
+            or sale->>'id' !~ '^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
+            or sale->>'basisId' !~ '^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
+            or sale->>'id'=sale->>'basisId'
+            or sale->>'id'=any(sale_ids) or sale->>'basisId'=any(sale_ids)
+            or exists(select 1 from jsonb_array_elements(opening_value) where value->>'id' in (sale->>'id',sale->>'basisId'))
+            or (select count(*) from jsonb_array_elements(payload->'sales') where value->>'symbol'=sale->>'symbol')<>1
+            then return jsonb_build_object('status','invalid'); end if;
+          sale_ids := sale_ids || array[sale->>'id',sale->>'basisId'];
+          select h.quantity,h.average_cost into previous_quantity,previous_cost from public.atlas_holdings h
+            where h.line_user_id=owner_id and h.account_id=account_uuid and h.symbol=sale->>'symbol';
+          if not found then return jsonb_build_object('status','invalid'); end if;
+          sold_quantity := previous_quantity-coalesce((select (value->>'quantity')::numeric from jsonb_array_elements(target)
+            where value->>'symbol'=sale->>'symbol'),0);
+          if sold_quantity<=0 then return jsonb_build_object('status','invalid'); end if;
+          gross_proceeds := pg_catalog.trim_scale(round(sold_quantity*(sale->>'price')::numeric,18));
+          sold_cost := pg_catalog.trim_scale(round(sold_quantity*previous_cost,18));
+          sale_note := '【匯入成交】匯入時賣出 ' || (sale->>'symbol') || ' ' ||
+            (case when definition_value->>'currency'='TWD' and mod(sold_quantity,1000)=0
+              then pg_catalog.trim_scale(sold_quantity/1000)::text || ' 張'
+              else pg_catalog.trim_scale(sold_quantity)::text || ' 股' end) || ' @ ' || pg_catalog.trim_scale((sale->>'price')::numeric)::text;
+          basis_note := '【匯入成本】已釋出持股成本 ' || (sale->>'symbol');
+          if gross_proceeds<=0 or gross_proceeds>=1000000000000000 or sold_cost>=1000000000000000
+            or length(sale_note)>80 or length(basis_note)>80 then return jsonb_build_object('status','limit'); end if;
+          -- The existing principal-minus-current-cost formula already releases sold cost.
+          -- Keep the full sale receipt, and offset that released basis exactly once.
+          opening_value := opening_value || jsonb_build_array(jsonb_build_object(
+            'id',sale->>'id','amount',gross_proceeds::text,'note',sale_note,'at',ledger_stamp));
+          if sold_cost<>0 then
+            opening_value := opening_value || jsonb_build_array(jsonb_build_object(
+              'id',sale->>'basisId','amount',(-sold_cost)::text,'note',basis_note,'at',ledger_stamp));
+          end if;
+        end loop;
+        definition_value := definition_value || jsonb_build_object('cashAdjustments',opening_value);
+        if jsonb_array_length(opening_value)>20 or octet_length(definition_value::text)>4096 then
+          return jsonb_build_object('status','limit');
+        end if;
+      end if;
+      if operation in ('replaceAccount','replaceWithSales') then
         insert into public.atlas_holding_accounts(line_user_id,id,definition)
           values(owner_id,account_uuid,definition_value)
           on conflict(line_user_id,id) do update set definition=excluded.definition;

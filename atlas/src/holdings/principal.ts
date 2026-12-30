@@ -1,5 +1,5 @@
 import {
-  Money, accountMarket, decimalText,
+  Money, accountMarket, decimalText, isImportSaleAdjustment,
   type CashLedgerSource, type CashLedgerTrade, type Holding, type HoldingAccount, type HoldingAccountState, type HoldingCurrency, type HoldingValue,
 } from './model';
 
@@ -28,10 +28,10 @@ const dayInMarket = (value: string, currency: HoldingCurrency) => new Date(value
 });
 /** Saved in the note of an adjustment the owner marks as income or cost, so storage keeps its shape. */
 export const INCOME_NOTE = '損益：';
-function adjustmentSum(account: HoldingAccount, since?: string,exclude?:string) {
+function adjustmentSum(account: HoldingAccount, since?: string,exclude?:string, broker = false) {
   const cutoff = since ? Date.parse(since) : -Infinity;
   return (account.cashAdjustments ?? []).reduce((sum, item) =>
-    item.id!==exclude && (Date.parse(item.at) > cutoff || item.opening && Date.parse(item.at) === cutoff) ? sum.plus(item.amount) : sum, ZERO());
+    item.id!==exclude && (!broker || !isImportSaleAdjustment(item.note)) && (Date.parse(item.at) > cutoff || item.opening && Date.parse(item.at) === cutoff) ? sum.plus(item.amount) : sum, ZERO());
 }
 
 /** Principal plus money moved in or out since it was set, for accounts whose value the exchange reports itself. */
@@ -118,9 +118,9 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
     const origin=account.cashAdjustments?.find(i=>i.opening&&i.at===since);
     // Confirmed broker cash stands as entered. Without it only the typed capital is known, and
     // the cash is whatever the positions held at the start leave of it.
-    let cash = !origin ? new Money(account.principal).minus(openingCost).plus(adjustmentSum(account,since))
-      : origin.openingCash !== undefined ? new Money(origin.openingCash).plus(adjustmentSum(account,since,origin.id))
-      : new Money(account.principal).minus(lotsCost(savedLots)).plus(adjustmentSum(account,since));
+    let cash = !origin ? new Money(account.principal).minus(openingCost).plus(adjustmentSum(account,since,undefined,true))
+      : origin.openingCash !== undefined ? new Money(origin.openingCash).plus(adjustmentSum(account,since,origin.id,true))
+      : new Money(account.principal).minus(lotsCost(savedLots)).plus(adjustmentSum(account,since,undefined,true));
     // Dividends, interest and fees belong to the return; any other adjustment is money moved in or out.
     const income = (account.cashAdjustments ?? []).reduce((sum,item) =>
       !item.opening && item.note.startsWith(INCOME_NOTE) && Date.parse(item.at) > when ? sum.plus(item.amount) : sum, ZERO());
@@ -238,8 +238,14 @@ function metrics(
   const linked = states.filter(state=>state.ledger.status!=='unlinked');
   const ledgerStatus = linked.find(state=>state.ledger.status!=='verified')?.ledger.status
     ?? (linked.length ? 'verified' : 'unlinked');
-  const realized = linked.length && linked.every(state=>state.ledger.realized!==null)
-    ? linked.reduce((sum,state)=>sum.plus(state.ledger.realized!),ZERO()) : null;
+  const manualSales = states.filter(state=>state.ledger.status==='unlinked')
+    .flatMap(({ account })=>(account.cashAdjustments ?? []).filter(item=>isImportSaleAdjustment(item.note)
+      && Date.parse(item.at)> (account.principalSetAt ? Date.parse(account.principalSetAt) : -Infinity)));
+  const manualRealized = manualSales.reduce((sum,item)=>sum.plus(item.amount),ZERO());
+  const realized = linked.length
+    ? linked.every(state=>state.ledger.realized!==null)
+      ? linked.reduce((sum,state)=>sum.plus(state.ledger.realized!),manualRealized) : null
+    : manualSales.length ? manualRealized : null;
   const waiting = accounts.some((account) => pending.has(account.id));
   const without = accounts.filter((account) => account.principal === undefined).length;
   const sharing = without < accounts.length && accounts.every((account) => sharesCapital(account.currency)) ? without : 0;

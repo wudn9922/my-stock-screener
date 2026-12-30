@@ -1,8 +1,9 @@
 import Decimal from 'decimal.js';
 export * from '../../../supabase/functions/user-settings/holdings';
 import {
-  validateHoldingsDocument,
-  type HoldingAccount,
+  validateHoldingsDocument, validateImportSales, validateCashAdjustmentInput,
+  IMPORT_SALE_NOTE, IMPORT_BASIS_NOTE, CASH_ADJUSTMENTS_MAX,
+  type ImportSale, type HoldingAccount,
   type Holding,
   type HoldingsDocument,
 } from '../../../supabase/functions/user-settings/holdings';
@@ -41,6 +42,38 @@ export function replaceAccount(
       },
     ],
   });
+}
+/** Apply position changes and their two cash legs as one immutable document. The RPC
+ * repeats the same checks against the locked old positions for cloud accounts. */
+export function replaceWithSales(document: HoldingsDocument, account: HoldingAccount, holdings: Holding[],
+  rawSales: ImportSale[], revision: number, at: string): HoldingsDocument {
+  const previous = document.accounts.find(entry => entry.account.id === account.id);
+  if (!previous || previous.revision !== revision || !previous.account.principal
+    || previous.account.kind === 'crypto-exchange' || previous.account.broker === 'mexc'
+    || previous.holdings.some(h => h.source === 'api')
+    || account.kind !== previous.account.kind || account.currency !== previous.account.currency || account.broker !== previous.account.broker)
+    throw new Error('帳戶或庫存已變更，請重新核對。');
+  const next = replaceAccount(document,account,holdings);
+  const entry = next.accounts.find(row => row.account.id === account.id)!;
+  const adjustments = [...(entry.account.cashAdjustments ?? [])];
+  for (const sale of validateImportSales(rawSales)) {
+    const old = previous.holdings.find(row => row.symbol === sale.symbol);
+    const current = entry.holdings.find(row => row.symbol === sale.symbol);
+    const quantity = new Money(old?.quantity ?? 0).minus(current?.quantity ?? 0);
+    if (!old || !quantity.gt(0) || adjustments.some(r => r.id === sale.id || r.id === sale.basisId))
+      throw new Error('持股已變更，請重開匯入預覽。');
+    const unit = account.currency === 'TWD' && quantity.mod(1000).isZero() ? decimalText(quantity.div(1000)) + ' 張' : decimalText(quantity) + ' 股';
+    const amount = decimalText(quantity.times(sale.price));
+    const cost = decimalText(quantity.times(old.averageCost).negated());
+    adjustments.push({...validateCashAdjustmentInput({id:sale.id,amount,
+      note:IMPORT_SALE_NOTE + '匯入時賣出 ' + sale.symbol + ' ' + unit + ' @ ' + decimalText(sale.price)}),at});
+    if (cost !== '0') adjustments.push({...validateCashAdjustmentInput({id:sale.basisId,amount:cost,
+      note:IMPORT_BASIS_NOTE + '已釋出持股成本 ' + sale.symbol}),at});
+  }
+  entry.account.cashAdjustments = adjustments;
+  if (adjustments.length > CASH_ADJUSTMENTS_MAX || new TextEncoder().encode(JSON.stringify(entry.account)).length > 4096)
+    throw new Error('現金紀錄已達上限，持股未修改。');
+  return validateHoldingsDocument(next);
 }
 export interface HoldingQuote {
   price: string;

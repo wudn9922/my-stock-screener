@@ -4,7 +4,8 @@ import { holdingsContextApi } from './contextApi';
 import {
   emptyHoldings,
   decimalText, holdingDecimal, brokerOpeningCash,
-  replaceAccount,
+  replaceAccount, replaceWithSales, isImportSaleAdjustment,
+  type ImportSale,
   validateHoldingsDocument,
   validateCashAdjustmentInput,
   type CashAdjustment,
@@ -82,6 +83,19 @@ export class HoldingsStore {
       expectedRevision: this.snapshot.document.accounts.find((a) => a.account.id === account.id)?.revision ?? null,
     });
   }
+  async replaceSales(account: HoldingAccount, holdings: Holding[], sales: ImportSale[], revision: number) {
+    this.active();
+    const previous = this.snapshot.document.accounts.find(row=>row.account.id===account.id);
+    if (!previous || previous.revision !== revision) throw new Error('持股已更新，請重新預覽。');
+    const now = new Date().toISOString();
+    const at = previous.account.principalSetAt && now <= previous.account.principalSetAt
+      ? new Date(Date.parse(previous.account.principalSetAt)+1).toISOString() : now;
+    const next = replaceWithSales(this.snapshot.document,account,holdings,sales,revision,at);
+    const saved = await this.write(next, 'holdings.replaceWithSales', {account, holdings, sales, expectedRevision:revision});
+    const updated = saved.accounts.find(row=>row.account.id===account.id);
+    if (!updated || updated.revision<=revision || !sales.every(sale=>updated.account.cashAdjustments?.some(a=>a.id===sale.id)))
+      throw new Error('未能確認賣款入帳，請重新載入。');
+  }
   async setPrincipal(id: string, principal: string | null) {
     this.active();
     const previous = this.snapshot.document.accounts.find((entry) => entry.account.id === id);
@@ -125,6 +139,7 @@ export class HoldingsStore {
     const previous = this.snapshot.document.accounts.find(entry => entry.account.id === id);
     if (!previous?.account.principal) throw new Error('請先設定本金。');
     const adjustment = validateCashAdjustmentInput(input);
+    if (isImportSaleAdjustment(adjustment.note)) throw new Error('匯入成交備註僅由持股匯入建立。');
     const existing = previous.account.cashAdjustments?.find(item => item.id === adjustment.id);
     if (existing && existing.note===adjustment.note && existing.amount===adjustment.amount) return;
     const account = {...previous.account,
@@ -167,6 +182,7 @@ export class HoldingsStore {
       throw new Error('無法確認持股儲存結果，請重新載入確認後再試。');
     }
     this.set({ document, error: '' });
+    return document;
   }
 }
 let current: { context: string; store: HoldingsStore } | undefined;
