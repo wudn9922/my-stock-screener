@@ -162,7 +162,7 @@ for (const [description, coverage, reason] of [
     } }));
     await page.goto(`./?page=screener&group=${group}&f=ib%3A1`);
     const alert = page.getByRole('alert').filter({ hasText: reason });
-    await expect(alert).toContainText('暫停集體買進篩選');
+    await expect(alert).toContainText('暫停內部人買進篩選');
     await expect(page.locator('.screener-row')).toHaveCount(0);
   });
 }
