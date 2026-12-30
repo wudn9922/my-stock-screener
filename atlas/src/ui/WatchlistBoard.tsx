@@ -442,7 +442,7 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const [mode,setMode]=useState('default');
   const columns=useColumns();
   const [facts,setFacts]=useState(new Map<string,{item:GroupItem,pe:TtmPe}>());
-  const symbols=compact||charts||details?'':rows.map(r=>r.symbol).join(',');
+  const symbols=!pageActive||holdingsActive||tab==='signals'||compact||charts||details?'':rows.map(r=>r.symbol).join(',');
   useEffect(()=>{
     if(!symbols)return;
     let active=true;
@@ -491,14 +491,14 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   return (<>
     {!holdingsActive && tab !== 'signals' && !inlineRestore && <CloudRestoreNotice />}
     <section inert={actionsOpen} aria-hidden={actionsOpen || undefined} className="watchlist-board" data-holdings-active={holdingsActive || undefined} aria-label="自選行情">
-      <div className="wb-toolbar">{!holdingsActive && <div className="wb-tabs" role="group" aria-label="行情來源">
+      <div className="wb-toolbar"><div className="wb-tabs" role="group" aria-label="行情來源">
         {([['list', '我的清單'], ['trending', 'LINE 熱門'], ['signals', '突破訊號']] as const).map(([key, label]) => (
           <button key={key} type="button" aria-pressed={!holdingsActive && tab === key} className={!holdingsActive && tab === key ? 'active' : ''} onClick={() => {
             chooseTab(key);
             if (key === 'list' && !selectedDevice && lists[0] && list?.id !== lists[0].id) onSelectList(lists[0].id);
           }}>{label}</button>
         ))}
-      </div>}{viewSwitch}
+      </div>{viewSwitch}
       </div>
       {!holdingsActive && (tab === 'signals' ? <MonitorSignals openChart={openChart} navigate={navigate} membership={monitorMembership(parameters, parametersReady, parameterError)} /> : <>
       <div className="wb-list-toolbar">

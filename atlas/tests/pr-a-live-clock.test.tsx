@@ -32,13 +32,17 @@ it('an empty board does not borrow a previously updated batch timestamp', () => 
 });
 
 
-it('keeps the view switch but does not render inert quotation tabs in holdings mode', () => {
+it('keeps the same selectable quotation tabs in holdings mode without rendering hidden quotation content', () => {
   const html = renderToStaticMarkup(<WatchlistBoard onCreate={() => undefined} holdingsActive viewSwitch={<button>返回清單</button>} list={undefined} lists={[]} parameters={[]} parametersReady
     onSelectList={() => undefined} openChart={() => undefined} navigate={() => undefined} />);
   expect(html).toContain('返回清單');
-  expect(html).not.toContain('行情來源');
-  expect(html).not.toContain('突破訊號');
-  expect(html).not.toContain('LINE 熱門');
+  expect(html).toContain('行情來源');
+  expect(html).toContain('突破訊號');
+  expect(html).toContain('LINE 熱門');
+  expect(html).toContain('我的清單');
+  expect(html).not.toContain('wb-list-toolbar');
+  expect(html).not.toContain('wb-rows');
+  expect(html).not.toContain('aria-pressed="true"');
 });
 
 it('a populated US board can render without reading a browser market account', () => {
