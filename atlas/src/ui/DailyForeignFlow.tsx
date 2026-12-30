@@ -1,11 +1,12 @@
 import { palette } from '../app/palette';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { reserveForeignFlowSpace, retainForeignTimeWindow, useCompactForeignFlow, useNarrowForeignFlow, isCompactForeignFlow } from './mobileForeignFlow';
-import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
+import { LineStyle, type AutoscaleInfoProvider, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { upDownColors, type ColorConvention } from '../app/sitePreferences';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { closedMarketDates, loadMarketClosures } from '../market-data/MarketClosures';
 import { marketCalendar } from '../market-data/MarketCalendar';
+import { ForeignNetView } from '../chart/ForeignNetSeries';
 import { FLOW_UNIT, foreignFlowPoints, type FlowPoint, type FlowTimeframe } from '../chart/ForeignFlowPeriods';
 import { institutionsSchema, researchUrl, type Institutions } from '../report/research';
 import { fetchMarketRecord } from '../report/researchStore';
@@ -16,6 +17,8 @@ import { ListedFlowLoading, type ListedResult } from './ForeignFlowRegion';
 import { chipsForSymbol, isForeignStale, loadStockChips, type TwChipsLoadResult } from '../report/twChips';
 
 type Props = { symbol: string; timeframe: FlowTimeframe; bars: Bar[]; chart: IChartApi; colors: ColorConvention; onListedPane?: (symbol?: string) => void };
+/** The pane's net bars; `autoscale` keeps a few block trades from flattening them. */
+export type ForeignNet = { series: ISeriesApi<'Custom'>; autoscale: AutoscaleInfoProvider };
 const source = 'https://data.gov.tw/dataset/11856';
 
 // PaneApi.moveTo checks painted widgets; on reload a newly mounted P/E pane can
@@ -77,6 +80,8 @@ function ForeignOwnership({ position, old, report, retry }: ReturnType<typeof us
 const netTitle = (timeframe: FlowTimeframe) =>
   timeframe === '1D' ? '每日淨買賣張數（不含外資自營商）' : `每${FLOW_UNIT[timeframe]}淨買賣張數：加總已公布的每日資料（不含外資自營商）`;
 
+const cutNote = '有缺口的柱子：量特別大，截短顯示';
+
 export default function DailyForeignFlow(props: Props & { listed?: ListedResult }) {
   if (!props.symbol.endsWith('.TW')) return <OtcFlow {...props} />;
   return props.listed ? <ListedFlow {...props} {...props.listed} /> : <ListedFlowLoading />;
@@ -110,8 +115,8 @@ function ListedFlow({ data, retry, ...props }: Props & ListedResult) {
   const missing = positions === 'quota' ? '持股查詢額度不足' : positions === 'unavailable' ? '持股暫時無法讀取' : '期間無總持股紀錄';
   return <FlowPane {...props} shares={shares} ratio={ratio} market="上市" holdingDate={holding?.asOf}
     details={<a href={listedSource} target="_blank" rel="noreferrer">{attribution}</a>}
-    trend={(selection, histogram, legend) => <OwnershipPlot {...props} listed holding={holding} stale={stale} missing={missing}
-      selection={selection} histogram={histogram} legend={legend} />} />;
+    trend={(selection, net, legend) => <OwnershipPlot {...props} listed holding={holding} stale={stale} missing={missing}
+      selection={selection} net={net} legend={legend} />} />;
 }
 
 function OtcFlow(props: Props) {
@@ -163,13 +168,13 @@ function OtcFlow(props: Props) {
       <span>{netTitle(props.timeframe)}</span>
       <ForeignOwnership {...ownership} />
     </>}
-    trend={(selection, histogram, legend) => <ForeignOwnershipTrend key={`shares:${symbol}`} {...props}
-      selection={selection} histogram={histogram} legend={legend} />} />;
+    trend={(selection, net, legend) => <ForeignOwnershipTrend key={`shares:${symbol}`} {...props}
+      selection={selection} net={net} legend={legend} />} />;
 }
 
 function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, ratio, details, trend, stale, error, retry, holdingDate, onListedPane }: Props & {
   shares: Map<string, number> | null; market: '上市' | '櫃買'; ratio: string; details: ReactNode; holdingDate?: string;
-  trend: (selection: ReturnType<typeof foreignSessionSelection>, histogram: ISeriesApi<'Histogram'> | null,
+  trend: (selection: ReturnType<typeof foreignSessionSelection>, net: ForeignNet | null,
     legend: ForeignPaneLegend | null) => ReactNode;
   stale?: boolean; error?: string; retry?: () => void;
 }) {
@@ -183,9 +188,9 @@ function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, rati
   const control = useRef<HTMLButtonElement>(null);
   const legend = useRef<ForeignPaneLegend | null>(null);
   const selection = chartReadoutSession(chart);
-  const histogram = useRef<ISeriesApi<'Histogram'> | null>(null);
+  const histogram = useRef<{ series: ISeriesApi<'Custom'>; view: ForeignNetView } | null>(null);
   const [ownershipHistogram, setOwnershipHistogram] = useState<{
-    chart: IChartApi; series: ISeriesApi<'Histogram'>; legend: ForeignPaneLegend;
+    chart: IChartApi; net: ForeignNet; legend: ForeignPaneLegend;
   } | null>(null);
   const daily = timeframe === '1D';
   const unit = FLOW_UNIT[timeframe];
@@ -240,8 +245,9 @@ function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, rati
       return;
     }
     const pane = chart.addPane();
-    const series = chart.addSeries(HistogramSeries, {
-      priceScaleId: 'left', base: 0, priceLineVisible: false, lastValueVisible: false,
+    const view = new ForeignNetView(chart);
+    const series = chart.addCustomSeries(view, {
+      priceScaleId: 'left', priceLineVisible: false, lastValueVisible: false,
       priceFormat: lotAxisFormat,
     }, pane.paneIndex());
     placeForeignPane(chart, pane.paneIndex());
@@ -257,8 +263,8 @@ function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, rati
       name.title = listed ? attribution : '櫃買中心 · 外資買賣超與總持股';
     }
     legend.current = paneLegend;
-    histogram.current = series;
-    setOwnershipHistogram({ chart, series, legend: paneLegend });
+    histogram.current = { series, view };
+    setOwnershipHistogram({ chart, net: { series, autoscale: view.autoscale }, legend: paneLegend });
     paint();
     return () => {
       legend.current = null;
@@ -275,24 +281,37 @@ function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, rati
     };
   }, [chart, hasValues, paint, market, listed, daily]);
   useLayoutEffect(() => {
-    // A compact listed day also draws both legend rows inside its pane. Give the series
-    // the same room underneath them as on a weekly/monthly view; keep desktop unchanged.
-    const pane = histogram.current?.getPane();
-    pane?.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (listed && daily && !compact ? 0.19 : 0.27));
+    // Two bands (holdings over net bars) need room. On a phone with a P/E pane as well, price stays the clear majority.
+    const pane = histogram.current?.series.getPane();
+    if (!pane) return;
+    let share = 0;
+    const fit = () => {
+      const next = !compact ? 0.3 : chart.panes().length > 3 ? 0.27 : 0.34;
+      // Only another pane changes the share, so a height the user dragged survives a resize.
+      if (next !== share) pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (share = next));
+    };
+    fit();
+    const price = compact && chart.panes()[0]!.getHTMLElement();
+    if (!price) return;
+    const observer = new ResizeObserver(fit);
+    observer.observe(price);
+    return () => observer.disconnect();
   }, [chart, hasValues, listed, daily, compact]);
   useLayoutEffect(() => {
     const { up, down } = upDownColors(colors);
-    histogram.current?.setData(available.map(({ time, value }) => ({
+    const net = available.map(({ time, value }) => ({
       time: time as UTCTimestamp, value: toLots(value), color: value === 0 ? palette.axis : value > 0 ? up : down,
-    })));
+    }));
+    histogram.current?.view.setPoints(net);
+    histogram.current?.series.setData(net);
     paint();
   }, [colors, available, paint]);
   useLayoutEffect(() => {
-    if (!listed && narrow && !compact && histogram.current) return reserveForeignFlowSpace(chart, histogram.current);
+    if (!listed && narrow && !compact && histogram.current) return reserveForeignFlowSpace(chart, histogram.current.series);
   }, [chart, hasValues, narrow, compact, listed]);
   useLayoutEffect(() => {
     const drop = control.current?.closest<HTMLElement>('.foreign-flow-mobile');
-    const pane = histogram.current?.getPane();
+    const pane = histogram.current?.series.getPane();
     const shell = drop?.parentElement;
     const plot = chart.chartElement();
     if (!compact || !drop || !shell || !pane) return;
@@ -353,12 +372,12 @@ function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, rati
               </span>
             </small>
             : <small>{recorded[0] && `資料自 ${recorded[0]} · `}買賣超資料至 {recorded.at(-1) ?? newest!.date} · {available.length} {unit}{stale && ' · 沿用快照'}</small>}
-          <small className="foreign-scale-key">{compact
+          <small className="foreign-scale-key" title={cutNote}>{compact
             ? '柱：買賣超（張） · 右軸：有持股線時為持股張數，否則為買賣超張數'
-            : <>{listed && narrow ? '柱：買賣超（移動十字線查看張數）' : '左軸：買賣超（張）'} · 右軸：持股（張）</>}</small>
+            : <>{listed && narrow ? '柱：買賣超（移動十字線查看張數）' : '左軸：買賣超（張）'} · 右軸：持股（張）</>}{narrow && ` · ${cutNote}`}</small>
         </> : <span>目前 K 線區間無資料</span>}
       {market === '上市' && !hasValues && details}
-      {trend(selection, hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.series : null,
+      {trend(selection, hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.net : null,
         hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.legend : null)}
     </div>
   </>;

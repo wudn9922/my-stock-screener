@@ -1,18 +1,18 @@
 import { palette } from '../app/palette';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { LineSeries, type IChartApi, type ISeriesApi, type AutoscaleInfoProvider, type UTCTimestamp } from 'lightweight-charts';
+import { LineSeries, type IChartApi, type AutoscaleInfoProvider, type UTCTimestamp } from 'lightweight-charts';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import { FLOW_UNIT, flowPeriodStart, type FlowTimeframe } from '../chart/ForeignFlowPeriods';
 import './foreignOwnershipTrend.css';
 import { useCompactForeignFlow, useNarrowForeignFlow } from './mobileForeignFlow';
+import type { ForeignNet } from './DailyForeignFlow';
 import type { ForeignSession } from './foreignSessionSelection';
-import { belowForeignLegend, formatLots, lotAxisFormat, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
+import { bandAxisFormat, foreignBands, formatLots, inForeignBand, nothingShown, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
 import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadStockChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
 
 const title = '外資及陸資總持股（張）';
 const lineColor = palette.accent;
-export const holdingAxisFormat = { ...lotAxisFormat, formatter: (value: number) => value < 0 ? '' : lotAxisFormat.formatter(value) };
 type Point = { time: UTCTimestamp; value: number; date: string };
 
 /** A missing observation lifts the pen. Only dates that already belong to the candle axis are plotted;
@@ -59,7 +59,7 @@ type Props = {
   bars: Bar[];
   chart: IChartApi;
   selection: ForeignSession;
-  histogram: ISeriesApi<'Histogram'> | null;
+  net: ForeignNet | null;
   legend: ForeignPaneLegend | null;
 };
 
@@ -81,7 +81,7 @@ export default function ForeignOwnershipTrend(props: Props) {
   return <OwnershipPlot {...props} holding={holding} stale={!!stale} missing={report ? '尚無已收錄快照' : '讀取中…'} />;
 }
 
-export function OwnershipPlot({ symbol, timeframe, bars, chart, histogram, legend, selection, holding, stale, missing, listed = false }:
+export function OwnershipPlot({ symbol, timeframe, bars, chart, net, legend, selection, holding, stale, missing, listed = false }:
   Props & { holding: (ForeignShareChips & { pct?: number | null }) | null; stale: boolean; missing: string; listed?: boolean }) {
   const compact = useCompactForeignFlow();
   const narrow = useNarrowForeignFlow();
@@ -92,45 +92,44 @@ export function OwnershipPlot({ symbol, timeframe, bars, chart, histogram, legen
   const segments = useMemo(() => holding ? ownershipSegments(bars, holding, symbol, timeframe) : [], [bars, holding, symbol, timeframe]);
   const points = useMemo(() => segments.flat(), [segments]);
   const hasTrend = segments.some(segment => segment.length >= 2);
-  const canPlot = Boolean(histogram) && hasTrend;
+  const canPlot = Boolean(net) && hasTrend;
   // A week/month point carries its last holding date; the range starts at the first one published.
   const firstHoldingDate = timeframe === '1D' ? points[0]?.date : holding?.dates.find((_, i) => holding.series[i] !== null);
   useLayoutEffect(() => {
-    if (!histogram) return;
+    if (!net) return;
     const showHoldingSeries = enabled && segments.length > 0;
     // Own both series' scale decisions here. Parent and child layout effects can
     // arrive in either order when the same chart crosses the phone breakpoint.
     // On a phone only the right scale is visible; give it to holdings if drawn
     // (including isolated points), otherwise keep the net histogram scale visible.
     const netScale = compact ? (showHoldingSeries ? 'foreign-net' : 'right') : listed && narrow ? 'listed-net' : 'left';
-    const pane = histogram.getPane();
-    const inside = compact || !listed;
-    // The two independent scales must reserve the same band. Reserve it even on
-    // crosshair dates with a shorter caption, so moving the pointer cannot shift data.
-    const marginFor = (base?: AutoscaleInfoProvider) => inside
-      ? belowForeignLegend(() => pane.getHeight(), compact && enabled && hasTrend, base) : base;
-    histogram.applyOptions({ priceScaleId: netScale, autoscaleInfoProvider: marginFor() });
-    histogram.priceScale().applyOptions({
+    const pane = net.series.getPane();
+    // On a phone the readout is drawn inside the pane, for a listed stock as well.
+    const bands = () => foreignBands(pane.getHeight(), !compact && listed ? 'none' : compact && enabled && hasTrend ? 'two' : 'one', showHoldingSeries);
+    const flow = nothingShown(), held = segments.map(nothingShown);
+    net.series.applyOptions({ priceScaleId: netScale, priceFormat: bandAxisFormat([flow], false),
+      autoscaleInfoProvider: inForeignBand(() => bands().net, net.autoscale, flow) });
+    const scaleMargins = { top: 0, bottom: 0 };
+    net.series.priceScale().applyOptions({
       entireTextOnly: true,
       ...(!listed && !compact ? { ensureEdgeTickMarksVisible: true, tickMarkDensity: 1.5 } : {}),
-      scaleMargins: { top: inside ? 0 : 0.12, bottom: 0.12 },
+      scaleMargins,
     });
     if (!showHoldingSeries) return;
-    const lines = segments.map(segment => {
+    const lines = segments.map((segment, i) => {
       const series = chart.addSeries(LineSeries, {
         priceScaleId: 'right', color: lineColor, lineWidth: 2,
         lastValueVisible: false, priceLineVisible: false, pointMarkersVisible: segment.length <= 3,
         pointMarkersRadius: 2.5,
-        autoscaleInfoProvider: marginFor(segment.length <= 3 ? sparseHoldingScale : undefined),
-        priceFormat: holdingAxisFormat,
+        autoscaleInfoProvider: inForeignBand(() => bands().holding, segment.length <= 3 ? sparseHoldingScale : undefined, held[i]),
+        priceFormat: bandAxisFormat(held, true),
       }, pane.paneIndex());
-      // On a phone the readout is drawn inside the pane, for a listed stock as well: keep the line below it.
-      series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: inside ? 0 : 0.12, bottom: 0.12 }, borderVisible: false });
+      series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins, borderVisible: false });
       series.setData(segment.map(({ time, value }) => ({ time, value: toLots(value) })));
       return series;
     });
     return () => { lines.forEach(line => chart.removeSeries(line)); };
-  }, [chart, histogram, enabled, segments, listed, compact, narrow, hasTrend]);
+  }, [chart, net, enabled, segments, listed, compact, narrow, hasTrend]);
   // A phone's price axis is only as wide as its labels. Keep the width it had when the line is
   // hidden or shown, so the candles stay where they are; another stock starts afresh.
   const heldAxis = useRef<{ width: number; before: number } | null>(null);
