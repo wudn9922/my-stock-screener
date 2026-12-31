@@ -198,3 +198,19 @@ class SecMarketCapEvidenceTest(unittest.TestCase):
                 working=deepcopy(original)
                 assert c.scan(path, working, ASOF, deny, 8, block) == (0, 0)
                 assert len(calls) == 1 and working == original
+
+    def test_ticker_change_reuses_current_sec_directory_not_previous_company(self):
+        old = {"USED": "0000012208", "LIVE": "4"}
+        raw = {"0": {"ticker": "USED", "cik_str": 567}, "1": {"ticker": "LIVE", "cik_str": 4}}
+        receipt = c.directory_changes(raw, {"USED", "LIVE"}, old, "2026-12-29")
+        assert receipt["changes"] == {"USED": ["12208", "567", "2026-12-29"]}
+        refreshed = c.directory_changes(raw, {"USED", "LIVE"}, old, "2026-12-31", receipt)
+        assert b.issuer_on("USED", old, {"directory": refreshed}, "2026-12-30") == "567"
+        assert b.issuer_on("USED", old, {"directory": receipt}, ASOF) == "567"
+        assert b.issuer_on("USED", old, {"directory": receipt}, "2026-12-27") == "12208"
+        assert not b.reconcile({"USED": (10, 100, ASOF)}, {"directory": receipt, "issuers": {
+            "12208": {"current": observation({"USED": 10})}}}, old)
+        assert c.directory_changes({"0": raw["0"]}, {"USED", "LIVE"}, old, ASOF) is None
+        extra = {**raw, "2": {"ticker": "USED", "cik_str": 742}}
+        ambiguous = c.directory_changes(extra, {"USED", "LIVE"}, old, ASOF)
+        assert b.issuer_on("USED", old, {"directory": ambiguous}, ASOF) is None

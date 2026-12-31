@@ -271,7 +271,34 @@ def actions_from_facts(slot, facts, sym_events, today):
                           "accession": proof["accn"], "cik": obs["cik"]}
 
 
-def scan(report, store, today, read, limit, save, bulk=None, original=None):
+def directory_changes(raw, symbols, progress, today, previous=None):
+    """Reuse the official directory already fetched by SecClient. Never treat a partial list as removals."""
+    if not isinstance(raw, dict) or not basis.day(today):
+        return None
+    groups = defaultdict(set)
+    for item in raw.values():
+        if not isinstance(item, dict) or not isinstance(item.get("ticker"), str):
+            continue
+        key = item["ticker"].upper().replace(".", "-").replace("/", "-")
+        cik = item.get("cik_str")
+        if key in symbols and str(cik).isdigit() and 0 < int(cik) <= 9999999999:
+            groups[key].add(str(int(cik)))
+    if not symbols or len(groups) < .90 * len(symbols):
+        return None
+    changes = {}
+    for s in symbols:
+        n = groups.get(s, set())
+        new = next(iter(n)) if len(n) == 1 else None
+        old = basis.issuer_on(s, progress, {}, today)
+        if old != new:
+            prev = ((previous or {}).get("changes") or {}).get(s)
+            first = (prev[2] if isinstance(prev, list) and len(prev) == 3 and prev[:2] == [old, new]
+                     and basis.day(prev[2]) and prev[2] <= today else today)
+            changes[s] = [old, new, first]
+    return {"date": today, "source": basis.TICKER_DIRECTORY, "changes": changes}
+
+
+def scan(report, store, today, read, limit, save, bulk=None, original=None, directory=None):
     progress_path, universe_path = report / "fundamentals/us-market-progress.json", report / "universe.json"
     if not progress_path.is_file() or not universe_path.is_file():
         print("現有美股名單或申報代號對照尚未還原；保留既有市值證據。")
@@ -280,15 +307,22 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None):
     data = json.loads(universe_path.read_text())
     us, fields = data["markets"]["US"], data["fields"]
     symbols = {r[fields.index("symbol")]: r for r in us["rows"]}
+    if directory:
+        update = directory_changes(directory, symbols, progress, today, store.get("directory"))
+        if update and store.get("directory") != update:
+            store["directory"] = update
+            save(store)
     issuers = defaultdict(set)
     for s in symbols:
-        if str(progress.get(s, "")).isdigit():
-            issuers[str(int(progress[s]))].add(s)
+        cik = basis.issuer_on(s, progress, store, today)
+        if cik:
+            issuers[cik].add(s)
     candidates = []
     keys = sorted(issuers)
     # The bulk ZIP is local. Check another bounded group even if its statements have no epsFiling (CVNA).
     cursor = store.get("bulkCursor", 0) if bulk else 0
-    extra = {keys[(cursor + i) % len(keys)] for i in range(min(64, len(keys)))} if bulk and keys else set()
+    window = min(64, len(keys))
+    extra = {keys[(cursor + i) % len(keys)] for i in range(window)} if bulk and keys else set()
     def bulk_facts(cik):
         if not bulk:
             return None
@@ -296,8 +330,9 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None):
             return json.loads(bulk.read(f"CIK{int(cik):010d}.json"))
         except (KeyError, ValueError, OSError, zipfile.BadZipFile):
             return None
+    eligible = {}
+    from scripts import statement_crosscheck as checks
     for cik, tickers in issuers.items():
-        from scripts import statement_crosscheck as checks
         suspects, local_events = set(), []
         def observe(s, doc, suspects=suspects, local_events=local_events):
             local_events.extend((doc.get("split") or {}).get("events") or [])
@@ -310,6 +345,16 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None):
                 if ratio > 1.35 or ratio < 1 / 1.35:
                     suspects.add(s)
         originals = pick(report, tickers, today, observe)
+        cap = max((symbols[s][fields.index("marketCap")] for s in tickers
+                   if basis.number(symbols[s][fields.index("marketCap")])), default=0)
+        eligible[cik] = (tickers, suspects, originals, local_events, cap)
+    # Start with previously unbound flagged issuers. A large recent merger / ticker change shouldn't
+    # wait for the 64-CIK bulk cursor to go through the whole market just to discover its filing.
+    if bulk:
+        pending = sorted((-cap, cik) for cik, (_, suspects, originals, _, cap) in eligible.items()
+                         if suspects and not originals and not (store["issuers"].get(cik) or {}).get("seen"))
+        extra.update(cik for _, cik in pending[:16])
+    for cik, (tickers, suspects, originals, local_events, cap) in eligible.items():
         cached = store["issuers"].get(cik, {})
         if cached.get("current"):
             before = (cached.get("lastFiling"), cached.get("pendingAction"), cached.get("action"))
@@ -327,8 +372,6 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None):
         for f in files:
             if f["accession"] in seen or (basis.day(today) - basis.day(f["filed"])).days > basis.COVER_MAX_AGE:
                 continue
-            caps = [symbols[s][fields.index("marketCap")] for s in tickers]
-            cap = max((v for v in caps if basis.number(v)), default=0)
             candidates.append((not suspects and len(tickers) == 1, f != files[0], -cap, f["accession"], cik, f))
     attempted = accepted = 0
     for _, _, _, acc, cik, f in sorted(candidates):
@@ -397,7 +440,7 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None):
         if stopped:
             break
     if extra and keys:
-        store["bulkCursor"] = (cursor + len(extra)) % len(keys)
+        store["bulkCursor"] = (cursor + window) % len(keys)
         save(store)
     return attempted, accepted
 
@@ -451,8 +494,10 @@ def main():
             temp.write_text(json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n")
             temp.replace(a.state)
     archive = os.environ.get("SEC_FACTS_ARCHIVE")
+    directory_path = os.environ.get("ATLAS_GROSS_TICKER_FILE")
+    directory = json.loads(Path(directory_path).read_text()) if directory_path and Path(directory_path).is_file() else None
     with zipfile.ZipFile(archive) if archive and Path(archive).is_file() else nullcontext() as bulk:
-        attempted, accepted = scan(a.report, store, date.today().isoformat(), read, a.limit, save, bulk, original)
+        attempted, accepted = scan(a.report, store, date.today().isoformat(), read, a.limit, save, bulk, original, directory)
     print(f"封面 {attempted} 份，可配對股別 {accepted} 份；{'已保存進度' if a.apply else '試跑，沒有寫入'}。")
 
 

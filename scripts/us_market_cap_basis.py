@@ -14,6 +14,22 @@ COVER_MAX_AGE = 120  # more than a normal US filing cycle: do not project the ob
 CORROBORATION = .02  # corroborate the reported class/issuer, not a looser version of the 35% alert
 ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
 CACHED_FILE = ".cache/us-cap-covers.json"
+TICKER_DIRECTORY = "https://www.sec.gov/files/company_tickers.json"
+
+
+def issuer_on(symbol, prior_map, store, on):
+    """Only apply a newer SEC identity binding observed by this quote date. A removed or reused symbol
+    cannot inherit the older issuer's receipts. Ignore an override if the base directory itself changed."""
+    current = prior_map.get(symbol)
+    current = str(int(current)) if str(current).isdigit() and int(current) > 0 else None
+    directory = store.get("directory") or {}
+    if directory.get("source") == TICKER_DIRECTORY and day(on):
+        change = (directory.get("changes") or {}).get(symbol)
+        if (isinstance(change, list) and len(change) == 3 and change[0] == current
+                and day(change[2]) and change[2] <= on):
+            updated = change[1]
+            return str(int(updated)) if str(updated).isdigit() and int(updated) > 0 else None
+    return current
 
 
 def number(value):
@@ -62,9 +78,9 @@ def reconcile(securities, store, tickers):
     """
     groups, decisions = defaultdict(set), {}
     for s in securities:
-        value = tickers.get(s)
-        if str(value).isdigit() and int(value) > 0:
-            groups[str(int(value))].add(s)
+        value = issuer_on(s, tickers, store, securities[s][2])
+        if value:
+            groups[value].add(s)
     for cik, symbols in groups.items():
         slot = (store.get("issuers") or {}).get(cik, {})
         obs = slot.get("current") or {}
