@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { statementRows } from '../src/fundamentals/financialStatements';
 import { parseFinancials } from '../src/fundamentals/FinancialHistory';
 import { parseStatementGaps, statementGapsFor } from '../src/report/statementGaps';
-import { buildView, explainView } from '../src/ui/financials/financialsView';
+import { buildView, explainView, keyMetricsSummary, keySummary, quarterStrip } from '../src/ui/financials/financialsView';
 import { QuarterStrip } from '../src/ui/financials/QuarterStrip';
 import { StatementTable } from '../src/ui/financials/StatementTable';
 
@@ -38,8 +38,14 @@ describe('statement gaps', () => {
     expect(result.data.quarterly.values.netIncome).toEqual([null, null]);
     const rows = statementRows(result.data, 'quarterly', 'income');
     expect(rows.find((r) => r.label === '投資總收入')?.values).toEqual([10, 20]);
-    expect(rows.find((r) => r.label === '營運造成的淨資產增減')?.values).toEqual([4, -3]);
+    expect(rows.find((r) => r.label === '營運淨資產增減')?.values).toEqual([4, -3]);
     expect(rows.some((r) => r.id === 'revenue' || r.id === 'netIncome')).toBe(false);
+    // The cards show those two lines and nothing that an investment company does not file.
+    const view = buildView(result.data, 'quarterly');
+    expect(view.metrics.revenue).toMatchObject({ label: '投資總收入', values: [10, 20] });
+    expect(quarterStrip(view, 'USD').cells.map((cell) => cell.label)).toEqual(['投資總收入', '營運淨資產增減']);
+    expect(keySummary(view).tiles.map((tile) => tile.value)).toEqual([20, -3]);
+    expect(keyMetricsSummary(view, 'USD')).toContain('投資總收入');
   });
   it('distinguishes a missing company file from a missing standing quarter', () => {
     expect(gapsOf({ missingFile: 'wait' })?.missingFile).toBe('等 SEC 更新');

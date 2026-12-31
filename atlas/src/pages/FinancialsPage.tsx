@@ -44,7 +44,7 @@ import { CompanyOverview } from '../ui/financials/CompanyOverview';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
-import { CHART_PERIODS, addedUpNote, adrEpsNote, buildView, explainView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
+import { BDC_METRIC_IDS, CHART_PERIODS, addedUpNote, adrEpsNote, buildView, explainView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
 import '../ui/figures.css';
 import '../ui/financials.css';
 import { loadStatementGaps, statementGapsFor, type StatementGapsFile } from '../report/statementGaps';
@@ -372,8 +372,10 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         summary={cardSummaryLine(view, group.metrics, history.currency)}
       />
     );
-    const leading = METRIC_GROUPS.filter((group) => OPEN_GROUPS.includes(group.id));
-    const folded = METRIC_GROUPS.filter((group) => !OPEN_GROUPS.includes(group.id));
+    // An investment company files no sales, margins or cash-flow lines: one chart card, not five empty ones.
+    const chartGroups = view.bdc ? [{ ...METRIC_GROUPS[0]!, title: '投資營運', metrics: [...BDC_METRIC_IDS] }] : METRIC_GROUPS;
+    const leading = chartGroups.filter((group) => OPEN_GROUPS.includes(group.id));
+    const folded = chartGroups.filter((group) => !OPEN_GROUPS.includes(group.id));
     const basisToggle = restating && (
       <EpsBasisToggle
             basis={epsBasis}
@@ -390,7 +392,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {basisToggle}
         <div className="fin-folds fin-folds-wide">
           <KeyMetrics history={displayHistory} view={view} />
-          <SummaryChips history={displayHistory} annual={annualView} current={view} />
+          {!view.bdc && <SummaryChips history={displayHistory} annual={annualView} current={view} />}
         </div>
       </>
     ) : part === 'valuation' ? (

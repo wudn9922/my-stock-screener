@@ -125,7 +125,7 @@ export function statementRows(
     .map((def): StatementRowDef => {
       if (history.statementBasis !== 'bdc-investment-operations' || (def.id !== 'revenue' && def.id !== 'netIncome')) return def;
       const field = def.id === 'revenue' ? 'investmentIncome' : 'operatingChange';
-      const label = field === 'investmentIncome' ? '投資總收入' : '營運造成的淨資產增減';
+      const label = field === 'investmentIncome' ? '投資總收入' : '營運淨資產增減';
       return { ...def, id: field, label, compute: (context, i) => ({
         value: context.series.bdcOperations?.[field][i] ?? null, basis: 'reported', formula: label, inputs: [], notes: [],
       }) };
