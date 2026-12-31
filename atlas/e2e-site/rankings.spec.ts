@@ -68,7 +68,7 @@ test('says the foreign ranking is not published yet instead of showing an empty 
   await expect(page.locator('.rankings-row')).toHaveCount(0);
 });
 
-test('filters Taiwan rows by 13 weeks of steady foreign buying and never shows unfiltered rows', async ({ page }) => {
+test('filters Taiwan rows by 13 weeks of foreign buying and never shows unfiltered rows', async ({ page }) => {
   const report = buildReport(3);
   const group = (report.groups as { market: string; key: string; items: unknown[] }[]).find(entry => entry.market === 'TW')!;
   group.items = [['9933.TW', '中鼎'], ['2330.TW', '台積電'], ['7777.TW', '新股']].map(([symbol, name]) => ({
@@ -76,16 +76,16 @@ test('filters Taiwan rows by 13 weeks of steady foreign buying and never shows u
   }));
   await mockSite(page, { report });
   let available = true;
-  const steady = (figures: [number, number] | null) => ({ ...stock(1), steady: figures });
+  const buying = (figures: [number, number, number] | null) => ({ ...stock(1), buying: figures });
   await page.route('**/report/tw-foreign-ranking.json', route => available ? route.fulfill({ json: { ...foreign,
-    stocks: { '9933.TW': steady([2.4, 0.95]), '2330.TW': steady([0.3, 0.9]), '7777.TW': steady(null) } } }) : route.fulfill({ status: 503 }));
+    stocks: { '9933.TW': buying([2.4, 0.95, 0.8]), '2330.TW': buying([0.3, 0.9, 0.1]), '7777.TW': buying(null) } } }) : route.fulfill({ status: 503 }));
   await page.goto(`./?page=screener&group=${group.key}`);
   await expect(page.locator('.screener-row')).toHaveCount(3);
   await page.getByRole('button', { name: '篩選條件', exact: true }).click();
   const sheet = page.getByRole('dialog', { name: '篩選條件' });
   await sheet.getByRole('button', { name: '籌碼', exact: true }).click();
   await expect(sheet).toContainText('1 檔未滿 13 週');
-  await sheet.getByRole('group', { name: '外資買進' }).getByRole('button', { name: '外資 13 週穩定買進' }).click();
+  await sheet.getByRole('group', { name: '外資買進' }).getByRole('button', { name: '外資 13 週持續買進' }).click();
   await sheet.getByRole('button', { name: '套用（1 檔）' }).click();
   await expect(page.locator('.screener-row')).toHaveCount(1);
   await expect(page.locator('.screener-row')).toContainText('中鼎');

@@ -73,24 +73,28 @@ describe('foreign ranking', () => {
   });
 });
 
-describe('Taiwan foreign 13-week steady buying filter', () => {
+describe('Taiwan foreign 13-week buying filter', () => {
   const days = 100;
-  // The same three points gained steadily, and all in one step near the end.
-  const step = ramp(20, 0, days).map((value, at) => value + (at > 95 ? 3 : 0));
+  // Buying that speeds up (a straight line fits it badly), that stopped five weeks ago, and that is half sold back every other week.
+  const faster = ramp(20, 0, days).map((value, at) => value + 6 * (at / days) ** 6);
+  const stopped = ramp(20, 0, days).map((value, at) => value + Math.min(at, 64) * 0.05);
+  const choppy = ramp(20, 0.03, days).map((value, at) => value + (Math.floor((at + 2) / 7) % 2 ? 0.8 : 0));
   const file = written({
-    '9933.TW': ramp(20, 0.03, days), '1101.TW': ramp(20, 0.03, days), '2330.TW': ramp(70, 0.01, days), '2317.TW': step,
+    '9933.TW': ramp(20, 0.03, days), '1101.TW': ramp(20, 0.03, days), '2330.TW': ramp(70, 0.01, days), '2317.TW': faster, '2412.TW': stopped, '2454.TW': choppy,
     '2303.TW': ramp(40, -0.03, days), '2308.TW': [...Array<null>(30).fill(null), ...ramp(10, 0.05, 70)],
   }, days)!;
-  const items = ['9933.TW', '1101.TW', '2330.TW', '2317.TW', '2303.TW', '2308.TW', '8299.TW']
+  const items = ['9933.TW', '1101.TW', '2330.TW', '2317.TW', '2412.TW', '2454.TW', '2303.TW', '2308.TW', '8299.TW']
     .map(symbol => item(symbol, 1e9, symbol === '1101.TW' ? { turnover20: 19e6 } : {}));
   const steady = parseFilters('fb:13');
   const symbols = (rows: readonly { symbol: string }[]) => rows.map(row => row.symbol);
 
-  it('keeps only liquid stocks that rose far enough and along a line', () => {
-    expect(file.stocks['2317.TW']!.steady![0]).toBe(3);
-    expect(symbols(applyFilters(items, steady, { market: 'TW', foreignRanking: file }))).toEqual(['9933.TW']);
+  it('keeps only liquid stocks bought far enough, with few falls between and still bought lately', () => {
+    expect(file.stocks['2412.TW']!.buying!.slice(1)).toEqual([1, 0]);
+    expect(file.stocks['2454.TW']!.buying![0]).toBeGreaterThan(1.5);
+    expect(file.stocks['2454.TW']!.buying![1]).toBeLessThan(0.6);
+    expect(symbols(applyFilters(items, steady, { market: 'TW', foreignRanking: file }))).toEqual(['9933.TW', '2317.TW']);
     expect(serializeFilters(steady)).toBe('fb:13');
-    expect(activeChips(steady).map(chip => chip.label)).toEqual(['外資 13 週穩定買進']);
+    expect(activeChips(steady).map(chip => chip.label)).toEqual(['外資 13 週持續買進']);
     expect(serializeFilters(removeFilter(steady, 'fbuy'))).toBe('');
     expect(parseFilters('fb:26').fbuy).toBe(false);
     expect(foreignSteadyPill(file, '9933.TW')?.text).toMatch(/^外資 \+2\.\d\d 點$/);
@@ -98,7 +102,7 @@ describe('Taiwan foreign 13-week steady buying filter', () => {
 
   it('says which stocks cannot be judged, and blocks without figures instead of showing an unfiltered list', () => {
     expect(foreignSteadyNotice(file)).toContain('1 檔未滿 13 週');
-    const older = parseForeignRanking({ ...file, stocks: Object.fromEntries(Object.entries(file.stocks).map(([symbol, { steady: _, ...rest }]) => [symbol, rest])) });
+    const older = parseForeignRanking({ ...file, stocks: Object.fromEntries(Object.entries(file.stocks).map(([symbol, { buying: _, ...rest }]) => [symbol, rest])) });
     for (const [context, reason] of [
       [{ market: 'TW', foreignRanking: undefined }, '載入中'], [{ market: 'TW', foreignRanking: null }, '無法取得'],
       [{ market: 'TW', foreignRanking: older }, '不滿 13 週'], [{ market: 'US', foreignRanking: file }, '僅適用台股'],
@@ -114,8 +118,8 @@ describe('Taiwan foreign 13-week steady buying filter', () => {
     const members = (previous: string[], foreignRanking: typeof file | null) => symbols(evaluateWatchlist(
       { ...list, lastViewed: { date: '2026-10-08', members: previous.map(symbol => ({ symbol, name: symbol })) } },
       items, null, undefined, undefined, undefined, undefined, undefined, undefined, foreignRanking));
-    expect(members([], file)).toEqual(['9933.TW']);
-    expect(members(['2308.TW', '2303.TW'], file)).toEqual(['9933.TW', '2308.TW']);
+    expect(members([], file)).toEqual(['9933.TW', '2317.TW']);
+    expect(members(['2308.TW', '2303.TW'], file)).toEqual(['9933.TW', '2317.TW', '2308.TW']);
     expect(() => members([], null)).toThrow('無法取得');
   });
 });

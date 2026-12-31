@@ -10,7 +10,7 @@ const OPTIONS: readonly (readonly [InsiderCondition | null, string])[] = [
 /** 籌碼: who is buying. Taiwan has foreign holdings; US filings give insider purchases. */
 export function ChipSections({ market, availability, draft, update, insiderNotice, foreignNotice }: FilterSectionProps & Pick<FilterSheetProps, 'insiderNotice' | 'foreignNotice'>) {
   if (market === 'TW') return <Section title="外資買進" unavailable={availability.fbuy} notice={foreignNotice}
-    hint="近 13 週外資持股比率增加至少 1.5 個百分點，而且幾乎每週穩定往上；增資、換股造成的跳動不算，日均成交額要有 2,000 萬元。這是用來找股票的，不代表外資會繼續買，也不是買進訊號。">
+    hint="近 13 週外資持股比率增加至少 1.5 個百分點，中間賣掉的不超過買進的四分之一，而且近 4 週還在買；增資、換股造成的跳動不算，日均成交額要有 2,000 萬元。這是用來找股票的，不代表外資會繼續買，也不是買進訊號。">
     <div className="fs-chips" role="group" aria-label="外資買進">
       {([[false, '不限'], [true, FOREIGN_STEADY_LABEL]] as const).map(([value, label]) => <button type="button" key={label} className={`fs-chip ${!!draft.fbuy === value ? 'active' : ''}`}
         aria-pressed={!!draft.fbuy === value} onClick={() => update({ fbuy: value })}>{label}</button>)}
