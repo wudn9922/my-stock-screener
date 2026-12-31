@@ -539,7 +539,7 @@ def scan_frame(df: pd.DataFrame, T: int | None = None, a: np.ndarray | None = No
 
 # ---------------------------------------------------------------- 一字型（台股週線）
 FLAT = {
-    "version": "flat-v5",
+    "version": "flat-v6",
     "min_weeks": 13,             # 至少橫 3 個月
     "amp": 0.20,                 # 振幅 20% 以內
     "max_out": 2,                # 允許一兩週超出
@@ -550,8 +550,9 @@ FLAT = {
     "drift": 0.10,               # 整理期間總斜率
     "thickness": 0.16,           # v4：箱高 ÷ 全圖高低差；太厚就不是「一」（茂生農經 1240）
     "recent_fall": 0.10,         # v4：最近 13 週還跌超過 10% = 還在緩跌，不是橫盤（愛之味 1217）
-    "edge": 0.25,                # v5：一字型＝時間較久的箱型：要有兩頂兩底交錯，碰到箱子最外側 1/4 才算
+    "edge": 0.25,                # v6：一字型＝時間較久的箱型：畫出來的箱子本身要有兩頂兩底交錯，碰到最外側 1/4 才算
     "min_touches": 4,
+    "trim": 0.04,                # v6：長箱子最前面跌進來的幾週可以不算
     "jump": 0.115,               # 台股漲跌停 10%：隔夜跳動超過就是減資／分割，往前還原
 }
 
@@ -614,19 +615,21 @@ def _edge_touches(h, l, top, bot, edge):
     return count
 
 
-def _is_long_box(h, l, c, T, peak, P):
-    """歷史高點之後、到今天為止，有任一段整理符合箱型：夠橫、不斜，且兩頂兩底交錯。"""
-    for n in range(P["min_weeks"], T - peak):
-        part = slice(T - n + 1, T + 1)
-        low, high = np.quantile(c[part], [0.025, 0.975])
-        if high / low - 1 > P["amp"]:
-            continue
-        top, bot = np.sort(h[part])[-2], np.sort(l[part])[1]  # 各容許一週影線跑出去
+def _two_sided_box(h, l, c, s, T, top, bot, P):
+    """畫出來的箱子本身要像箱型：不斜、兩頂兩底交錯。最前面跌進箱子的那幾週（最多 trim）可以不算。"""
+    ceiling, floor = top, bot
+    for start in range(s, s + int((T - s + 1) * P["trim"]) + 1):
+        n = T - start + 1
+        if n < P["min_weeks"]:
+            return None
+        part = slice(start, T + 1)
+        inside = (h[part] <= ceiling) & (l[part] >= floor)
+        top, bot = h[part][inside].max(), l[part][inside].min()
         tilt = np.polyfit(np.arange(n), c[part], 1)[0] * n
         if (abs(tilt) <= PARAMS["box_max_drift"] * (top - bot)
                 and _edge_touches(h[part], l[part], top, bot, P["edge"]) >= P["min_touches"]):
-            return True
-    return False
+            return start, top, bot
+    return None
 
 
 def detect_flat(w: pd.DataFrame, T: int, P=FLAT) -> Hit | None:
@@ -658,6 +661,8 @@ def detect_flat(w: pd.DataFrame, T: int, P=FLAT) -> Hit | None:
             or (v[:s] < volume).mean() > P["vol_pct"] or top > h[:s].max() or top / bot - 1 <= 0.01
             or not (v[max(s, T - 3):T + 1] > 0).all()):
         return None
-    if not _is_long_box(h, l, c, T, int(np.argmax(h[:s])), P):
+    box = _two_sided_box(h, l, c, s, T, top, bot, P)
+    if box is None:
         return None
-    return Hit("flat", top, bot, f"橫盤 {n} 週，曾漲 {rise:.1f} 倍")
+    s, top, bot = box
+    return Hit("flat", top, bot, f"橫盤 {T - s + 1} 週，曾漲 {rise:.1f} 倍")

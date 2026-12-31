@@ -98,6 +98,19 @@ class DetectorTests(unittest.TestCase):
         with mock.patch.dict(cp.FLAT, min_touches=99):
             self.assertIsNone(cp.detect_flat(weeks, len(weeks) - 1))
 
+    def test_flat_line_box_that_is_one_dip_and_rebound_is_not_flat(self):
+        data = self.flat_frame()
+        closes = data.Close.to_numpy().copy()
+        closes[-85:] = np.concatenate([np.linspace(34, 29, 60), np.linspace(29, 33.5, 25)])  # 只跌一次、彈一次
+        closes[-105:-85] = 38
+        data[["Open", "Close"]] = np.column_stack([closes, closes])
+        data["High"], data["Low"] = closes + 0.1, closes - 0.1
+        weeks = cp.weekly(data)
+        T = len(weeks) - 1
+        self.assertIsNone(cp.detect_flat(weeks, T))
+        with mock.patch.dict(cp.FLAT, min_touches=3):
+            self.assertIsNotNone(cp.detect_flat(weeks, T))
+
     def test_flat_breakout_is_found_on_any_day_after_the_week(self):
         data = self.flat_frame()
         self.assertEqual(build.flat_rows(data)[0]["status"], "forming")
@@ -105,7 +118,8 @@ class DetectorTests(unittest.TestCase):
             data = data.iloc[:-1]
         extra = frame([30.5, 30.5, 32.5, 35], spread=0.2, start=str(pd.Timestamp(data.Date.iloc[-1]).date() + pd.Timedelta(days=3)))
         row = build.flat_rows(pd.concat([data, extra], ignore_index=True))[0]
-        self.assertEqual((row["status"], row["days"]), ("broken", 1))
+        self.assertLess(row["level"], 32)  # 上緣是橫盤本身的，不含最前面跌進來那幾週
+        self.assertEqual((row["status"], row["days"]), ("broken", 2))
 
 
 class TrackTests(unittest.TestCase):
