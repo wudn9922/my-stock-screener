@@ -3,6 +3,7 @@ import { test } from '../e2e-support/test';
 import { touchSequence } from '../e2e-support/candle-touch';
 import { indexCharts } from '../e2e-support/index-chart-fixture';
 import { settleLayout } from './layout';
+import { mockForecastCalendar, mockIndexTurnover } from './volume-forecast-fixture';
 import { archives } from './archive-fixture';
 import { buildReport, dailyBars, mockSite } from './mocks';
 
@@ -191,3 +192,76 @@ test('index MA chips are neutral only when their displayed percent rounds to zer
   await expect(chip(61)).toHaveText('+0.1%');
   await expect(chip(61)).toHaveClass('up');
 });
+
+test('TPEx intraday controls require a grant and a historical chart disappears on revocation', async ({page}) => {
+  await page.clock.install({ time:new Date('2026-10-08T00:30:00Z') });
+  await indexCharts(page);
+  let granted = true, offline = false, failedChecks = 0, chartReads = 0;
+  const start = Date.parse('2026-10-07T01:00:00Z')/1000;
+  const timestamp = Array.from({length:54},(_,i)=>start+300*i);
+  const values = timestamp.map((_,i)=>290+i/100);
+  await page.route('**/functions/v1/market-chart**',route=>{
+    const params=new URL(route.request().url()).searchParams;
+    if (params.get('symbol')!=='^TWOII') return route.fallback();
+    if (params.get('accessOnly')==='1' && offline) { failedChecks++; return route.abort('internetdisconnected'); }
+    if (params.get('accessOnly')==='1') return route.fulfill(granted
+      ? {json:{symbol:'^TWOII',version:1,authorized:true}} : {status:403,json:{status:'unavailable'}});
+    if (params.has('volumeProfile')) return route.fulfill({status:503,json:{status:'unavailable',reason:'outside-session'}});
+    if (!params.has('twRealtime')) return route.fallback();
+    chartReads++;
+    return route.fulfill({json:{chart:{result:[{meta:{symbol:'^TWOII',instrumentType:'INDEX',currency:'TWD',
+      exchangeTimezoneName:'Asia/Taipei',dataGranularity:'5m',atlasRealtime:'fugle-history',atlasLastTradingDate:'2026-10-07'},
+      timestamp,indicators:{quote:[{open:values,high:values,low:values,close:values,volume:values.map(()=>null)}]}}]}}});
+  });
+  const button = (tf:string) => page.getByRole('button',{name:'週期 '+tf,exact:true});
+  await page.goto('./?page=chart&symbol=%5ETWOII&tf=1D');
+  await button('5m').click();
+  await expect(page.getByTestId('tw-candle-coverage')).toContainText('最後交易日 2026-10-07');
+  await expect(page.getByTestId('tw-candle-coverage')).not.toContainText('即時');
+  await expect(page.getByTestId('stock-volume-forecast')).toHaveCount(0);
+  // Coming back with no connection is not a refusal: the chart and its saved timeframe stay.
+  offline=true;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect.poll(()=>failedChecks).toBeGreaterThan(0);
+  await frames(page);
+  await expect(button('5m')).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByTestId('tw-candle-coverage')).toContainText('最後交易日 2026-10-07');
+  offline=false; granted=false;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(button('5m')).toHaveCount(0);
+  await expect(button('1D')).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByTestId('tw-candle-coverage')).toHaveCount(0);
+  await expect(page.getByText(/行情代理拒絕此網站來源/)).toHaveCount(0);
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  expect(chartReads).toBe(1);
+});
+
+for (const [at, buckets, text] of [['2026-10-08T02:32:00Z', 18, '估全日 4,994億 · 較昨 +15.6%'], ['2026-10-08T05:40:00Z', 54, '成交 5,400億 · 較昨 +25.0%']] as const) {
+  test(`an authorized index says its market-wide money in one line: ${text.slice(0, 3)}`, async ({ page, isMobile }, info) => {
+    if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+    await page.clock.install({ time: new Date(at) });
+    await indexCharts(page);
+    await mockForecastCalendar(page);
+    await mockIndexTurnover(page, '^TWII', '2026-10-08', Date.parse(at) / 1000, buckets, 10e9, 8e9);
+    await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
+    const chip = page.getByTestId('stock-volume-forecast');
+    await expect(chip).toContainText(text);
+    // It replaces the note about the daily source, rather than standing beside it.
+    await expect(page.getByTestId('index-volume-missing')).toHaveCount(0);
+    await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+    await settleLayout(page);
+    const label = chip.locator('.stock-volume-chip-label');
+    expect((await label.boundingBox())!.height).toBeLessThanOrEqual(26);
+    await page.screenshot({ path: info.outputPath('turnover.png') });
+    await chip.click();
+    const tip = page.getByRole('tooltip');
+    await expect(tip).toContainText('基準日全日成交金額');
+    await expect(tip).toContainText('4,320億元');
+    await expect(tip).toContainText('（台北）');
+    await expect(tip).not.toContainText(/張|股|紐約|總量/);
+    await page.screenshot({ path: info.outputPath('turnover-open.png') });
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+    await expect(chip).toContainText(text);
+  });
+}

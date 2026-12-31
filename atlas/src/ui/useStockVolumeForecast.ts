@@ -7,7 +7,7 @@ import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import type { BarResult, MarketDataProvider, Quote } from '../market-data/MarketDataProvider';
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
 import { forecastVolume, HistoricalVolumeProfileCache, type VolumeEvidence } from '../market-data/VolumeEstimator';
-import { isTwForecastSymbol, prependUsHistory, yahooVolumeEvidence, type TwForecastPacket } from '../market-data/volumeForecastFeed';
+import { isTurnoverIndex, isTwForecastSymbol, prependUsHistory, yahooVolumeEvidence, type TwForecastPacket } from '../market-data/volumeForecastFeed';
 
 const watchVisibility = (listener: () => void) => {
   document.addEventListener('visibilitychange', listener); return () => document.removeEventListener('visibilitychange', listener);
@@ -44,7 +44,8 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
   const { userId: account, settled, revision, error } = useSyncExternalStore(accessState.subscribe,accessState.getSnapshot,accessState.getSnapshot);
   const context = getStorageContextKey();
   const active = enabled && visibility;
-  const tw = isTwForecastSymbol(symbol);
+  const index = isTurnoverIndex(symbol);
+  const tw = index || isTwForecastSymbol(symbol);
   // AccessController publishes an unverified transitional epoch before the new account settles.
   // Do not send an abort-and-repeat grant request in that window. A settled storage-service
   // failure, on the other hand, does not revoke the separately verified market credential.
@@ -54,12 +55,15 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
   const [extra,setExtra] = useState<{key:string; value:VolumeEvidence|null}>();
   const baseKey = [provider.id,context,symbol,tw ? twReady : ready,active].join('|');
   const day = sessionDate(Date.now()/1000,getMarketProfile(symbol));
-  const key = baseKey + '|' + day;
+  const key = baseKey + '|' + day + (index ? '|' + account + '|' + revision + '|turnover|TWD' : '');
   const historyCache = useMemo(()=>new HistoricalVolumeProfileCache(),[key]);
 
   useEffect(()=>{
     if (!active) { setPacket(undefined); setExtra(undefined); return; }
     const abort = new AbortController();
+    const stopGrant = index && provider.onTwIndexDenied?.(() => {
+      setPacket({key, value:null});
+    });
     let attempted = false, finalRead = false, finalVerified = false, finalRetry = false;
     let lastGrantCheck = -Infinity, retryGrantAt = 0, grantWasDenied = false;
     const stop = watchIntradayRefresh({lastAttempt:-Infinity},60_000,async()=>{
@@ -68,7 +72,7 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
       if (abort.signal.aborted || document.hidden || getStorageContextKey() !== context) return;
       setClock({at,key});
       if (!tw || !twReady || !provider.getTwVolumeEvidence || at < retryGrantAt) return;
-      if (Date.now() < deniedUntil(provider, account)) { grantWasDenied = true; return; }
+      if (!index && Date.now() < deniedUntil(provider, account)) { grantWasDenied = true; return; }
       const s = marketCalendar.sessionForDate('TW',day);
       // Known holidays never poll. With no calendar we cannot confirm a trading day.
       if (!s || sessionDate(at,getMarketProfile(symbol)) !== day) return;
@@ -96,28 +100,28 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
         if (abort.signal.aborted || getStorageContextKey() !== context) return;
         const denied = err instanceof VolumeAccessUnavailable && err.confirmed;
         if (denied && account) {
-          coolDownDeniedAccount(provider, account, Date.now());
+          if (!index) coolDownDeniedAccount(provider, account, Date.now());
           grantWasDenied = true;
         } else if (!readQuote) {
           retryGrantAt = Math.ceil((Date.now() + GRANT_INTERVAL_MS) / 1000);
         }
-        setPacket({ key, value:null, reason: denied ? err.message : '無法驗證富果整股分時資料，不以 Yahoo 或日 K 代算。' });
+        setPacket({ key, value:null, reason: denied ? err.message : index ? '無法驗證富果指數成交金額。' : '無法驗證富果整股分時資料，不以 Yahoo 或日 K 代算。' });
       }
     });
-    return ()=>{stop();abort.abort();};
-  },[key,active,account,context,day,provider,symbol,tw,twReady]);
+    return ()=>{if (stopGrant) stopGrant(); stop();abort.abort();};
+  },[key,active,account,context,day,index,provider,symbol,tw,twReady]);
 
   const us = useMemo(()=>!tw && active && ready ? yahooVolumeEvidence(bars,symbol) : null,[tw,active,ready,bars,symbol]);
-  const twPacket = packet?.key===key ? packet.value : null;
+  const twPacket = packet?.key===key && (!index || twReady) ? packet.value : null;
   const extended = extra?.key===key ? extra.value : null;
   const evidence = useMemo(()=>tw ? twPacket?.evidence ?? null : us ? prependUsHistory(us,extended) : null,[tw,twPacket,us,extended]);
   const canScore = active && clock?.key===key;
   const now = Math.min(Math.floor(Date.now()/1000),Math.max(clock?.at ?? 0,evidence?.asOf ?? 0));
   const computed = useMemo(()=>!canScore ? null : forecastVolume({symbol,day,now,evidence,calendar:marketCalendar,profileCache:historyCache,
-    haltedOrLocked: twPacket?.tradingHalted || verifiedStockPause(symbol,quote,now),
+    haltedOrLocked: !index && (twPacket?.tradingHalted || verifiedStockPause(symbol,quote,now)),
     unavailableReason: !ready ? '目前無法取得已授權的 5 分 K。' : !tw ? undefined :
       packet?.key===key ? packet.reason : undefined,
-  }),[canScore,symbol,day,now,evidence,historyCache,twPacket,quote,ready,tw,packet,key]);
+  }),[canScore,symbol,day,now,index,evidence,historyCache,twPacket,quote,ready,tw,packet,key]);
   const needsHistory = !!(canScore && !tw && ready && us && computed && computed.validHistoryDays<20
     && computed.status!=='special_day_skipped' && marketCalendar.sessionForDate('US',day) && provider.getUsVolumeHistory);
   const attemptedKey = useRef('');
@@ -131,5 +135,5 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
     },()=>{ if (!abort.signal.aborted) setExtra({key,value:null}); });
     return ()=>{ abort.abort(); };
   },[active,key,needsHistory,provider,symbol]);
-  return { forecast: computed, legacyTwRatio: active && tw && twReady && Date.now() < deniedUntil(provider, account) };
+  return { forecast: computed, legacyTwRatio: active && !index && tw && twReady && Date.now() < deniedUntil(provider, account) };
 }

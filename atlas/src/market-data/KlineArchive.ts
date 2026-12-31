@@ -192,7 +192,7 @@ export class KlineArchive {
   async getDailyThrough(symbolInput: string, day: string, signal?: AbortSignal): Promise<BarResult | null> {
     const symbol = normalizeSymbol(symbolInput);
     signal?.throwIfAborted();
-    if (!validDate(day) || archiveBucket(symbol) !== 'us') return null;
+    if (!validDate(day) || archiveBucket(symbol) === 'global') return null;
     return this.readDaily(symbol, undefined, signal, day);
   }
 
