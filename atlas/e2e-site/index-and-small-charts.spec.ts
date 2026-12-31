@@ -296,3 +296,41 @@ test('after midnight an index keeps the last official full-day amount, in one li
   await page.getByRole('button', { name: '週期 5m', exact: true }).click();
   await expect(chip).toContainText('10/08 成交 5,500億');
 });
+
+for (const [symbol, venue, id, provider] of [['^TWII', 'twse', '11672', '臺灣證券交易所'], ['^TWOII', 'tpex', '17248', '證券櫃檯買賣中心']] as const) {
+  test(`${symbol} draws the exchange's daily money under its candles, in 億`, async ({ page, isMobile }, info) => {
+    if (isMobile) await page.setViewportSize({ width: 390, height: 844 });
+    await page.clock.install({ time: new Date('2026-10-08T16:30:00Z') });
+    await indexCharts(page);
+    await mockForecastCalendar(page);
+    const base = venue === 'twse' ? 480e9 : 120e9, rows: object[] = [];
+    for (let day = Date.parse('2024-01-01T00:00:00Z'); day <= Date.parse('2026-10-08T00:00:00Z'); day += 86_400_000) {
+      if ([0, 6].includes(new Date(day).getUTCDay())) continue;
+      rows.push({ date: new Date(day).toISOString().slice(0, 10), turnoverTwd: Math.round(base * (1 + (rows.length * 7 % 11 - 5) / 20)), shares: 7e9,
+        officialClose: '39075.91', source: venue, fetchedAt: '2026-10-08T15:41:00Z' });
+    }
+    await page.route(`**/report/index-turnover/${venue}.json`, route => route.fulfill({ json: {
+      version: 1, symbol, unit: 'TWD', shareUnit: 'shares', firstCheckedSession: '2026-10-08', generatedAt: '2026-10-08T15:41:00Z', asOf: '2026-10-08',
+      source: { provider, publisher: '金融監督管理委員會證券期貨局', dataset: '每日市場成交資訊', datasetUrl: 'https://data.gov.tw/dataset/' + id,
+        license: '政府資料開放授權條款第1版', licenseUrl: 'https://data.gov.tw/license', notice: '依政府資料開放授權條款第1版釋出。' },
+      rows, pending: {},
+    } }));
+    await page.goto('./?page=chart&symbol=' + encodeURIComponent(symbol) + '&tf=1D');
+    const legend = page.locator('.chart-stage .chart-plot-frame > .chart-overlay');
+    const value = legend.locator('[data-volume-value]'), average = legend.locator('[data-volume-average]');
+    for (const tf of ['1D', '1W', '1M']) {
+      if (tf !== '1D') await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
+      await expect(legend.locator('[data-indicator-volume-label]')).toHaveText('成交金額');
+      await expect(value).toHaveText(/^[\d,.]+[億兆]元$/);
+      await expect(value).toHaveAttribute('title', /政府資料開放授權條款/);
+      if (tf !== '1M') await expect(average).toHaveText(/^[\d,.]+[億兆]元$/);
+      await settleLayout(page);
+      if (isMobile && tf === '1D') expect((await legend.boundingBox())!.height, 'two phone rows').toBeLessThan(36);
+      await page.screenshot({ path: info.outputPath(`money-${venue}-${tf}.png`) });
+    }
+    if (venue === 'tpex') return; // its short intervals need a permission this reader lacks
+    // Five-minute bars keep their own source.
+    await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+    await expect(legend.locator('[data-indicator-volume-label]')).not.toHaveText('成交金額');
+  });
+}

@@ -46,6 +46,8 @@ export class IndicatorEngine {
   // Keep plotting the actual MA on the candle scale, without letting a remote
   // line dictate the candle range when several licensed panes share the screen.
   candlesOnlyScale = false;
+  /** Set while the Volume bars hold money instead of the symbol's own quantity. */
+  volumeUnit: string | null = null;
   private noTradeTail = false;
   private series = new Map<string, SeriesEntry>();
   readonly registry = new IndicatorRegistry();
@@ -165,7 +167,7 @@ export class IndicatorEngine {
           entry.signature = signature;
         }
       } else {
-        const priceFormat = { type: 'custom' as const, minMove: 1, formatter: (value: number) => formatVolumeAxis(value, instance.symbol, isCompactForeignFlow()) };
+        const priceFormat = { type: 'custom' as const, minMove: 1, formatter: (value: number) => formatVolumeAxis(value, this.volumeUnit ?? instance.symbol, isCompactForeignFlow()) };
         entry.api.applyOptions({ color: instance.color, visible: instance.visible, title: '', priceFormat });
         entry.averageApi.applyOptions({
           priceFormat,
