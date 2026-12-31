@@ -281,9 +281,10 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       const fixedMAs = parseFilters(selected.filters).ema20
         ? await loadScreenerFixedMAs(items, await settingsApi<ParameterStock[]>('stocks.list'), getDailyBars)
         : undefined;
-      const pe = parseFilters(selected.filters).pe ? await getScreenerPeFigures(items, selected.market) : undefined;
+      const selectedFilters = parseFilters(selected.filters);
+      const pe = selectedFilters.pe || selectedFilters.excludeHighNonOp ? await getScreenerPeFigures(items, selected.market) : undefined;
       const peRiver = parseFilters(selected.filters).per ? await loadPeRiverFile(selected.market) : undefined;
-      const filters = parseFilters(selected.filters);
+      const filters = selectedFilters;
       const monthlyRevenue = selected.market === 'TW' && (filters.mrev || filters.mrev3 != null) ? await loadMonthlyRevenue() : undefined;
       const insiderBuys = selected.market === 'US' && filters.insider ? await loadInsiderBuys() : undefined;
       const foreign = selected.market === 'TW' && filters.fbuy ? await loadForeignRanking() : undefined;

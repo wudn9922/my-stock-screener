@@ -43,6 +43,10 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
   if (chip.id === 'amt') return `20 日平均成交金額 ${formatAmount(metrics?.turnover20, context.market)}`;
   if (chip.id === 'atr') return `ATR% ${number(metrics?.atrPct, '%')}`;
   if (chip.id === 'rng') return `20 日區間寬度 ${number(metrics?.range20, '%')}`;
+  if (chip.id === 'excludeHighNonOp') {
+    const warning = context.pe?.[item.symbol]?.profitQuality?.nonOp;
+    return warning ? `近四季業外淨收益占稅前淨利 ${warning.percent.toFixed(1)}%` : '未發現可核對的高業外占比';
+  }
   if (chip.id === 'pe') {
     const figures = context.pe?.[item.symbol];
     const value = screenerPeValue(figures);
