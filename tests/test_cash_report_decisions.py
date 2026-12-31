@@ -40,6 +40,17 @@ def receipt(df, ticker="2330.TW"):
 
 
 class CashReportTests(unittest.TestCase):
+    def test_tw_paired_replay_uses_retrospective_ledger(self):
+        raw = frame()
+        ex = raw.index[71].date()
+        for factors in ({}, {ex: D("0.9")}):
+            with self.subTest(factors=factors):
+                adjusted, info = cash.metric_frame(
+                    raw, "2330.TW", "TW", diagnostic.Retrospective(factors)
+                )
+                pd.testing.assert_frame_equal(adjusted, cash.scaled(raw, factors, forward=False))
+                self.assertEqual(info and info["effectiveSessions"], [ex.isoformat()] if factors else None)
+
     def test_collected_document_and_archive_consumer_agree_and_dont_mutate_input(self):
         raw = frame()
         original = raw.copy()

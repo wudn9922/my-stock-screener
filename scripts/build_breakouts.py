@@ -283,10 +283,14 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
     stocks = []
     anomaly_rows = []
     cash_unknown = {}
+    unconfirmed = {}
     for symbol, bars in frames.items():
         # Raw frames remain the basis for volume, listing, calendar and liquidity.
         # Causal fixed units are used only inside the homogeneous signal/outcome engine.
-        analytical, boundaries = signal_frame(bars.loc[:as_of], symbol, market_key, cash_ledger)
+        pending = set()
+        analytical, boundaries = signal_frame(bars.loc[:as_of], symbol, market_key, cash_ledger, pending=pending)
+        if pending:
+            unconfirmed[symbol] = sorted(d.isoformat() for d in pending)
         if boundaries:
             cash_unknown[symbol] = [d.date().isoformat() for d in boundaries]
             # Like an unresolvable price-basis discontinuity, never infer an entry
@@ -408,7 +412,9 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
         # asOf 當日沒有有效K線（CSV 停更、當日無成交、只有週末K線）的檔數
         "stale": universe_count - len(stocks),
         "weekendBars": weekend_bars,
-        **({"cashDecision": {"status": "除息未確認", "boundaries": cash_unknown}} if cash_unknown else {}),
+        **({"cashDecision": {"status": "除息未確認", "boundaries": cash_unknown,
+                              **({"unconfirmed": unconfirmed} if unconfirmed else {})}}
+           if cash_unknown or unconfirmed else {}),
         "boxMaxWidthPct": round(box_max_width * 100, 1),
         "anomalies": {
             "stocks": len({symbol for _, symbol, _ in anomaly_rows}),

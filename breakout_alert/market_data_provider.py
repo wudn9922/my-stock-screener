@@ -191,6 +191,35 @@ def get_daily_download_period(max_ma):
     return "10y"
 
 
+def with_split_events(frame):
+    """Attach the share splits that came with the same bars.
+
+    The deployed image has no docs/ folder, so without this every US
+    dividend would stay unconfirmed. Yahoo's Dividends column is dropped
+    unread: dividend amounts only come from SEC filings.
+    """
+    result = frame.drop(
+        columns=["Dividends", "Stock Splits", "Capital Gains"],
+        errors="ignore"
+    )
+    result.attrs = {}
+
+    if "Stock Splits" not in frame.columns:
+        result.attrs["splitBasisUnknown"] = True
+        return result
+
+    splits = pd.to_numeric(
+        frame["Stock Splits"],
+        errors="coerce"
+    ).dropna()
+
+    result.attrs["splitEvents"] = [
+        (get_timestamp_local_date(stamp, "US").isoformat(), float(ratio))
+        for stamp, ratio in splits[splits != 0].items()
+    ]
+    return result
+
+
 def clean_daily_close_series(
     df,
     market,
@@ -578,6 +607,7 @@ class MarketDataProvider:
                     progress=False,
                     threads=False,
                     auto_adjust=False,
+                    actions=market == "US",
                     group_by="column",
                     timeout=25
                 )
@@ -605,6 +635,10 @@ class MarketDataProvider:
                         frame is not None
                         and not frame.empty
                     ):
+                        if market == "US":
+                            frame = with_split_events(
+                                frame
+                            )
                         frames[ticker] = frame
 
                 except Exception as exc:
@@ -808,11 +842,14 @@ class MarketDataProvider:
                 cash_info = {}
                 cash_evidence = None
                 days = []
-                if (getattr(self, "cash_reader", None) is not None and market == "TW" and not ticker.startswith("^")
+                reader = getattr(self, "cash_reader", None)
+                read_cash = getattr(reader, {"TW": "read", "US": "read_us"}.get(market, ""), None)
+                if (read_cash is not None and not ticker.startswith("^")
                         and not completed_closes.empty):
                     days = [get_timestamp_local_date(v, market) for v in completed_closes.index]
                     if all(d is not None for d in days):
-                        cash_evidence = self.cash_reader.read(ticker, local_datetime, min(days))
+                        cash_evidence = read_cash(ticker, local_datetime, min(days),
+                                                  **({"frame": daily_frame} if market == "US" else {}))
                 decision_closes = completed_closes
                 if cash_evidence is not None and cash_evidence.basis.events:
                     decision_closes = pd.Series(
