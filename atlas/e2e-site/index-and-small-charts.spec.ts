@@ -5,7 +5,7 @@ import { indexCharts } from '../e2e-support/index-chart-fixture';
 import { settleLayout } from './layout';
 import { mockForecastCalendar, mockIndexTurnover } from './volume-forecast-fixture';
 import { archives } from './archive-fixture';
-import { buildReport, dailyBars, mockSite } from './mocks';
+import { buildReport, dailyBars, mockSite, yahooChart } from './mocks';
 
 const frames = (page: Page) => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
@@ -193,10 +193,10 @@ test('index MA chips are neutral only when their displayed percent rounds to zer
   await expect(chip(61)).toHaveClass('up');
 });
 
-test('TPEx intraday controls require a grant and a historical chart disappears on revocation', async ({page}) => {
+test('TPEx intraday controls require a grant and a historical chart disappears on revocation', async ({page}, info) => {
   await page.clock.install({ time:new Date('2026-10-08T00:30:00Z') });
   await indexCharts(page);
-  let granted = true, offline = false, failedChecks = 0, chartReads = 0;
+  let close = 0, granted = true, offline = false, failedChecks = 0, chartReads = 0;
   const start = Date.parse('2026-10-07T01:00:00Z')/1000;
   const timestamp = Array.from({length:54},(_,i)=>start+300*i);
   const values = timestamp.map((_,i)=>290+i/100);
@@ -207,7 +207,18 @@ test('TPEx intraday controls require a grant and a historical chart disappears o
     if (params.get('accessOnly')==='1') return route.fulfill(granted
       ? {json:{symbol:'^TWOII',version:1,authorized:true}} : {status:403,json:{status:'unavailable'}});
     if (params.has('volumeProfile')) return route.fulfill({status:503,json:{status:'unavailable',reason:'outside-session'}});
-    if (!params.has('twRealtime')) return route.fallback();
+    if (!params.has('twRealtime')) {
+      // The public daily source stops at the same day as the historical candles.
+      const daily = yahooChart('^TWOII', '1d'), row = daily.chart.result[0]!, quote = row.indicators.quote[0]!;
+      const days = row.timestamp.filter(time => time < Date.parse('2026-10-07T16:00:00Z') / 1000).length;
+      row.timestamp.length = days;
+      for (const field of ['open', 'high', 'low', 'close', 'volume'] as const) quote[field].length = days;
+      row.meta.regularMarketTime = Date.parse('2026-10-07T05:30:00Z') / 1000;
+      row.meta.regularMarketPrice = quote.close[days - 1]!;
+      row.meta.chartPreviousClose = quote.close[days - 2]!;
+      close = quote.close[days - 1]!;
+      return route.fulfill({ json: daily });
+    }
     chartReads++;
     return route.fulfill({json:{chart:{result:[{meta:{symbol:'^TWOII',instrumentType:'INDEX',currency:'TWD',
       exchangeTimezoneName:'Asia/Taipei',dataGranularity:'5m',atlasRealtime:'fugle-history',atlasLastTradingDate:'2026-10-07'},
@@ -219,6 +230,11 @@ test('TPEx intraday controls require a grant and a historical chart disappears o
   await expect(page.getByTestId('tw-candle-coverage')).toContainText('最後交易日 2026-10-07');
   await expect(page.getByTestId('tw-candle-coverage')).not.toContainText('即時');
   await expect(page.getByTestId('stock-volume-forecast')).toHaveCount(0);
+  // The candles bring no quote: the public close of the same day stays in the header.
+  expect(close).toBeGreaterThan(0);
+  await expect(page.getByTestId('header-quote')).toContainText(close.toFixed(2));
+  await expect(page.getByTestId('chart-data-state')).toHaveText(/收盤價|最近報價/);
+  await page.screenshot({ path: info.outputPath('otc-history.png') });
   // Coming back with no connection is not a refusal: the chart and its saved timeframe stay.
   offline=true;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
