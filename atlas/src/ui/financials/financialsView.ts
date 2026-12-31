@@ -85,8 +85,17 @@ export interface FinancialsView {
   epsBasis: EpsDisplayBasis;
   labels: PeriodLabel[];
   latestSecQuarterSupplement?: boolean;
+  /** Investment company (BDC): the two amounts below are its own lines, and nothing else applies. */
+  bdc?: true;
   metrics: Record<MetricId, MetricView>;
 }
+
+/** The two BDC amounts take the places of 營收 and 淨利 on this page only; stored fields stay separate. */
+export const BDC_METRIC_IDS: readonly MetricId[] = ['revenue', 'netIncome'];
+const BDC_LINES: Partial<Record<MetricId, { label: string; field: 'investmentIncome' | 'operatingChange' }>> = {
+  revenue: { label: '投資總收入', field: 'investmentIncome' },
+  netIncome: { label: '營運淨資產增減', field: 'operatingChange' },
+};
 
 /**
  * `span` is the number of periods drawn (defaults to CHART_PERIODS); the full series stays in every value array.
@@ -107,8 +116,14 @@ export function buildView(
   const metrics = {} as Record<MetricId, MetricView>;
   for (const group of METRIC_GROUPS)
     for (const id of group.metrics) {
-      const def = METRICS[id];
-      const results = metricSeries(ctx, id);
+      const bdcLine = ctx.series.bdcOperations ? BDC_LINES[id] : undefined;
+      const def = bdcLine ? { ...METRICS[id], label: bdcLine.label } : METRICS[id];
+      const results = bdcLine
+        ? ends.map((_, i): MetricResult => {
+            const value = ctx.series.bdcOperations![bdcLine.field][i] ?? null;
+            return { value, basis: 'reported', formula: bdcLine.label, inputs: [], notes: [], ...(value === null ? { reason: `缺${bdcLine.label}` } : {}) };
+          })
+        : metricSeries(ctx, id);
       const values = results.map((result) => result.value);
       let latestIndex: number | null = null;
       for (let i = count - 1; i >= 0; i--)
@@ -135,7 +150,7 @@ export function buildView(
         average: ratio ? windowAverage(values, window) : null,
       };
     }
-  return { kind, epsBasis, labels, metrics, latestSecQuarterSupplement: ctx.series.secQuarterSupplement?.at(-1) };
+  return { kind, epsBasis, labels, metrics, latestSecQuarterSupplement: ctx.series.secQuarterSupplement?.at(-1), ...(ctx.series.bdcOperations ? { bdc: true as const } : {}) };
 }
 
 // ------------------------------------------------------------------ key metrics (first screen)
@@ -186,8 +201,11 @@ function latestMetricIndex(view: FinancialsView, ids: readonly MetricId[]): numb
   return index;
 }
 
-export function keySummary(view: FinancialsView, index = latestMetricIndex(view, KEY_METRIC_IDS)): KeySummary {
-  const tiles = KEY_METRIC_IDS.map((id): KeyTile => {
+const keyIds = (view: FinancialsView) => (view.bdc ? BDC_METRIC_IDS : KEY_METRIC_IDS);
+const stripIds = (view: FinancialsView) => (view.bdc ? BDC_METRIC_IDS : STRIP_METRIC_IDS);
+
+export function keySummary(view: FinancialsView, index = latestMetricIndex(view, keyIds(view))): KeySummary {
+  const tiles = keyIds(view).map((id): KeyTile => {
     const data = view.metrics[id];
     if (index === null)
       return { id, label: data.label, unit: data.unit, value: null, basis: null, reason: '沒有可用的期別', change: null, spark: [] };
@@ -265,8 +283,8 @@ export interface QuarterStrip {
 }
 
 /** The newest quarter the strip shows, with EPS, revenue and both margins at that quarter (or a dash each). */
-export function quarterStrip(view: FinancialsView, currency: string, index = latestMetricIndex(view, STRIP_METRIC_IDS)): QuarterStrip {
-  const cells = STRIP_METRIC_IDS.map((id): StripCell => {
+export function quarterStrip(view: FinancialsView, currency: string, index = latestMetricIndex(view, stripIds(view))): QuarterStrip {
+  const cells = stripIds(view).map((id): StripCell => {
     const data = view.metrics[id];
     const value = index === null ? null : (data.values[index] ?? null);
     const scale = moneyScale(value === null ? [] : [value]);
@@ -326,6 +344,7 @@ export function keyMetricsSummary(view: FinancialsView, currency: string, summar
     const scale = moneyScale([tile.value]);
     return `${formatValue(tile.value, tile.unit, scale)}${unitText(tile.unit, currency, scale)}`;
   };
+  if (view.bdc) return `${view.labels[summary.index]?.long ?? ''}：投資總收入 ${text('revenue')}`;
   return `${view.labels[summary.index]?.long ?? ''}：EPS ${text('eps')}、營收 ${text('revenue')}`;
 }
 

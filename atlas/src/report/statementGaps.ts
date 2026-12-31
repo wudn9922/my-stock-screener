@@ -7,6 +7,7 @@ import { forgetOptionalArtifactMissing, rememberOptionalArtifactMissing, wasOpti
 /** Why a US or foreign statement has a blank. Written by scripts/build_statement_gaps.py, which also words every reason. */
 const company = z.object({
   freq: z.string().optional(),
+  missingFile: z.string().optional(),
   gaps: z.record(z.string(), z.array(z.string())).optional(),
 });
 const schema = z.object({
@@ -26,6 +27,7 @@ const FIELD_OF_REASON: Record<string, string> = {
 };
 
 export interface StatementGaps {
+  missingFile?: string | null;
   /** 「SEC 只有這家公司的半年報數字，沒有單季」; null for a quarterly reporter. */
   frequency: string | null;
   /** Reason of a metric that is blank at `ends[index]`, or null when nobody knows one. */
@@ -55,6 +57,7 @@ export function statementGapsFor(file: StatementGapsFile | null, key: string): S
   const frequency = entry.freq ? textOf(entry.freq) : null;
   return {
     frequency,
+    missingFile: entry.missingFile ? textOf(entry.missingFile) : null,
     why(kind, reason, ends, index) {
       const field = reason && FIELD_OF_REASON[reason];
       if (!field) return null;

@@ -272,6 +272,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         if status != "ok":
             unreadable += 1
             continue
+        if doc.get("statementBasis") == "bdc-investment-operations":
+            continue  # the dedicated SEC lane owns this non-commercial basis
         if corrected := repair_document(doc, today.isoformat()):
             # Before anything is compared with SEC: a revenue in the wrong scale would block the newest quarter.
             history.coverage().regrade(corrected, set())

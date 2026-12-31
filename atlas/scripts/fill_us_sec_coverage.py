@@ -9,7 +9,7 @@ Q4 = year - nine months), only when the per-share figures and every stored amoun
 extraction reproduces the stored prior period. Stored values never change.
 
 Files (create): listings of the full US list without a file, largest market cap first. SEC submissions establish the
-issuer (ticker association, name) and exclude investment companies, blank checks and asset-backed trusts; then the
+issuer (ticker association, name) and exclude unverified funds, blank checks and asset-backed trusts; then the
 normal seeder (seed_financials_sec.seed_ticker, foreign private issuers included) builds the file. A company whose
 SEC history is still too short for the seeder gets a receipt of its SEC figures instead: build_financials.py then
 asks Yahoo for it and only writes the file when Yahoo's history agrees with the receipt (receipt_conflict).
@@ -26,6 +26,7 @@ import unicodedata
 
 import backfill_financials_us_market as market
 import build_financials as fin
+import filing_only_seed as first
 from build_valuation_us import read_json, write_atomic
 from refresh_financials_us_rotation import MARKET_SEC_GAP, cohort
 from refresh_sec_eps_gaps import FILL_TOLERANCE, eligible, only_filled
@@ -308,12 +309,14 @@ def listings(report, today):
     universe = read_json(report / "universe.json")
     fields = universe["fields"]
     result = {}
+    class_proofs = universe["markets"]["US"].get("listedClassEvidence") or {}
     for row in universe["markets"]["US"]["rows"]:
         cell = dict(zip(fields, row, strict=False))
         key = fin.financials_key(cell.get("symbol"))
         if key in keys:
             result.setdefault(key, {"name": cell.get("name"), "cap": fin.finite_number(cell.get("marketCap")) or 0,
-                                    "bars": cell.get("hiBars") or 0})
+                                    "bars": cell.get("hiBars") or 0, **({"cover": class_proofs[key]}
+                                    if isinstance(class_proofs, dict) and key in class_proofs else {})})
     return result
 
 
@@ -339,10 +342,17 @@ def filings(submissions):
     return [(str(form).removesuffix("/A"), fin.parse_day(filed), report) for form, filed, report in rows]
 
 
-def screen(submissions, cik, key, listing, today):
+def screen(submissions, cik, key, listing, today, cover_acc=None):
     """Why this SEC registrant is not the listed operating company, or None."""
     if str(submissions.get("sic")) == "6189":
         return "asset-backed"
+    known_bdc = bool(cover_acc or first.bdc(submissions))
+    if known_bdc:
+        # BDC 10-Q/10-Ks carry SEC file number 814-…; N-2 alone is never proof.
+        if (str(submissions.get("cik")).zfill(10) != cik or key not in {fin.financials_key(k) for k in submissions.get("tickers") or ()}
+                or not same_issuer(submissions.get("name"), listing.get("name"))):
+            return "issuer-unverified"
+        return None
     if any(form in FUND_FORMS and filed and (today - filed).days <= FUND_FORM_DAYS
            for form, filed, _ in filings(submissions)):
         return "investment-company"
@@ -415,25 +425,43 @@ def receipt(cik, facts, submissions, listing, today):
     return None
 
 
-def check_listing(key, cik, listing, client, now, splits):
+def check_listing(key, cik, listing, client, now, splits, read_original=None):
     """One listing without a file → (document or None, outcome, receipt or None)."""
     submissions = client.get_json(market.SUBMISSIONS_URL.format(cik=cik), allow_404=True)
     if not isinstance(submissions, dict):
         return None, "issuer-unverified", None
-    reason = screen(submissions, cik, key, listing, now.date())
+    cover_acc = first.listed_bdc_cover(cik, key, submissions, listing.get("cover"), now.date())
+    reason = screen(submissions, cik, key, listing, now.date(), cover_acc)
     if reason:
         return None, reason, None
-    if not any(form in PERIODIC for form, _, _ in filings(submissions)):
+    accepted = any(form in PERIODIC for form, _, _ in filings(submissions))
+    identified = first.recordset(submissions)
+    registration = any(first.REG.fullmatch(r["form"].removesuffix("/A")) for r in identified.values())
+    interim = any(r["form"] == "6-K" for r in identified.values())
+    if not accepted and not registration and not interim:
         return None, "no-periodic-filing", None
-    facts = with_bank_revenue(with_parent_income(client.company_facts(cik)))
+    original_facts = client.company_facts(cik)
+    facts = with_bank_revenue(with_parent_income(original_facts))
     if facts is not None:
         if str(facts.get("cik")).zfill(10) != cik:
             return None, "issuer-unverified", None
+        is_bdc = bool(cover_acc or first.bdc(submissions))
+        boundary = first.identity_boundary(submissions)
+        if is_bdc or not accepted or boundary:
+            document = first.build(key, cik, submissions, original_facts, now, is_bdc, cover_acc, read_original)
+            reason = ("bdc-no-pair" if is_bdc else "successor-unverified" if boundary
+                      else "registration-unverified" if registration else "interim-unverified")
+            return document, "written" if document is not None else reason, None
         document, reason = seed(key, cik, facts, now, splits)
+        if document is None and reason in {"short-history", "us-gaap-no-usable-facts", "ifrs-no-usable-facts", "no-us-gaap"}:
+            document = first.build(key, cik, submissions, original_facts, now, read_original=read_original)
+
         if document is not None:
             return document, "written", None
     else:
         reason = "no-facts"
+    if first.identity_boundary(submissions):
+        return None, "successor-unverified", None  # A generic receipt must not import the shell's history.
     return None, reason, receipt(cik, facts, submissions, listing, now.date())
 
 
@@ -442,17 +470,22 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
     """Create missing files; every file and its index entry are saved at once, so a stop keeps them."""
     today, stop = now.date(), clock() + budget
     checks = state.setdefault("files", {})
+    reviewed_funds = set(state.get("fundBasisChecked") or []).intersection(listed)
+    # The BDC lane must continue after the first file, with the same bounded request budget.
+    managed = {k for k, v in index["items"].items() if v.get("statementBasis") == "bdc-investment-operations"}
     for key in [key for key, entry in checks.items()
-                if key not in listed or ((out / f"{key}.json").exists() and not entry.get("receipt"))]:
+                if key not in listed or ((out / f"{key}.json").exists() and key not in managed and not entry.get("receipt"))]:
         del checks[key]
     queue = []
     for key, listing in listed.items():
-        if (out / f"{key}.json").exists():
+        if key not in managed and (out / f"{key}.json").exists():
             continue
         entry = checks.get(key) or {}
         checked = fin.parse_day(entry.get("checkedOn"))
         outcome = entry.get("outcome")
         wait = 1 if outcome == FETCH_ERROR else SETTLED_RECHECK_DAYS if outcome in SETTLED else NEW_RECHECK_DAYS
+        if outcome == "investment-company" and key not in reviewed_funds:
+            wait = 0  # Legacy blanket exclusion: assess once under the new rules, keeping the same run cap.
         if checked and 0 <= (today - checked).days < wait:
             continue
         queue.append((checked is not None, -listing["cap"], key))
@@ -461,6 +494,25 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
     if not queue:
         return stats
     tickers = fin.supplement_witnessed_ciks(client.ticker_map(), read_json(out.parent / "universe.json"))
+    # At most two supplementary registration covers across the entire rotation. Use the
+    # already rate-limited client, explicit deployment identity, original time/failure budget.
+    covers_left = 2
+
+    def read_original(filing):
+        nonlocal covers_left
+        if (not covers_left or clock() >= stop or not isinstance(client, SecClient)
+                or not os.environ.get("SEC_USER_AGENT", "").strip()
+                or client.user_agent != os.environ["SEC_USER_AGENT"].strip()):
+            return None
+        covers_left -= 1
+        try:
+            blob = client.get_html(filing.url(xml=True)).encode("utf-8")
+            return blob
+        except FetchError as err:
+            if err.status == 404:
+                return None
+            raise
+
     for _, _, key in sorted(queue):
         if clock() >= stop or stats["checked"] >= max_checks:
             break
@@ -471,22 +523,35 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
         else:
             stats["checked"] += 1
             try:
-                document, outcome, proof = check_listing(key, cik, listed[key], client, now, splits)
+                document, outcome, proof = check_listing(key, cik, listed[key], client, now, splits, read_original)
             except FetchError:
                 # Behind the unchecked listings next time: one broken answer must not block the queue
                 checks[key] = {**(checks.get(key) or {}), "checkedOn": today.isoformat(), "outcome": FETCH_ERROR}
                 raise
             except PAYLOAD_ERRORS as error:
                 outcome = f"unusable SEC data ({type(error).__name__})"
+        if document is not None and key in managed:
+            status, old = fin.load_document(out / f"{key}.json", key)
+            document = first.preserve_history(old, document) if status == "ok" else None
+            if document is None:
+                document, outcome = None, "bdc-preserved"
+            elif fin.same_content(old, document):
+                document, outcome = None, "unchanged"
         if document is not None:
             write_atomic(str(out / f"{key}.json"), document)
             index["items"][key] = fin.index_item(document, None, today.isoformat())
-            checks.pop(key, None)
+            if document.get("statementBasis"):
+                checks[key] = {"checkedOn": today.isoformat(), "outcome": "written"}
+            else:
+                checks.pop(key, None)
             stats["written"] += 1
             print(f"{key}: SEC file written ({len(document['annual']['end'])} annual, "
                   f"{len(document['quarterly']['end'])} quarterly, {document['currency']})")
             save(out, index)
             continue
+        if outcome == "investment-company":
+            reviewed_funds.add(key)
+            state["fundBasisChecked"] = sorted(reviewed_funds)
         checks[key] = {"checkedOn": today.isoformat(), "outcome": outcome, **({"receipt": proof} if proof else {})}
         stats["receipts"] += proof is not None
         stats["held"][outcome] = stats["held"].get(outcome, 0) + 1

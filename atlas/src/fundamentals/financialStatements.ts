@@ -122,6 +122,14 @@ export function statementRows(
   const ends = ctx.series.end;
   const restating = statement === 'income' && hasEpsRestatement(history);
   const defs = STATEMENT_ROWS[statement]
+    .map((def): StatementRowDef => {
+      if (history.statementBasis !== 'bdc-investment-operations' || (def.id !== 'revenue' && def.id !== 'netIncome')) return def;
+      const field = def.id === 'revenue' ? 'investmentIncome' : 'operatingChange';
+      const label = field === 'investmentIncome' ? '投資總收入' : '營運淨資產增減';
+      return { ...def, id: field, label, compute: (context, i) => ({
+        value: context.series.bdcOperations?.[field][i] ?? null, basis: 'reported', formula: label, inputs: [], notes: [],
+      }) };
+    })
     .filter((def) => def.id !== 'epsAdjusted' || restating)
     .map((def) => (def.id === 'eps' || def.id === 'epsAdjusted' ? epsRowDef(def, history, epsBasis, restating) : def));
   return defs.map((def): StatementRow => {
