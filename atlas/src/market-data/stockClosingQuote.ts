@@ -2,9 +2,23 @@ import { marketCalendar, type CalendarSession } from './MarketCalendar';
 import type { BarResult, Quote, Timeframe } from './MarketDataProvider';
 import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionDate, type MarketProfile } from './MarketProfile';
 
+/** Continuous trading stops at 13:25, so the only trade right after 13:30 is the closing auction. The
+ * exchange stamps it 13:30:00; Yahoo stamps when it was matched, up to 40 seconds later. */
+const CLOSING_PRINT_SECONDS = 60;
+
 /** A vendor daily-bucket stamp alone is not a closing print. */
 export function atTaiwanClose(quote: Pick<Quote, 'asOf' | 'dailyBucketTime'> | null | undefined, close: number) {
-  return quote?.asOf === close && !quote.dailyBucketTime;
+  return !!quote && quote.asOf >= close && quote.asOf < close + CLOSING_PRINT_SECONDS && !quote.dailyBucketTime;
+}
+
+/** A stock without a closing-auction trade closes at its last earlier trade. Only the official
+ * daily row of the same session, already in the archive, proves that price. */
+export function archivedTaiwanClose(series: Pick<BarResult, 'archive' | 'bars'> | null | undefined,
+  quote: Pick<Quote, 'asOf' | 'price' | 'dailyBucketTime'> | null | undefined, profile: MarketProfile) {
+  if (profile.market !== 'TW' || !quote) return false;
+  const day = calendarDate(quote.asOf, profile), bar = series?.bars.at(-1);
+  return !!series?.archive && series.archive.status !== 'split' && series.archive.lastDate === day && !!bar
+    && !quote.dailyBucketTime && Math.abs(quote.price - bar.close) < 0.005;
 }
 
 /** Prefer a certified auction even if a later packet carries an after-hours timestamp. */

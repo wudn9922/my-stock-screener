@@ -16,7 +16,8 @@ function quantity(value: number | null, symbol: string, exact = false): string {
   if (value === null || !Number.isFinite(value)) return '—';
   const shares = Math.round(value);
   if (marketVolumeUnit(symbol) !== '張' || shares < 1000) return formatMarketVolumeDetail(shares, symbol);
-  const lots = `${lotNumber.format(shares / 1000)} 張`;
+  // Odd-lot shares belong in the details; the short readout shows whole lots, as the volume pane does.
+  const lots = `${lotNumber.format(exact || shares < 100_000 ? shares / 1000 : Math.round(shares / 1000))} 張`;
   return exact ? `${lots}（${formatMarketVolumeDetail(shares, symbol)}）` : lots;
 }
 const hundredMillions = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 0 });
