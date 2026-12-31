@@ -153,7 +153,11 @@ def check_legacy_closes(archived, packet):
 
 
 def rejected_close_resolved(witness, archived, packet):
-    """A shorter replay must never forget a known disputed date. Exact stored basis."""
+    """A shorter replay must never forget a known disputed date.
+
+    Judge the archive's current row by the rule every other retained close passes. A stricter
+    one here would hold the stock for good once Yahoo settles on its three-decimal grid.
+    """
     if not isinstance(witness, dict) or not isinstance(witness.get("date"), str):
         return False
     day = witness["date"]
@@ -163,9 +167,7 @@ def rejected_close_resolved(witness, archived, packet):
         # Use only the named Yahoo transport, not a repaired/merged frame.
         fresh = _canonical([r for r in packet["rows"] if isinstance(r, (list, tuple)) and r and r[0] == day],
                            "source")
-        base = Decimal(archived[day][4])
-        return (base == Decimal(witness["archive"]) and
-                abs(Decimal(fresh[day][4]) - base) <= (Decimal(".01") if base >= 1 else Decimal(".0001")))
+        return not close_disagrees(Decimal(archived[day][4]), Decimal(fresh[day][4]), recent=True)
     except (ArithmeticError, KeyError, TypeError, ValueError):
         return False
 

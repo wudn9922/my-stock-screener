@@ -203,3 +203,15 @@ class HeldRecovery(_ArchiveCase):
         self.assertEqual(self.publish()["added"], 0)
         self.assertTrue(rev.policy.rejected_close_resolved(witness, {previous[0]: previous},
                                                            {"rows": [previous]}))
+
+    def test_disputed_close_may_settle_on_the_three_decimal_grid(self):
+        day = self.old[0][0]
+        kept = (day, "0.9800", "0.9900", "0.9700", "0.9733", 1000)
+        witness = {"date": day, "archive": "0.9733", "yahoo": "1.2000"}
+        def resolved(close, bar=kept):
+            return rev.policy.rejected_close_resolved(
+                witness, {day: bar}, {"rows": [[day, "0.98", "0.99", "0.97", close, 1000]]})
+        self.assertTrue(resolved("0.973"))    # same rule as every other retained close
+        self.assertFalse(resolved("0.985"))
+        # A later correction of the archive is judged on its current price, not the old witness.
+        self.assertTrue(resolved("0.985", (day, "0.9800", "0.9900", "0.9700", "0.9850", 1000)))
