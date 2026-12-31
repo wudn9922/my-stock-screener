@@ -5,6 +5,7 @@ import { parseFinancials, parseSeries, type FinancialHistory } from '../src/fund
 import { METRIC_GROUPS, METRICS } from '../src/fundamentals/financialMetrics';
 import {
   addedUpNote,
+  quarterSumGaps,
   bankRevenueNote,
   buildView,
   cardSummaryLine,
@@ -236,6 +237,30 @@ describe('当季财报 strip', () => {
     expect(bankRevenueNote(data, 'annual')).toBeNull();
     expect(parseSeries({ end: ['2025-12-31', '2026-03-31'], revenueConcept: ['InterestIncomeExpenseNet+NoninterestIncome', null], values: {} },
       'quarterly').bankRevenue).toEqual([true, false]);
+  });
+
+  it('names the fiscal years whose four quarters do not add up to the year', () => {
+    const year = (end: string, revenue: number, netIncome: number) => ({ end, revenue, netIncome, epsDiluted: 1 });
+    const scaled = (rows: Row[]) => rows.map(row => ({ ...row, revenue: (row.revenue as number) * 1e6, netIncome: (row.netIncome as number) * 1e6 }));
+    const dated = (annual: Row[], quarterly: Row[]) => {
+      const data = history(annual, quarterly);
+      for (const kind of ['annual', 'quarterly'] as const) {
+        data[kind].fy = data[kind].end.map(end => Number(end.slice(0, 4)));
+        data[kind].fq = data[kind].end.map(end => kind === 'annual' ? null : Number(end.slice(5, 7)) / 3);
+      }
+      return data;
+    };
+    const table = (data: FinancialHistory) => renderToStaticMarkup(createElement(StatementTable, { history: data, view: buildView(data, 'annual') }));
+    const agrees = dated([year('2021-12-31', 4.6e9, 4.6e8), year('2022-12-31', 6.2e9, 6.2e8)], scaled(quarters()));
+    expect(quarterSumGaps(agrees)).toEqual([]);
+    expect(table(agrees)).not.toContain('四季加總和全年不同');
+    const differs = dated([year('2021-12-31', 4.63e9, 4e8), year('2022-12-31', 5e9, 6.2e8)], scaled(quarters()));
+    expect(quarterSumGaps(differs)).toEqual([
+      { year: 'FY2022', text: '營收四季共 62.0億、全年 50.0億' }, { year: 'FY2021', text: '淨利四季共 4.60億、全年 4.00億' },
+    ]);
+    expect(table(differs)).toContain('四季加總和全年不同（2 年）');
+    // A quarter that is not filed is a gap, not a difference.
+    expect(quarterSumGaps(dated([year('2021-12-31', 9e9, 9e8)], scaled(quarters(['2021-06-30']))))).toEqual([]);
   });
 
   it('says when an EPS was added up from continuing and discontinued operations', () => {
