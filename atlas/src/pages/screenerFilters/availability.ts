@@ -134,10 +134,10 @@ export function trendFlagUnavailable(flag: TrendFlag, availability: FilterAvaila
   return availability.tr;
 }
 
-/** Only the full-market list carries market values; elsewhere the small-company condition would wrongly find nothing. */
+/** Only the full-market list carries market values and half-year returns; elsewhere the small-company condition would wrongly find nothing. */
 export function insiderMarketCapUnavailable(insider: FilterState['insider'], items: readonly GroupItem[]): string | null {
-  return insider === 'small' && items.length > 0 && !items.some(item => item.profile?.marketCap != null)
-    ? '這份名單沒有市值資料，請改用美股全市場' : null;
+  return insider === 'small' && items.length > 0 && !items.some(item => item.profile?.marketCap != null && item.metrics?.r126 != null)
+    ? '這份名單沒有市值或近半年漲跌資料，請改用美股全市場' : null;
 }
 
 export function insiderBuysUnavailable(context: Pick<FilterContext, 'market' | 'insiderBuys'>): string | null {

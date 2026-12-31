@@ -17,7 +17,7 @@ export function ChipSections({ market, availability, draft, update, insiderNotic
     </div>
   </Section>;
   return <Section title="內部人買進" unavailable={availability.insider} notice={insiderNotice}
-    hint="公司董事、主管自己掏錢在市場上買進（SEC Form 4，不含照預定計畫的買進）。「董事或主管買進」看近 90 天，每人至少 2.5 萬美元；「集體買進」是 30 天內至少三組人各自買進。回測 2011 到 2026 年：市值 1 億到 20 億美元的公司，內部人買進後 12 個月平均比同類股票多漲約 3 個百分點，但贏過同類的機率只有 53%；更大的公司沒有差別。這是用來找股票的，不是買進訊號。">
+    hint="公司董事、主管自己掏錢在市場上買進（SEC Form 4，不含照預定計畫的買進）。「董事或主管買進」看近 90 天，每人至少 2.5 萬美元；「集體買進」是 30 天內至少三組人各自買進。「上漲中的小公司」是市值 20 億美元以下、近半年漲 10% 以上：回測 2011 到 2026 年，這種股票有內部人買進時，之後 12 個月平均比同樣在漲的小公司多漲約 4 個百分點，但贏過的機率只有 53%。大公司不論漲跌、多少人買都沒有幫助。這是趨勢條件之外的加分項，不是買進訊號。">
     <div className="fs-chips" role="group" aria-label="內部人買進">
       {OPTIONS.map(([value, label]) => <button type="button" key={label} className={`fs-chip ${(draft.insider ?? null) === value ? 'active' : ''}`}
         aria-pressed={(draft.insider ?? null) === value} onClick={() => update({ insider: value })}>{label}</button>)}

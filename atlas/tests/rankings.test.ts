@@ -170,19 +170,20 @@ describe('US insider ranking and filter', () => {
     expect(applyFilters(items, state, { market: 'TW', insiderBuys: file })).toEqual([]);
   });
 
-  it('keeps only companies worth at most US$2 billion with ib:3, and says so when a list has no market values', () => {
+  it('keeps only rising companies worth at most US$2 billion with ib:3, and says so when a list lacks those figures', () => {
     const state = parseFilters('ib:3');
     expect(serializeFilters(state)).toBe('ib:3');
-    const sized = [item('MTDR', 2e9, {}), item('NNI', 2.1e9, {}), item('THIN', null, {}), item('AAPL', 1e9, {}), item('DAL', 1e9, {})];
+    const sized = [item('MTDR', 2e9, { r126: 10 }), item('NNI', 2.1e9, { r126: 30 }), item('THIN', null, { r126: 30 }), item('AAPL', 1e9, { r126: 30 }), item('DAL', 1e9, { r126: 30 })];
     const context = { market: 'US' as const, insiderBuys: file };
     expect(applyFilters(sized, state, context).map(row => row.symbol)).toEqual(['MTDR']);
     expect(sized.map(row => insiderConditionStatus(file, row, 'small'))).toEqual([true, false, null, false, false]);
+    expect([item('MTDR', 1e9, { r126: 9.9 }), item('MTDR', 1e9, {}), item('MTDR', null, { r126: -5 })].map(row => insiderConditionStatus(file, row, 'small'))).toEqual([false, null, false]);
     expect(insiderMarketCapUnavailable('small', sized)).toBeNull();
-    expect(insiderMarketCapUnavailable('small', [item('MTDR', null, {})])).toContain('沒有市值資料');
+    expect(insiderMarketCapUnavailable('small', [item('MTDR', null, {})])).toContain('沒有市值或近半年漲跌資料');
     expect(insiderMarketCapUnavailable('buy', [item('MTDR', null, {})])).toBeNull();
     const list = createWatchlist({ name: '小公司', market: 'US', group: 'us_all', filters: 'ib:3' });
     const evaluate = (rows: GroupItem[]) => evaluateWatchlist(list, rows, undefined, undefined, undefined, undefined, undefined, file).map(row => row.symbol);
     expect(evaluate(sized)).toEqual(['MTDR']);
-    expect(() => evaluate([item('MTDR', null, {})])).toThrow('沒有市值資料');
+    expect(() => evaluate([item('MTDR', null, {})])).toThrow('沒有市值或近半年漲跌資料');
   });
 });
