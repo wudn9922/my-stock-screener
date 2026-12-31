@@ -5,6 +5,9 @@ export const MIS_CACHE_MS = 15_000;
 export const MIS_HOLD_MS = 180_000;
 const MIN_REQUEST_GAP_MS = 1000;
 const TIMEOUT_MS = 2000;
+// The minute refresh runs behind prices already on screen, and MIS often needs more than two
+// seconds to answer a cloud region. A chart being opened keeps the short wait above.
+export const MIS_REFRESH_TIMEOUT_MS = 4500;
 const MAX_QUEUE_WAIT_MS = 2500;
 const WARRANT_QUEUE_MS = MIN_REQUEST_GAP_MS + TIMEOUT_MS + 500;
 const WARRANT_FAILURE_CACHE_MS = 3000;
@@ -559,7 +562,8 @@ export class TwseMisClient {
     };
   }
 
-  async get(symbols: readonly string[], closeSymbols: ReadonlySet<string> = new Set()): Promise<Map<string, MisSnapshot>> {
+  async get(symbols: readonly string[], closeSymbols: ReadonlySet<string> = new Set(),
+    timeoutMs = TIMEOUT_MS): Promise<Map<string, MisSnapshot>> {
     const receivedAt = this.now();
     const requested = [
       ...new Set(symbols.filter((symbol) => misChannel(symbol) !== null && canRequestQuote(symbol, receivedAt, closeSymbols))),
@@ -584,7 +588,7 @@ export class TwseMisClient {
         const chunk = missing.slice(i, i + MAX_SYMBOLS);
         const allowed = () =>
           chunk.every(symbol => canRequestQuote(symbol, this.now(), closeSymbols)) && taipeiDate(this.now()) === date;
-        const answer = await this.requestRows(chunk, allowed), rows = answer.rows;
+        const answer = await this.requestRows(chunk, allowed, this.options.timeoutMs ?? timeoutMs), rows = answer.rows;
         if (!rows && !allowed()) break;
         if (answer.rows === null) {
           console.warn("MIS quote batch", answer.reason, answer.status, answer.detail, chunk.length);
