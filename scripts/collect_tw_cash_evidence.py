@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -24,9 +25,13 @@ from scripts.tw_cash_decision import (
     LICENSE, ORIGINS, TPEX_ANNOUNCEMENTS, TPEX_REFERENCE, TWSE_ANNOUNCEMENTS, TWSE_REFERENCE,
     TZ, action, csv_rows, flat, notices, number, session_date, tpex_book, twse_book,
 )
+from scripts.tpex_retry import tpex_read
 
 LIMIT = 4 * 1024 * 1024
-TIMEOUT = 20  # One attempt per source per morning; TPEx did not answer within 6 seconds on 2026-12-30.
+TIMEOUT = 20
+# TPEx dropped connections at this hour on 2026-12-30 and 12-31. Only an interrupted read
+# (timeout, reset, HTTP 520-527) is repeated, never a refusal; the worst case ends before the open.
+TPEX_DELAYS = (15, 45)
 COLS = {
     TWSE_REFERENCE: ("證券代號", "最近成交日", "前日收盤價", "本日開盤競價基準"),
     TPEX_ANNOUNCEMENTS: ("股票代號", "除權息日期", "除權息", "現金股利"),
@@ -67,6 +72,10 @@ def fetch(url):
             raise ValueError("invalid exchange notice list")
         return rows
     return csv_rows(body, COLS[url])
+
+
+def read_source(url, *, read=None, wait=sleep):
+    return tpex_read(read or fetch, url, wait=wait, delays=TPEX_DELAYS)
 
 
 def previous_market_session(calendar, day):
@@ -156,9 +165,9 @@ def explain(venue, failure, error):
     print(f"TW cash evidence: {venue} {failure} ({' '.join(str(error).split())[:200]})")
 
 
-def collect(day, prev, ordinary, archive, *, reader=fetch, clock=lambda: datetime.now(timezone.utc), delayed_slot=False):
+def collect(day, prev, ordinary, archive, *, reader=read_source, clock=lambda: datetime.now(timezone.utc), delayed_slot=False):
     records = []
-    # At most one request for each of these four authorized sources per existing slot.
+    # Four authorized sources per existing slot; read_source repeats only an interrupted TPEx read.
     for venue, urls in SOURCES.items():
         tables, failures = [], []
         for url in urls:
