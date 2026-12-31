@@ -195,13 +195,14 @@ test('index MA chips are neutral only when their displayed percent rounds to zer
 test('TPEx intraday controls require a grant and a historical chart disappears on revocation', async ({page}) => {
   await page.clock.install({ time:new Date('2026-10-08T00:30:00Z') });
   await indexCharts(page);
-  let granted = true, chartReads = 0;
+  let granted = true, offline = false, failedChecks = 0, chartReads = 0;
   const start = Date.parse('2026-10-07T01:00:00Z')/1000;
   const timestamp = Array.from({length:54},(_,i)=>start+300*i);
   const values = timestamp.map((_,i)=>290+i/100);
   await page.route('**/functions/v1/market-chart**',route=>{
     const params=new URL(route.request().url()).searchParams;
     if (params.get('symbol')!=='^TWOII') return route.fallback();
+    if (params.get('accessOnly')==='1' && offline) { failedChecks++; return route.abort('internetdisconnected'); }
     if (params.get('accessOnly')==='1') return route.fulfill(granted
       ? {json:{symbol:'^TWOII',version:1,authorized:true}} : {status:403,json:{status:'unavailable'}});
     if (params.has('volumeProfile')) return route.fulfill({status:503,json:{status:'unavailable',reason:'outside-session'}});
@@ -217,7 +218,14 @@ test('TPEx intraday controls require a grant and a historical chart disappears o
   await expect(page.getByTestId('tw-candle-coverage')).toContainText('最後交易日 2026-10-07');
   await expect(page.getByTestId('tw-candle-coverage')).not.toContainText('即時');
   await expect(page.getByTestId('stock-volume-forecast')).toHaveCount(0);
-  granted=false;
+  // Coming back with no connection is not a refusal: the chart and its saved timeframe stay.
+  offline=true;
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect.poll(()=>failedChecks).toBeGreaterThan(0);
+  await frames(page);
+  await expect(button('5m')).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByTestId('tw-candle-coverage')).toContainText('最後交易日 2026-10-07');
+  offline=false; granted=false;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(button('5m')).toHaveCount(0);
   await expect(button('1D')).toHaveAttribute('aria-pressed','true');

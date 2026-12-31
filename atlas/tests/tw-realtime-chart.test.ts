@@ -152,18 +152,22 @@ describe('index grant scope and cooldown',()=>{
     expect([probes,privateCharts]).toEqual([3,3]);
     stop();
   });
-  it('cannot reuse a positive capability after revocation or a failed recheck',async()=>{
+  it('cannot reuse a positive capability after revocation; a failed recheck is reported as unknown, not as a refusal',async()=>{
     let code=200;
     const p=createScreenerMarketProvider({proxyUrl:'https://offline.test/',access:new MarketProxyAccess(staticTokenSource('test')),
       fetcher:async()=>Response.json(code===200?{version:1,symbol:'^TWOII',authorized:true}:{status:'unavailable'},{status:code})});
     const frames=()=>p.getSymbolTimeframes!('^TWOII');
     expect(await frames()).toContain('1H');
+    const denied=vi.fn(), stop=p.onTwIndexDenied!(denied);
     code=503;
-    expect(await frames()).toEqual(['1D','1W','1M']);
+    await expect(frames()).rejects.toThrow('量能來源暫不可用');
+    expect(denied).not.toHaveBeenCalled();
     code=200;
     expect(await frames()).toContain('1H');
     code=403;
     expect(await frames()).toEqual(['1D','1W','1M']);
+    expect(denied).toHaveBeenCalledTimes(1);
+    stop();
     await expect(readWorkspaceBars(p,'^TWOII','5m',signal(),true)).rejects.toMatchObject({confirmed:true});
   });
   it('keeps TWII delayed outside the session without caching a permission denial',async()=>{

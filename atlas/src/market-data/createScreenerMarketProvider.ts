@@ -1,6 +1,6 @@
 import { getStorageContextKey } from '../auth/storage';
 import { CachedMarketDataProvider, type CachedMarketDataOptions } from './CachedMarketDataProvider';
-import { EdgeYahooProvider, defaultMarketProxyUrl } from './EdgeYahooProvider';
+import { EdgeYahooProvider, VolumeAccessUnavailable, defaultMarketProxyUrl } from './EdgeYahooProvider';
 import {
   normalizeSymbol,
   type BarResult,
@@ -109,8 +109,10 @@ export function createScreenerMarketProvider(options: ScreenerMarketProviderOpti
       await publicProvider.verifyTwVolumeAccess!(symbol,signal ?? new AbortController().signal);
       signal?.throwIfAborted();
       return router.supportedTimeframes;
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted();
+      // Only an answered refusal is a daily-only account; a dropped connection proves nothing.
+      if (!(error instanceof VolumeAccessUnavailable && error.confirmed)) throw error;
       return router.series.getSymbolTimeframes();
     }
   };

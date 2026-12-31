@@ -486,9 +486,16 @@ export function App({
     const check = async () => {
       if (!provider.getSymbolTimeframes || (privateTpex && (!active || document.hidden))) return;
       const request = ++revision;
-      const values = await provider.getSymbolTimeframes(symbol, abort.signal)
-        .catch(() => privateTpex ? STATIC_SERIES_TIMEFRAMES : []);
-      if (request === revision) publish(values);
+      try {
+        const values = await provider.getSymbolTimeframes(symbol, abort.signal);
+        if (request === revision) publish(values);
+      } catch {
+        if (request !== revision || abort.signal.aborted) return;
+        // A failed check is not a refusal: keep what this account was already offered.
+        // Moving a granted chart to 1D here would also overwrite the saved timeframe.
+        setSymbolTimeframes((held) => privateTpex && held?.key === timeframeKey ? held
+          : { key: timeframeKey, values: privateTpex ? STATIC_SERIES_TIMEFRAMES : [] });
+      }
     };
     const denied = privateTpex ? provider.onTwIndexDenied?.(() => {
       revision++;
