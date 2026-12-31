@@ -17,8 +17,8 @@ const schema = z.object({
   stocks: z.record(z.string().regex(/^[0-9]{4,6}[A-Z]?\.TWO?$/), z.object({
     pct: z.number().min(0).max(100),
     changes: z.array(change).length(FOREIGN_HORIZONS.length),
-    /** [percentage points over 13 weeks, R² of the 14 weekly figures against a straight line]; null without 13 weeks of figures. */
-    steady: z.tuple([z.number(), z.number().min(0).max(1)]).nullable().optional(),
+    /** [percentage points over 13 weeks, that gain ÷ the sum of all weekly moves, percentage points over the latest 4 weeks]; null without 13 weeks of figures. */
+    buying: z.tuple([z.number(), z.number().min(-1).max(1), z.number()]).nullable().optional(),
     trend: z.array(z.number().nullable()),
   })),
 });
@@ -50,36 +50,41 @@ export async function loadForeignRanking(fetcher: typeof fetch = fetch): Promise
 /** NT$20 million a day: below it a small order already moves the ratio, and the stock is hard to trade. */
 export const MIN_TURNOVER_TW = 20_000_000;
 /**
- * The rule was chosen on 2018–2022 and finds stocks foreign investors have been buying. It does not tell whether
- * they go on buying or whether the price rises, so no wording may promise either.
+ * The rule was chosen on 2021–2026 and checked once on 2018–2020. It finds stocks foreign investors have been buying,
+ * earlier than a straight-line fit did because buying that speeds up counts too. It does not tell whether they go on
+ * buying or whether the price rises, so no wording may promise either.
  */
-export const FOREIGN_STEADY_LABEL = '外資 13 週穩定買進';
+export const FOREIGN_STEADY_LABEL = '外資 13 週持續買進';
 const STEADY_MIN_POINTS = 1.5;
-const STEADY_MIN_LINE = 0.8;
+/** Falls took back at most a quarter of the rises. */
+const STEADY_MIN_PURITY = 0.6;
+/** Still buying: the latest 4 of the 13 weeks hold at least this part of the gain. */
+const STEADY_MIN_RECENT = 0.15;
 
 const foreignStock = (file: ForeignRankingFile | null | undefined, symbol: string) =>
   file && Object.hasOwn(file.stocks, symbol) ? file.stocks[symbol]! : null;
 
 /** null: this stock has no 13 weeks of holdings to judge. */
 export function foreignSteadyStatus(file: ForeignRankingFile | null | undefined, item: GroupItem): boolean | null {
-  const steady = foreignStock(file, item.symbol)?.steady;
-  if (!steady) return null;
-  return steady[0] >= STEADY_MIN_POINTS && steady[1] >= STEADY_MIN_LINE && (item.metrics?.turnover20 ?? 0) >= MIN_TURNOVER_TW;
+  const buying = foreignStock(file, item.symbol)?.buying;
+  if (!buying) return null;
+  const [points, purity, recent] = buying;
+  return points >= STEADY_MIN_POINTS && purity >= STEADY_MIN_PURITY && recent >= points * STEADY_MIN_RECENT && (item.metrics?.turnover20 ?? 0) >= MIN_TURNOVER_TW;
 }
 
-export const canFilterForeignSteady = (file: ForeignRankingFile) => Object.values(file.stocks).some(({ steady }) => steady);
+export const canFilterForeignSteady = (file: ForeignRankingFile) => Object.values(file.stocks).some(({ buying }) => buying);
 
 export function foreignSteadyNotice(file: ForeignRankingFile | null | undefined): string | null {
   if (!file || !canFilterForeignSteady(file)) return null;
-  const unknown = Object.values(file.stocks).filter(({ steady }) => !steady).length;
+  const unknown = Object.values(file.stocks).filter(({ buying }) => !buying).length;
   return `外資持股到 ${file.days.twse.asOf}${unknown ? `；${unknown} 檔未滿 13 週，不列入。` : ''}`;
 }
 
 export function foreignSteadyPill(file: ForeignRankingFile | null | undefined, symbol: string) {
   const stock = foreignStock(file, symbol);
-  if (!stock?.steady) return null;
-  const change = `${stock.steady[0] > 0 ? '+' : ''}${stock.steady[0].toFixed(2)}`;
-  return { text: `外資 ${change} 點`, title: `外資持股比率近 13 週 ${change} 個百分點，現在 ${stock.pct.toFixed(2)}%`, tone: 'flat' as const };
+  if (!stock?.buying) return null;
+  const [change, recent] = [stock.buying[0], stock.buying[2]].map(value => `${value > 0 ? '+' : ''}${value.toFixed(2)}`);
+  return { text: `外資 ${change} 點`, title: `外資持股比率近 13 週 ${change} 個百分點（近 4 週 ${recent}），現在 ${stock.pct.toFixed(2)}%`, tone: 'flat' as const };
 }
 
 export type ForeignDirection = 'buy' | 'sell';

@@ -15,6 +15,7 @@ from research_store import decode
 HORIZONS = (5, 21, 63)  # sessions; the same windows as r5 / r21 / r63 in universe.json
 TREND_STEP = 3
 STEADY_WEEKS = 13
+RECENT_WEEKS = 4
 JUMP = 1.0  # percentage points a day may differ from the trades before it is not trading; ordinary days differ by under 0.5
 SYMBOL = re.compile(r"[0-9]{4,6}[A-Z]?\.(TW|TWO)")
 
@@ -77,16 +78,15 @@ def _week_ends(axis):
     return list(ends.values())[-STEADY_WEEKS - 1:]
 
 
-def _steady(series, ends):
-    """[percentage points over 13 weeks, R² of the weekly figures against a straight line]; None without 13 weeks of figures."""
+def _buying(series, ends):
+    """[percentage points over 13 weeks, that gain over the sum of all weekly moves, percentage points over the latest
+    4 weeks]; None without 13 weeks of figures. The middle figure is 1 when no week fell and 0.6 when the falls took
+    back a quarter of the rises."""
     points = [next((series[at] for at in range(end, max(end - 5, -1), -1) if series[at] is not None), None) for end in ends]
     if len(points) <= STEADY_WEEKS or None in points:
         return None
-    middle, mean = (len(points) - 1) / 2, sum(points) / len(points)
-    spread = sum((value - mean) ** 2 for value in points)
-    slope = sum((at - middle) * (value - mean) for at, value in enumerate(points))
-    line = slope ** 2 / (spread * sum((at - middle) ** 2 for at in range(len(points)))) if spread > 1e-9 else 0
-    return [round(points[-1] - points[0], 2), round(min(line, 1), 3)]
+    gain, moved = points[-1] - points[0], sum(abs(b - a) for a, b in pairwise(points))
+    return [round(gain, 2), round(gain / moved, 3) if moved > 1e-9 else 0, round(points[-1] - points[-1 - RECENT_WEEKS], 2)]
 
 
 def foreign_ranking(chips, trades):
@@ -109,7 +109,7 @@ def foreign_ranking(chips, trades):
         stocks[symbol] = {
             "pct": series[-1],
             "changes": [_change(traded, sessions) for sessions in HORIZONS],
-            "steady": _steady(traded, ends[market]),
+            "buying": _buying(traded, ends[market]),
             "trend": series[-HORIZONS[-1] - 1:][::-TREND_STEP][::-1],
         }
     if not stocks:
