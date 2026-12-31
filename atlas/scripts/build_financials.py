@@ -2382,7 +2382,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
             return False
 
     pending = [
-        key for key in listed if key not in corrupt and not (documents.get(key) or {}).get("statementBasis")
+        key for key in listed if key not in corrupt and (documents.get(key) or {}).get("statementBasis") != "bdc-investment-operations"
         and (needs_refresh(items.get(key), today, misses.get(key)) or confirmation_due(key)
              or foreign_gap_due(index, key, items.get(key), today))
     ]

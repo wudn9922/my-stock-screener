@@ -41,12 +41,71 @@ def recordset(sub):
     }
 
 
+def elections_before(records, day):
+    return sorted(
+        (r["filingDate"], r["form"])
+        for r in records
+        if r["form"] in {"N-54A", "N-54C"} and fin.parse_day(r["filingDate"]) and r["filingDate"] <= day
+    )
+
+
 def bdc(sub):
-    reports = recordset(sub).values()
-    elections = sorted((r["filingDate"], r["form"]) for r in reports if r["form"] in {"N-54A", "N-54C"})
+    records = list(recordset(sub).values())
+    elections = elections_before(records, "9999-12-31")
     if elections and elections[-1][1] == "N-54C":
         return False
-    return any(r["form"] in {"10-Q", "10-K"} and ELECTION.fullmatch(r["fileNumber"]) for r in reports)
+    periodic = [
+        r for r in records if r["form"].removesuffix("/A") in {"10-Q", "10-K"} and fin.parse_day(r["filingDate"])
+    ]
+    if not periodic:
+        return False
+    latest = max(periodic, key=lambda r: r["filingDate"])
+    return bool(ELECTION.fullmatch(latest["fileNumber"]) or elections and elections[-1][1] == "N-54A")
+
+
+def filed_as_bdc(doc, start, end, records):
+    if doc["form"].removesuffix("/A") not in {"10-Q", "10-K"}:
+        return False
+    events = elections_before(records, end)
+    if events and (events[-1][1] == "N-54C" or events[-1][0] > start):
+        return False
+    return bool(ELECTION.fullmatch(doc["fileNumber"]) or events and events[-1][1] == "N-54A")
+
+
+def listed_bdc_cover(cik, key, sub, cover, today):
+    """The universe's optional common-class receipt can vouch for its one accession only."""
+    if not isinstance(cover, dict) or cover.get("kind") != "bdc" or cover.get("cik") != cik:
+        return None
+    acc = cover.get("accession")
+    if not isinstance(acc, str) or not ACC.fullmatch(acc) or not isinstance(cover.get("title"), str):
+        return None
+    if not re.search(r"\bcommon\b", cover["title"], re.I) or re.search(
+        r"\b(note|bond|preferred|debt|warrant)s?\b", cover["title"], re.I
+    ):
+        return None
+    if cover.get("exchange") not in {"NASDAQ", "NYSE"} or key not in {
+        fin.financials_key(t) for t in sub.get("tickers") or []
+    }:
+        return None
+    r = recordset(sub).get(acc)
+    checked = fin.parse_day(cover.get("checked"))
+    if not r or not checked or checked > today or r["form"] not in {"10-K", "10-Q"}:
+        return None
+    if (r["form"], r["fileNumber"], r["filingDate"]) != (
+        cover.get("form"),
+        cover.get("fileNumber"),
+        cover.get("filed"),
+    ):
+        return None
+    events = elections_before(recordset(sub).values(), today.isoformat())
+    if (
+        not fin.parse_day(r["filingDate"])
+        or checked.isoformat() < r["filingDate"]
+        or events
+        and events[-1][1] == "N-54C"
+    ):
+        return None
+    return acc
 
 
 def registration_proven(sub, facts, acc):
@@ -70,12 +129,14 @@ def registration_proven(sub, facts, acc):
     ) in ({"false"}, {"no"})
 
 
-def build(key, cik, sub, cf, now, is_bdc=False):
+def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None):
     if not isinstance(cf, dict) or str(cf.get("cik")).zfill(10) != cik or str(sub.get("cik")).zfill(10) != cik:
         return None
     if key not in {fin.financials_key(s) for s in sub.get("tickers") or []}:
         return None
     docs = recordset(sub)
+    election_records = [r for r in docs.values() if r["form"] in {"N-54A", "N-54C"}]
+    reg_ok = {}
     roles = BDC if is_bdc else {"revenue": REVENUE, "netIncome": INCOME}
     pool = defaultdict(lambda: defaultdict(set))
     today = now.date()
@@ -94,8 +155,6 @@ def build(key, cik, sub, cf, now, is_bdc=False):
                         if not doc or p.get("form") != doc["form"] or p.get("filed") != doc["filingDate"]:
                             continue
                         form = doc["form"].removesuffix("/A")
-                        if is_bdc and (form not in {"10-Q", "10-K"} or not ELECTION.fullmatch(doc["fileNumber"])):
-                            continue
                         start, end, filed = (fin.parse_day(p.get(k)) for k in ("start", "end", "filed"))
                         value = fin.finite_number(p.get("val"))
                         if (
@@ -107,11 +166,18 @@ def build(key, cik, sub, cf, now, is_bdc=False):
                             or p.get("segment")
                             or p.get("dimensions")
                             or p.get("coreg")
-                            or (today - end).days > 16 * 366
+                            or (today - end).days > 15 * 366
+                            or (
+                                is_bdc
+                                and acc != cover_acc
+                                and not filed_as_bdc(doc, start.isoformat(), end.isoformat(), election_records)
+                            )
                         ):
                             continue
                         if REG.fullmatch(form):
-                            if not registration_proven(sub, cf, acc):
+                            if acc not in reg_ok:
+                                reg_ok[acc] = registration_proven(sub, cf, acc)
+                            if not reg_ok[acc]:
                                 continue
                         elif form not in PERIODIC or end.isoformat() != doc["reportDate"]:
                             continue
@@ -177,13 +243,30 @@ def build(key, cik, sub, cf, now, is_bdc=False):
     return result
 
 
-def extends(old, new):
-    """A shortened SEC response or a disagreement never overwrites a published period."""
-    if old.get("statementBasis") != new.get("statementBasis") or old["currency"] != new["currency"]:
-        return False
+def preserve_history(old, fresh):
+    """SEC recent submissions can drop old accessions. Union rows; never replace a known filed amount."""
+    if (
+        old.get("statementBasis") != "bdc-investment-operations"
+        or fresh.get("statementBasis") != old["statementBasis"]
+        or old["currency"] != fresh["currency"]
+    ):
+        return None
+    a, b = fin.read_sections(old), fin.read_sections(fresh)
+    result = dict(fresh)
+    allrows = {}
     for kind in ("annual", "quarterly"):
-        for field, values in old[kind]["values"].items():
-            lookup = dict(zip(new[kind]["end"], new[kind]["values"].get(field, ()), strict=False))
-            if any(v is not None and lookup.get(d) != v for d, v in zip(old[kind]["end"], values, strict=True)):
-                return False
-    return True
+        rows = {row["end"]: row for row in a[kind]}
+        for row in b[kind]:
+            prior = rows.get(row["end"])
+            if prior is None:
+                rows[row["end"]] = row
+            elif prior["values"] != row["values"]:
+                return None
+        allrows[kind] = [rows[k] for k in sorted(rows)]
+    fin.assign_fiscal_labels(allrows["annual"], allrows["quarterly"], fallback_end_month=fresh["fyEndMonth"])
+    for kind, rows in allrows.items():
+        result[kind] = fin.write_section(rows, a["extras"][kind], kind == "quarterly")
+    result["quality"] = fin.quality(allrows["annual"], allrows["quarterly"], set(), fresh["currency"] != "USD")
+    if old.get("quality", {}).get("revisions"):
+        result["quality"]["revisions"] = old["quality"]["revisions"]
+    return result

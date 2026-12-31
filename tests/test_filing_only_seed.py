@@ -69,10 +69,10 @@ class SeedTests(unittest.TestCase):
         )
         self.assertEqual(file["quarterly"]["filingAccession"], [self.acc])
         self.assertFalse(refresh_sec_eps_gaps.eligible(file, "EXAM"))
-        self.assertTrue(first.extends(file, self.build()))
+        self.assertEqual(first.preserve_history(file, self.build()), file)
         changed = deepcopy(file)
         changed["quarterly"]["values"]["bdcInvestmentIncome"] = [124]
-        self.assertFalse(first.extends(file, changed))
+        self.assertIsNone(first.preserve_history(file, changed))
 
     def test_gap_replay_includes_unchecked_new_listing_and_skips_existing_documents(self):
         with TemporaryDirectory() as td:
@@ -104,6 +104,68 @@ class SeedTests(unittest.TestCase):
         self.doc["filings"]["recent"]["form"].append("N-54C")
         self.doc["filings"]["recent"]["filingDate"].append("2026-08-15")
         self.assertFalse(first.bdc(self.doc))
+
+    def test_elected_by_n54a_even_when_10q_uses_regular_exchange_file_number(self):
+        self.sample(bdc=True)
+        recent = self.doc["filings"]["recent"]
+        recent["fileNumber"][0] = "001-33901"
+        recent["accessionNumber"].append("0000123456-25-000002")
+        recent["form"].append("N-54A")
+        recent["filingDate"].append("2025-11-15")
+        self.assertTrue(first.bdc(self.doc))
+        self.assertEqual(self.build()["quarterly"]["values"]["bdcInvestmentIncome"], [123])
+        recent["filingDate"][-1] = "2026-05-15"
+        self.assertIsNone(self.build())  # do not label a pre-election or transition quarter.
+
+    def test_one_period_cover_never_lends_bdc_evidence_to_other_accessions_or_debt(self):
+        self.sample(bdc=True)
+        doc = self.doc["filings"]["recent"]
+        doc["fileNumber"][0] = "001-33901"
+        proof = dict(
+            kind="bdc",
+            cik=self.cik,
+            accession=self.acc,
+            form="10-Q",
+            filed="2026-07-29",
+            checked="2026-08-01",
+            fileNumber="001-33901",
+            title="Common Stock",
+            exchange="NASDAQ",
+        )
+        self.assertIsNone(
+            first.listed_bdc_cover(self.cik, "EXAM", self.doc, {**proof, "title": "Senior Notes"}, self.now.date())
+        )
+        self.assertIsNone(
+            first.listed_bdc_cover(self.cik, "EXAM", self.doc, {**proof, "filed": "2026-07-28"}, self.now.date())
+        )
+        self.assertIsNone(self.build())
+        verified = first.listed_bdc_cover(self.cik, "EXAM", self.doc, proof, self.now.date())
+        self.assertEqual(verified, self.acc)
+        oldacc = "0000123456-26-000002"
+        for k, v in (
+            ("accessionNumber", oldacc),
+            ("form", "10-Q"),
+            ("filingDate", "2026-04-28"),
+            ("reportDate", "2026-03-31"),
+            ("fileNumber", "001-33901"),
+        ):
+            doc[k].append(v)
+        for tag in self.gaap.values():
+            rows = tag["units"]["USD"]
+            rows.append(dict(rows[0], start="2026-01-01", end="2026-03-31", filed="2026-04-28", accn=oldacc))
+        out = first.build("EXAM", self.cik, self.doc, self.facts, self.now, True, verified)
+        self.assertEqual(out["quarterly"]["end"], ["2026-06-30"])
+
+    def test_historical_period_not_in_recent_submission_response_survives_next_refresh(self):
+        self.sample(bdc=True)
+        old = self.build()
+        new = deepcopy(old)
+        new["quarterly"]["end"] = ["2026-09-30"]
+        new["quarterly"]["filingAccession"] = ["0000123456-26-000004"]
+        updated = first.preserve_history(old, new)
+        self.assertEqual(updated["quarterly"]["end"], ["2026-06-30", "2026-09-30"])
+        self.assertEqual(updated["quarterly"]["filingAccession"], [self.acc, "0000123456-26-000004"])
+        self.assertEqual(updated, first.preserve_history(updated, new))
 
     def test_missing_partner_ytd_wrong_issuer_currency_and_conflicts_never_filled(self):
         for scenario in (
@@ -160,7 +222,10 @@ class SeedTests(unittest.TestCase):
             out = Path(td) / "financials"
             out.mkdir()
             listed = {"EXAM": {"cap": 1, "name": "Example Corp.", "bars": 252}}
-            state, index = {}, {"version": 1, "items": {}}
+            state, index = (
+                {"files": {"EXAM": {"checkedOn": self.now.date().isoformat(), "outcome": "investment-company"}}},
+                {"version": 1, "items": {}},
+            )
             index[coverage.STATE] = state
             client = FakeSec({"EXAM": (self.cik, self.doc, self.facts)})
 

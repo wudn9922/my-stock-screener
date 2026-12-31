@@ -92,7 +92,7 @@ def candidates(frames, index, out, turnover, today):
 
 
 def eligible(doc, key):
-    return (not doc.get("statementBasis") and doc.get("symbol") == key and doc.get("market") == "US" and doc.get("currency") == "USD"
+    return (doc.get("statementBasis") != "bdc-investment-operations" and doc.get("symbol") == key and doc.get("market") == "US" and doc.get("currency") == "USD"
             and isinstance(doc.get("quality"), dict) and not fin.foreign_filer(doc)
             and not doc.get("adrRatio") and not doc.get("currencyHistory")
             and "split-check-pending" not in (doc.get("quality", {}).get("issues") or []))

@@ -309,12 +309,14 @@ def listings(report, today):
     universe = read_json(report / "universe.json")
     fields = universe["fields"]
     result = {}
+    class_proofs = universe["markets"]["US"].get("listedClassEvidence") or {}
     for row in universe["markets"]["US"]["rows"]:
         cell = dict(zip(fields, row, strict=False))
         key = fin.financials_key(cell.get("symbol"))
         if key in keys:
             result.setdefault(key, {"name": cell.get("name"), "cap": fin.finite_number(cell.get("marketCap")) or 0,
-                                    "bars": cell.get("hiBars") or 0})
+                                    "bars": cell.get("hiBars") or 0, **({"cover": class_proofs[key]}
+                                    if isinstance(class_proofs, dict) and key in class_proofs else {})})
     return result
 
 
@@ -340,11 +342,11 @@ def filings(submissions):
     return [(str(form).removesuffix("/A"), fin.parse_day(filed), report) for form, filed, report in rows]
 
 
-def screen(submissions, cik, key, listing, today):
+def screen(submissions, cik, key, listing, today, cover_acc=None):
     """Why this SEC registrant is not the listed operating company, or None."""
     if str(submissions.get("sic")) == "6189":
         return "asset-backed"
-    known_bdc = first.bdc(submissions)
+    known_bdc = bool(cover_acc or first.bdc(submissions))
     if known_bdc:
         # BDC 10-Q/10-Ks carry SEC file number 814-…; N-2 alone is never proof.
         if (str(submissions.get("cik")).zfill(10) != cik or key not in {fin.financials_key(k) for k in submissions.get("tickers") or ()}
@@ -428,7 +430,8 @@ def check_listing(key, cik, listing, client, now, splits):
     submissions = client.get_json(market.SUBMISSIONS_URL.format(cik=cik), allow_404=True)
     if not isinstance(submissions, dict):
         return None, "issuer-unverified", None
-    reason = screen(submissions, cik, key, listing, now.date())
+    cover_acc = first.listed_bdc_cover(cik, key, submissions, listing.get("cover"), now.date())
+    reason = screen(submissions, cik, key, listing, now.date(), cover_acc)
     if reason:
         return None, reason, None
     accepted = any(form in PERIODIC for form, _, _ in filings(submissions))
@@ -442,9 +445,9 @@ def check_listing(key, cik, listing, client, now, splits):
     if facts is not None:
         if str(facts.get("cik")).zfill(10) != cik:
             return None, "issuer-unverified", None
-        is_bdc = first.bdc(submissions)
+        is_bdc = bool(cover_acc or first.bdc(submissions))
         if is_bdc or not accepted:
-            document = first.build(key, cik, submissions, original_facts, now, is_bdc)
+            document = first.build(key, cik, submissions, original_facts, now, is_bdc, cover_acc)
             reason = "bdc-no-pair" if is_bdc else "registration-unverified" if registration else "interim-unverified"
             return document, "written" if document is not None else reason, None
         document, reason = seed(key, cik, facts, now, splits)
@@ -463,6 +466,7 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
     """Create missing files; every file and its index entry are saved at once, so a stop keeps them."""
     today, stop = now.date(), clock() + budget
     checks = state.setdefault("files", {})
+    reviewed_funds = set(state.get("fundBasisChecked") or []).intersection(listed)
     # The BDC lane must continue after the first file, with the same bounded request budget.
     managed = {k for k, v in index["items"].items() if v.get("statementBasis") == "bdc-investment-operations"}
     for key in [key for key, entry in checks.items()
@@ -476,6 +480,8 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
         checked = fin.parse_day(entry.get("checkedOn"))
         outcome = entry.get("outcome")
         wait = 1 if outcome == FETCH_ERROR else SETTLED_RECHECK_DAYS if outcome in SETTLED else NEW_RECHECK_DAYS
+        if outcome == "investment-company" and key not in reviewed_funds:
+            wait = 0  # Legacy blanket exclusion: assess once under the new rules, keeping the same run cap.
         if checked and 0 <= (today - checked).days < wait:
             continue
         queue.append((checked is not None, -listing["cap"], key))
@@ -503,7 +509,8 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
                 outcome = f"unusable SEC data ({type(error).__name__})"
         if document is not None and key in managed:
             status, old = fin.load_document(out / f"{key}.json", key)
-            if status != "ok" or not first.extends(old, document):
+            document = first.preserve_history(old, document) if status == "ok" else None
+            if document is None:
                 document, outcome = None, "bdc-preserved"
             elif fin.same_content(old, document):
                 document, outcome = None, "unchanged"
@@ -519,6 +526,9 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
                   f"{len(document['quarterly']['end'])} quarterly, {document['currency']})")
             save(out, index)
             continue
+        if outcome == "investment-company":
+            reviewed_funds.add(key)
+            state["fundBasisChecked"] = sorted(reviewed_funds)
         checks[key] = {"checkedOn": today.isoformat(), "outcome": outcome, **({"receipt": proof} if proof else {})}
         stats["receipts"] += proof is not None
         stats["held"][outcome] = stats["held"].get(outcome, 0) + 1
