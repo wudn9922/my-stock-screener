@@ -11,6 +11,7 @@ from collections import defaultdict
 import re
 
 import build_financials as fin
+import registration_seed_cover as reg_cover
 
 # Contract revenue alone can be only a component; require an issuer-wide total.
 REVENUE = ("Revenues", "Revenue")
@@ -35,7 +36,18 @@ def recordset(sub):
         return str(col[i] or "") if i < len(col) else ""
 
     return {
-        acc: {k: value(k, i) for k in ("form", "reportDate", "filingDate", "fileNumber", "items")}
+        acc: {
+            k: value(k, i)
+            for k in (
+                "form",
+                "reportDate",
+                "filingDate",
+                "fileNumber",
+                "items",
+                "isInlineXBRL",
+                "primaryDocument",
+            )
+        }
         for i, acc in enumerate(recent.get("accessionNumber") or ())
         if isinstance(acc, str) and ACC.fullmatch(acc)
     }
@@ -45,7 +57,9 @@ def elections_before(records, day):
     return sorted(
         (r["filingDate"], r["form"])
         for r in records
-        if r["form"] in {"N-54A", "N-54C"} and fin.parse_day(r["filingDate"]) and r["filingDate"] <= day
+        if r["form"] in {"N-54A", "N-54C"}
+        and fin.parse_day(r["filingDate"])
+        and r["filingDate"] <= day
     )
 
 
@@ -55,12 +69,19 @@ def bdc(sub):
     if elections and elections[-1][1] == "N-54C":
         return False
     periodic = [
-        r for r in records if r["form"].removesuffix("/A") in {"10-Q", "10-K"} and fin.parse_day(r["filingDate"])
+        r
+        for r in records
+        if r["form"].removesuffix("/A") in {"10-Q", "10-K"}
+        and fin.parse_day(r["filingDate"])
     ]
     if not periodic:
         return False
     latest = max(periodic, key=lambda r: r["filingDate"])
-    return bool(ELECTION.fullmatch(latest["fileNumber"]) or elections and elections[-1][1] == "N-54A")
+    return bool(
+        ELECTION.fullmatch(latest["fileNumber"])
+        or elections
+        and elections[-1][1] == "N-54A"
+    )
 
 
 def filed_as_bdc(doc, start, end, records):
@@ -69,15 +90,25 @@ def filed_as_bdc(doc, start, end, records):
     events = elections_before(records, end)
     if events and (events[-1][1] == "N-54C" or events[-1][0] > start):
         return False
-    return bool(ELECTION.fullmatch(doc["fileNumber"]) or events and events[-1][1] == "N-54A")
+    return bool(
+        ELECTION.fullmatch(doc["fileNumber"]) or events and events[-1][1] == "N-54A"
+    )
 
 
 def listed_bdc_cover(cik, key, sub, cover, today):
     """The universe's optional common-class receipt can vouch for its one accession only."""
-    if not isinstance(cover, dict) or cover.get("kind") != "bdc" or cover.get("cik") != cik:
+    if (
+        not isinstance(cover, dict)
+        or cover.get("kind") != "bdc"
+        or cover.get("cik") != cik
+    ):
         return None
     acc = cover.get("accession")
-    if not isinstance(acc, str) or not ACC.fullmatch(acc) or not isinstance(cover.get("title"), str):
+    if (
+        not isinstance(acc, str)
+        or not ACC.fullmatch(acc)
+        or not isinstance(cover.get("title"), str)
+    ):
         return None
     if not re.search(r"\bcommon\b", cover["title"], re.I) or re.search(
         r"\b(note|bond|preferred|debt|warrant)s?\b", cover["title"], re.I
@@ -108,14 +139,17 @@ def listed_bdc_cover(cik, key, sub, cover, today):
     return acc
 
 
-def registration_proven(sub, facts, acc):
+def registration_proven(sub, facts, acc, read_original=None):
     if sub.get("formerNames") or any(
-        "2.01" in {v.strip() for v in r["items"].split(",")} for r in recordset(sub).values()
+        "2.01" in {v.strip() for v in r["items"].split(",")}
+        for r in recordset(sub).values()
     ):
         return False
 
     def values(tag):
-        units = (facts.get("facts", {}).get("dei", {}).get(tag) or {}).get("units") or {}
+        units = (facts.get("facts", {}).get("dei", {}).get(tag) or {}).get(
+            "units"
+        ) or {}
         return {
             str(p.get("val")).strip().casefold()
             for ps in units.values()
@@ -124,13 +158,35 @@ def registration_proven(sub, facts, acc):
             if isinstance(p, dict) and p.get("accn") == acc and not p.get("segment")
         }
 
-    return values("EntityRegistrantName") == {str(sub.get("name") or "").strip().casefold()} and values(
-        "EntityShellCompany"
-    ) in ({"false"}, {"no"})
+    names, shells = values("EntityRegistrantName"), values("EntityShellCompany")
+    expected = {str(sub.get("name") or "").strip().casefold()}
+    if (
+        names
+        and names != expected
+        or shells
+        and shells not in ({"false"}, {"no"}, {"0"})
+    ):
+        return False
+    if expected != {""} and names == expected and shells:
+        return True
+    if not read_original:
+        return False
+    record = recordset(sub)[acc]
+    cik = str(sub["cik"]).zfill(10)
+    filing = reg_cover.filing_for(cik, acc, record)
+    if not filing:
+        return False
+    return reg_cover.verified(
+        read_original(filing), cik, sub.get("name"), record["form"]
+    )
 
 
-def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None):
-    if not isinstance(cf, dict) or str(cf.get("cik")).zfill(10) != cik or str(sub.get("cik")).zfill(10) != cik:
+def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None, read_original=None):
+    if (
+        not isinstance(cf, dict)
+        or str(cf.get("cik")).zfill(10) != cik
+        or str(sub.get("cik")).zfill(10) != cik
+    ):
         return None
     if key not in {fin.financials_key(s) for s in sub.get("tickers") or []}:
         return None
@@ -142,20 +198,40 @@ def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None):
     today = now.date()
     for namespace in ("us-gaap",) if is_bdc else ("us-gaap", "ifrs-full"):
         tags = (cf.get("facts") or {}).get(namespace) or {}
-        for role, concepts in roles.items():
+        scanned = (
+            roles
+            if is_bdc or namespace != "us-gaap"
+            else {
+                **roles,
+                "contract": ("RevenueFromContractWithCustomerExcludingAssessedTax",),
+                "cost": ("CostOfRevenue", "CostOfGoodsAndServicesSold"),
+                "gross": ("GrossProfit",),
+                "expense": ("CostsAndExpenses",),
+                "operating": ("OperatingIncomeLoss",),
+            }
+        )
+        for role, concepts in scanned.items():
             for tag in concepts:
                 for unit, points in (tags.get(tag, {}).get("units") or {}).items():
-                    if not re.fullmatch(r"[A-Z]{3}", unit) or not isinstance(points, list):
+                    if not re.fullmatch(r"[A-Z]{3}", unit) or not isinstance(
+                        points, list
+                    ):
                         continue
                     for p in points:
                         if not isinstance(p, dict):
                             continue
                         acc = p.get("accn")
                         doc = docs.get(acc)
-                        if not doc or p.get("form") != doc["form"] or p.get("filed") != doc["filingDate"]:
+                        if (
+                            not doc
+                            or p.get("form") != doc["form"]
+                            or p.get("filed") != doc["filingDate"]
+                        ):
                             continue
                         form = doc["form"].removesuffix("/A")
-                        start, end, filed = (fin.parse_day(p.get(k)) for k in ("start", "end", "filed"))
+                        start, end, filed = (
+                            fin.parse_day(p.get(k)) for k in ("start", "end", "filed")
+                        )
                         value = fin.finite_number(p.get("val"))
                         if (
                             not start
@@ -170,19 +246,27 @@ def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None):
                             or (
                                 is_bdc
                                 and acc != cover_acc
-                                and not filed_as_bdc(doc, start.isoformat(), end.isoformat(), election_records)
+                                and not filed_as_bdc(
+                                    doc,
+                                    start.isoformat(),
+                                    end.isoformat(),
+                                    election_records,
+                                )
                             )
                         ):
                             continue
-                        if REG.fullmatch(form):
-                            if acc not in reg_ok:
-                                reg_ok[acc] = registration_proven(sub, cf, acc)
-                            if not reg_ok[acc]:
-                                continue
-                        elif form not in PERIODIC or end.isoformat() != doc["reportDate"]:
+                        if not REG.fullmatch(form) and (
+                            form not in PERIODIC or end.isoformat() != doc["reportDate"]
+                        ):
                             continue
                         days = (end - start).days + 1
-                        kind = "annual" if 350 <= days <= 380 else "quarterly" if 80 <= days <= 100 else None
+                        kind = (
+                            "annual"
+                            if 350 <= days <= 380
+                            else "quarterly"
+                            if 80 <= days <= 100
+                            else None
+                        )
                         if (
                             not kind
                             or (form in {"10-K", "20-F", "40-F"} and kind != "annual")
@@ -200,16 +284,44 @@ def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None):
                             )
                         ][role].add(value)
     pairs = defaultdict(list)
-    for (kind, end, start, unit, acc, ns), amounts in pool.items():
+    for (kind, end, start, unit, acc, ns), amounts in sorted(
+        pool.items(), key=lambda item: docs[item[0][4]]["filingDate"], reverse=True
+    ):
+        # When US companies also have non-contract revenue, contract revenue alone is not total revenue.
+        # Only a full bridge printed in the same filing, period and currency can admit that tag.
+        if (
+            not is_bdc
+            and not amounts.get("revenue")
+            and len(amounts.get("contract", ())) == 1
+        ):
+            contract = next(iter(amounts["contract"]))
+            bridges = {
+                next(iter(amounts[a])) + next(iter(amounts[b]))
+                for a, b in (("cost", "gross"), ("expense", "operating"))
+                if len(amounts.get(a, ())) == len(amounts.get(b, ())) == 1
+            }
+            if bridges == {contract}:
+                amounts["revenue"] = {contract}
         if all(len(amounts.get(role, ())) == 1 for role in roles):
-            pairs[kind, end].append((start, unit, tuple(next(iter(amounts[r])) for r in roles), acc, ns))
+            if REG.fullmatch(docs[acc]["form"].removesuffix("/A")):
+                if acc not in reg_ok:
+                    reg_ok[acc] = registration_proven(sub, cf, acc, read_original)
+                if not reg_ok[acc]:
+                    continue
+            pairs[kind, end].append(
+                (start, unit, tuple(next(iter(amounts[r])) for r in roles), acc, ns)
+            )
     annual, quarters, currencies = [], [], set()
     for (kind, end), choices in sorted(pairs.items()):
         if len({(s, u, v, ns) for s, u, v, _, ns in choices}) != 1:
             continue
-        _, unit, v, acc, _ = max(choices, key=lambda c: (docs[c[3]]["filingDate"], c[3]))
+        _, unit, v, acc, _ = max(
+            choices, key=lambda c: (docs[c[3]]["filingDate"], c[3])
+        )
         currencies.add(unit)
-        row = fin.period(end, dict(zip(roles, v, strict=True)), "sec", {"filingAccession": acc})
+        row = fin.period(
+            end, dict(zip(roles, v, strict=True)), "sec", {"filingAccession": acc}
+        )
         (annual if kind == "annual" else quarters).append(row)
     latest = max((r["end"] for r in annual + quarters), default=None)
     if len(currencies) != 1 or not latest or (today - fin.parse_day(latest)).days > 400:
@@ -217,7 +329,12 @@ def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None):
     month = fin.fy_end_month([r["end"] for r in annual])
     if not month:
         fye = str(sub.get("fiscalYearEnd") or "")
-        if len(fye) != 4 or not fye.isdigit() or not 1 <= int(fye[:2]) <= 12 or not 1 <= int(fye[2:]) <= 31:
+        if (
+            len(fye) != 4
+            or not fye.isdigit()
+            or not 1 <= int(fye[:2]) <= 12
+            or not 1 <= int(fye[2:]) <= 31
+        ):
             return None
         month = int(fye[:2])
     fin.assign_fiscal_labels(annual, quarters, fallback_end_month=month)
@@ -236,7 +353,13 @@ def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None):
         "split": {"adjusted": False, "events": []},
         "quality": fin.quality(annual, quarters, set(), currency != "USD"),
     }
-    if any(d["form"].removesuffix("/A") in {"20-F", "40-F", "6-K", "F-1"} for d in docs.values()) or currency != "USD":
+    if (
+        any(
+            d["form"].removesuffix("/A") in {"20-F", "40-F", "6-K", "F-1"}
+            for d in docs.values()
+        )
+        or currency != "USD"
+    ):
         result["foreignReporter"] = True
     if is_bdc:
         result["statementBasis"] = "bdc-investment-operations"
@@ -263,10 +386,14 @@ def preserve_history(old, fresh):
             elif prior["values"] != row["values"]:
                 return None
         allrows[kind] = [rows[k] for k in sorted(rows)]
-    fin.assign_fiscal_labels(allrows["annual"], allrows["quarterly"], fallback_end_month=fresh["fyEndMonth"])
+    fin.assign_fiscal_labels(
+        allrows["annual"], allrows["quarterly"], fallback_end_month=fresh["fyEndMonth"]
+    )
     for kind, rows in allrows.items():
         result[kind] = fin.write_section(rows, a["extras"][kind], kind == "quarterly")
-    result["quality"] = fin.quality(allrows["annual"], allrows["quarterly"], set(), fresh["currency"] != "USD")
+    result["quality"] = fin.quality(
+        allrows["annual"], allrows["quarterly"], set(), fresh["currency"] != "USD"
+    )
     if old.get("quality", {}).get("revisions"):
         result["quality"]["revisions"] = old["quality"]["revisions"]
     return result

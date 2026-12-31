@@ -425,7 +425,7 @@ def receipt(cik, facts, submissions, listing, today):
     return None
 
 
-def check_listing(key, cik, listing, client, now, splits):
+def check_listing(key, cik, listing, client, now, splits, read_original=None):
     """One listing without a file → (document or None, outcome, receipt or None)."""
     submissions = client.get_json(market.SUBMISSIONS_URL.format(cik=cik), allow_404=True)
     if not isinstance(submissions, dict):
@@ -447,12 +447,12 @@ def check_listing(key, cik, listing, client, now, splits):
             return None, "issuer-unverified", None
         is_bdc = bool(cover_acc or first.bdc(submissions))
         if is_bdc or not accepted:
-            document = first.build(key, cik, submissions, original_facts, now, is_bdc, cover_acc)
+            document = first.build(key, cik, submissions, original_facts, now, is_bdc, cover_acc, read_original)
             reason = "bdc-no-pair" if is_bdc else "registration-unverified" if registration else "interim-unverified"
             return document, "written" if document is not None else reason, None
         document, reason = seed(key, cik, facts, now, splits)
         if document is None and reason in {"short-history", "us-gaap-no-usable-facts", "ifrs-no-usable-facts", "no-us-gaap"}:
-            document = first.build(key, cik, submissions, original_facts, now)
+            document = first.build(key, cik, submissions, original_facts, now, read_original=read_original)
 
         if document is not None:
             return document, "written", None
@@ -490,6 +490,24 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
     if not queue:
         return stats
     tickers = fin.supplement_witnessed_ciks(client.ticker_map(), read_json(out.parent / "universe.json"))
+    # At most two supplementary registration covers across the entire rotation. Use the
+    # already rate-limited client, explicit deployment identity, original time/failure budget.
+    covers_left = 2
+
+    def read_original(filing):
+        nonlocal covers_left
+        if (not covers_left or clock() >= stop or not isinstance(client, SecClient)
+                or not os.environ.get("SEC_USER_AGENT", "").strip()
+                or client.user_agent != os.environ["SEC_USER_AGENT"].strip()):
+            return None
+        covers_left -= 1
+        try:
+            return client.get_html(filing.url(xml=True)).encode("utf-8")
+        except FetchError as err:
+            if err.status == 404:
+                return None
+            raise
+
     for _, _, key in sorted(queue):
         if clock() >= stop or stats["checked"] >= max_checks:
             break
@@ -500,7 +518,7 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
         else:
             stats["checked"] += 1
             try:
-                document, outcome, proof = check_listing(key, cik, listed[key], client, now, splits)
+                document, outcome, proof = check_listing(key, cik, listed[key], client, now, splits, read_original)
             except FetchError:
                 # Behind the unchecked listings next time: one broken answer must not block the queue
                 checks[key] = {**(checks.get(key) or {}), "checkedOn": today.isoformat(), "outcome": FETCH_ERROR}
