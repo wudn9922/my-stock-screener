@@ -779,6 +779,10 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                     f"歷史日 K 不完整 {counts.get('missing', '未知')} 檔。這兩項不含已列入、但資料日較早的股票。"
                 )
                 if source.id == "universe-us":
+                    exits = document["markets"]["US"].get("quotedRosterExits") or []
+                    if isinstance(exits, list) and all(isinstance(s, str) for s in exits) and exits:
+                        result["reason"] += (" 原名單近期成交額高、目前仍有成交但不在名單的股票："
+                                             + "、".join(sorted(set(exits))) + "。")
                     check = document["markets"]["US"].get("sameDayCheck")
                     if isinstance(check, dict):
                         off, samples = check.get("closeOff"), check.get("samples")

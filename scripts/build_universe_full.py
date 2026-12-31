@@ -40,6 +40,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
 
 from scripts import held_kline_recovery as recovery  # noqa: E402
 from scripts import us_revision_evidence as us_revision  # noqa: E402
+from scripts import us_listed_equity as listed_equity  # noqa: E402
 import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
 from tpex_retry import tpex_read
@@ -342,7 +343,7 @@ def load_sec_blank_checks(report_dir, log=print, operating=None):
 
 
 def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, current_screener=None,
-                 sec_blank_checks=None, sec_operating=None):
+                 sec_blank_checks=None, sec_operating=None, class_lookup=None):
     """NasdaqTrader → Nasdaq screener → 上次名單。回傳 (items, source, excluded counts)。"""
     excluded = {}
     nasdaq, error_a = fetch_text(NASDAQ_LISTED_URL)
@@ -350,8 +351,10 @@ def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, c
 
     if nasdaq is not None and other is not None:
         try:
+            proofs = class_lookup(src.listed_class_candidates(nasdaq, other, today)) if class_lookup else {}
             items = src.parse_us_listed(nasdaq, other, excluded, current_screener=current_screener, today=today,
-                                        sec_blank_checks=sec_blank_checks, sec_operating=sec_operating)
+                                        sec_blank_checks=sec_blank_checks, sec_operating=sec_operating,
+                                        proved_classes=proofs)
         except src.SourceFormatError as exc:
             items, error_a = {}, str(exc)
 
@@ -364,30 +367,35 @@ def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, c
 
     problems.append(f"NasdaqTrader 名單不可用：{error_a or error_b}")
     screener = fetch_json(NASDAQ_SCREENER_URL)
+    cached = cached_part(lists_cache, "US", today, LIST_MAX_AGE_DAYS)
 
-    if screener:
+    # The screener short name can describe an issuer instead of its listed
+    # instrument. It may corroborate active names in the last complete
+    # directory, never independently authorize new securities during an outage.
+    if screener and cached and cached.get("source") == "nasdaqtrader" and not us_parts_missing(cached["items"]):
         items = {}
         excluded = {}
 
         for symbol, row in screener.items():
+            if symbol not in cached["items"]:
+                continue
             reason = src.us_exclusion_reason(row.get("name") or "")
 
             if reason:
                 excluded[reason] = excluded.get(reason, 0) + 1
                 continue
 
-            items[symbol] = {"name": src.clean_us_name(row.get("name") or symbol), "exchange": None}
+            items[symbol] = cached["items"][symbol]
 
-        if len(items) >= MIN_LIST["US"]:
-            log(f"↩️ 美股名單改用 Nasdaq screener（{len(items)} 檔；無 ETF／測試旗標，只靠名稱規則排除）")
+        if len(items) >= MIN_LIST["US"] and not us_parts_missing(items):
+            log(f"↩️ 美股名單以 Nasdaq screener 核對上次完整交易所名錄（{len(items)} 檔）；來源中斷不增列新股別")
             return items, "nasdaq screener", excluded
 
-    cached = cached_part(lists_cache, "US", today, LIST_MAX_AGE_DAYS)
     stale = us_parts_missing(cached["items"]) if cached is not None else None
 
     if stale:
         problems.append(f"上次美股名單也不完整，不採用：{stale}")
-    elif cached is not None:
+    elif cached is not None and cached.get("source") == "nasdaqtrader":
         log(f"↩️ 美股改用 {cached.get('fetchedAt')} 的名單（{len(cached['items'])} 檔）")
         return cached["items"], f"cache {cached.get('fetchedAt')}", {}
 
@@ -487,6 +495,9 @@ class Run:
         self.us_profiles = {}
         self.us_profiles_date = None
         self.quote_extra = {}
+        self.proved_us_classes = {}
+        self.roster_watch = {}
+        self.quoted_roster_exits = []
         self.pending = {}
         self.stats = Counter()
         self.yahoo_ready = False
@@ -659,9 +670,15 @@ class Run:
                 current_screener=screener,  # never the cached profiles fallback
                 sec_blank_checks=load_sec_blank_checks(getattr(self.args, "report_dir", None), self.log, sec_operating),
                 sec_operating=sec_operating,
+                class_lookup=self.load_us_classes,
             )
 
-            if source in ("nasdaqtrader", "nasdaq screener"):
+            if source == "nasdaqtrader" and getattr(self.args, "report_dir", None):
+                prior = report_metrics.read_universe_json(self.args.report_dir)
+                self.roster_watch = listed_equity.watch_candidates(
+                    prior, report_metrics.fields_of(prior), items, self.today)
+
+            if source == "nasdaqtrader":
                 self.lists_cache["US"] = {"fetchedAt": self.today, "source": source, "items": items}
 
             if not items:
@@ -676,6 +693,11 @@ class Run:
         for market in self.markets:
             for symbol in self.listing.get(market, {}):
                 self.entry(symbol)["seen"] = self.today
+
+    def load_us_classes(self, candidates):
+        self.proved_us_classes = listed_equity.resolve(
+            candidates, self.today, uc.read_json(listed_equity.CACHE, {}) or {}, None)
+        return self.proved_us_classes
 
     def load_us_profiles(self):
         """Nasdaq screener → {symbol: row}；同時更新 sector / industry / 股數的快取。"""
@@ -802,7 +824,15 @@ class Run:
             return
 
         if "US" in self.markets and self.listing.get("US"):
-            bars = self.quote_bars(sorted(self.listing["US"]), "Yahoo 美股報價")
+            names = sorted(self.listing["US"])
+            # Pool at most 25 lookups with the normal snapshot (at most one
+            # extra batch). Advance a whole page, not one name, per UTC date.
+            watch = getattr(self, "roster_watch", {})
+            offset = (25 * self.now.toordinal()) % len(watch) if watch else 0
+            rotating = sorted(watch)
+            extra = (rotating[offset:] + rotating[:offset])[:25]
+            retrieved = self.quote_bars(names + extra, "Yahoo 美股報價")
+            bars = {key: bar for key, bar in retrieved.items() if key in self.listing["US"]}
             self.quote_extra = {symbol: bar for symbol, bar in bars.items()}
             usable = {
                 symbol: bar for symbol, bar in bars.items()
@@ -810,6 +840,7 @@ class Run:
             }
             dates = Counter(bar["date"] for bar in usable.values())
             as_of = dates.most_common(1)[0][0] if dates else None
+            self.quoted_roster_exits = listed_equity.still_quoted(watch, retrieved, as_of)
             self.snapshots["US"] = {
                 "bars": {symbol: bar for symbol, bar in usable.items() if bar["date"] == as_of},
                 "date": as_of,
@@ -1877,6 +1908,13 @@ class Run:
         return {
             **({"archiveAdjustmentBlocks": blocks} if blocks is not None else {}),
             **report_metrics.cash_statuses({"records": records}),
+            **({"listedClassEvidence": {
+                sym: {key: proof[key] for key in ("kind", "cik", "accession", "form", "filed", "checked",
+                                                   "fileNumber", "title", "exchange")}
+                for sym, proof in self.proved_us_classes.items() if sym in listing}}
+               if market == "US" and getattr(self, "proved_us_classes", {}) else {}),
+            **({"rosterWatch": self.roster_watch, "quotedRosterExits": self.quoted_roster_exits}
+               if market == "US" and getattr(self, "roster_watch", None) else {}),
             **({"archiveStaleUS": self.stale_us_observation} if market == "US" and getattr(self, "stale_us_observation", None) else {}),
             "benchmark": universe["benchmark"],
             "asOf": universe["asOf"],
