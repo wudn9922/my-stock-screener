@@ -92,6 +92,38 @@ function currentRows(snapshot: Snapshot, w: DayWindow) {
   return rows;
 }
 
+const SLOTS = 54;
+/** Fugle builds candles from trades: a five-minute interval without one has no row at all, never a
+ * zero. Checked 2026-12-31 on 22 stocks over 32 sessions: no zero row anywhere, and the five-minute
+ * totals of sessions with gaps match the daily volume as closely as those without. So a gap between
+ * received rows is an explicit zero. Two exceptions stay unknown: a gap too long to tell from a halt
+ * or an outage, and a missing closing match on a stock that otherwise trades in every interval. */
+function withQuietSlots(rows: VolumeRow[], w: DayWindow, end: number, thin: boolean): VolumeRow[] {
+  const longest = thin ? 18 : 6, filled: VolumeRow[] = [];
+  let next = w.open;
+  for (const time of [...rows.map(r => r.time), end]) {
+    if ((time - next) / 300 > longest) return rows;
+    for (; next < time; next += 300) filled.push({ time: next, volume: 0 });
+    const row = rows.find(r => r.time === time);
+    if (row) { filled.push(row); next = time + 300; }
+  }
+  return !thin && rows.at(-1)!.time !== end - 300 ? rows : filled;
+}
+function withQuietIntervals(prior: VolumeRow[], current: VolumeRow[], today: DayWindow): VolumeRow[] {
+  const days = new Map<string, VolumeRow[]>();
+  for (const row of prior) {
+    const day = taipeiDate.format(row.time * 1000), rows = days.get(day);
+    if (rows) rows.push(row); else days.set(day, [row]);
+  }
+  const thin = days.size > 0 && prior.length < 0.95 * SLOTS * days.size;
+  const past = [...days].flatMap(([day, rows]) => {
+    const w = dayWindow(day);
+    return withQuietSlots(rows, w, w.close, thin);
+  });
+  // Today ends at the last received row; nothing is assumed about the time since.
+  return [...past, ...(current.length ? withQuietSlots(current, today, current.at(-1)!.time + 300, thin) : [])];
+}
+
 interface Entry<T> { value: Promise<T>; expires: number }
 function bounded<T>(map: Map<string, Entry<T>>, key: string, now: number, ttl: number, load: () => Promise<T>,
   expiresAt?: (value: T) => number) {
@@ -152,7 +184,7 @@ export function createFugleVolumeProfile(deps: ProfileDeps) {
       if (respondedAt >= current.tickerExpires || taipeiDate.format(respondedAt) !== date) invalid();
       const last = current.rows.at(-1);
       return json({ version: 1, source: "fugle-tw-regular-lot-5m", symbol, date, unit: "shares",
-        asOf: current.observed, completedThrough: last ? last.time + 300 : null, bars: [...prior.rows, ...current.rows],
+        asOf: current.observed, completedThrough: last ? last.time + 300 : null, bars: withQuietIntervals(prior.rows, current.rows, w),
         ...(prior.untrustedDates.length ? { untrustedDates: prior.untrustedDates } : {}),
         ...(current.suspended ? { tradingHalted: true } : {}), ...(historyUnavailable ? { historyUnavailable: true } : {}),
       });

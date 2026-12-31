@@ -88,12 +88,6 @@ jobs:
             *)
               python scripts/build_market_extras.py --github-output "$GITHUB_OUTPUT" ;;
           esac
-      - name: Save shared EDGAR cooldown
-        if: always() && (steps.session.outputs.is_session == 'true')
-        uses: ./.github/actions/sec-fair-access
-        with:
-          mode: finish
-          lane: ipo
       - name: Publish only new display snapshots
         id: publish_quotes
         if: steps.session.outputs.is_session == 'true' && (steps.collect_quotes.outputs.delivery == 'complete' || steps.collect_quotes.outputs.delivery == 'partial')
@@ -108,6 +102,31 @@ jobs:
       - name: Preserve only the missing-IPO incident marker (no market records)
         if: steps.collect_quotes.outputs.delivery == 'unavailable'
         run: python scripts/generated_branch.py publish marketExtras --exclude-path docs/report/ipo-watch.json
+      - name: Collect new SEC cash announcements for the US pilot
+        if: steps.publish_quotes.outcome == 'success' && needs.delivery-slot.outputs.cron == '17 9 * * 1-5'
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
+        run: |
+          # Hosted Ubuntu creates a fresh workspace for this job. Leave three
+          # minutes for the two bounded commands (105s total), cooldown and cleanup.
+          started=$(stat -c %W "$GITHUB_WORKSPACE" || echo 0)
+          if (( started <= 0 || started > EPOCHSECONDS || EPOCHSECONDS - started >= 300 )); then
+            echo "::warning::Insufficient time for the US cash pilot. Keeping the published file."
+            exit 0
+          fi
+          ready="$RUNNER_TEMP/us-cash-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.ready"
+          if ! timeout -k 5s 55s python -m scripts.collect_us_cash --ready "$ready"; then
+            echo "::warning::US cash pilot timed out or failed. Keeping the published file."
+          elif [[ -f "$ready" ]] && ! timeout -k 5s 40s python scripts/generated_branch.py publish usCash; then
+            echo "::warning::US cash publication deferred."
+          fi
+      - name: Save shared EDGAR cooldown
+        if: always() && (steps.session.outputs.is_session == 'true')
+        uses: ./.github/actions/sec-fair-access
+        with:
+          mode: finish
+          lane: ipo
       - name: Report first hard IPO outage
         if: steps.collect_quotes.outputs.first_ipo_outage == 'true'
         run: |

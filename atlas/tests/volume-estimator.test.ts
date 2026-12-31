@@ -296,17 +296,19 @@ describe('RTH, publication cutoffs, zero volume and status gates', () => {
     for(const input of broken) expect(evaluate(input)).toMatchObject({status:'unavailable',timeKey:null,currentCumVolume:null,estimatedFullDayVolume:null});
   });
 
-  it('TW gate is 400 lots not 400 shares; the exact inclusive volume threshold passes', () => {
+  it('TW gate is 100 lots not 100 shares; the exact inclusive threshold passes, with a caution below 400 lots', () => {
     const f=fixture('TW','2025-01-14',30), t=open('TW',f.day);
     const bars=(volume:number)=>f.evidence.bars.map(b=>{
       if(b.time>=t)return b;
       const i=(b.time%86400-3600)/300;
       return {...b,volume:Math.floor(volume/54)+(i===53?volume%54:0)};
     });
-    const tooLow=evaluate(withBars(f,bars(399_999)));
+    const tooLow=evaluate(withBars(f,bars(99_999)));
     expect(tooLow).toMatchObject({status:'insufficient_liquidity',estimatedFullDayVolume:null,vsRefChangePct:null,currentCumVolume:360000});
     expect(tooLow.rvol20SameTime).not.toBeNull();
-    expect(evaluate(withBars(f,bars(400_000))).status).toBe('ok');
+    expect(evaluate(withBars(f,bars(100_000)))).toMatchObject({status:'ok',lowDensityWarning:true});
+    expect(evaluate(withBars(f,bars(399_999)))).toMatchObject({status:'ok',lowDensityWarning:true});
+    expect(evaluate(withBars(f,bars(400_000)))).toMatchObject({status:'ok',lowDensityWarning:false});
   });
 
   it('US density is a configurable soft warning, TW hard; low historical counts/volumes take priority over halt', () => {
@@ -314,9 +316,12 @@ describe('RTH, publication cutoffs, zero volume and status gates', () => {
       const f=fixture(m,'2025-01-14',24), start=open(m,f.day);
       const bars=f.evidence.bars.map(b=>b.time<start ? {...b,volume:(b.time/300)%2 ? 30_000 : 0}:b);
       const g=withBars(f,bars);
-      const result=evaluate(g);
-      expect(result).toMatchObject({activeBarRatio:0.5,status:m==='US'?'ok':'insufficient_liquidity',lowDensityWarning:m==='US'});
-      expect(evaluate({...g,options:{config:{enforceMinActiveBarRatio:true}}}).status).toBe('insufficient_liquidity');
+      // Half the intervals is the inclusive TW minimum; one third is refused there and only cautioned in the US.
+      expect(evaluate(g)).toMatchObject({activeBarRatio:0.5,status:'ok',lowDensityWarning:true});
+      const third=evaluate(withBars(f,f.evidence.bars.map(b=>b.time<start ? {...b,volume:(b.time/300)%3 ? 0 : 30_000}:b)));
+      expect(third).toMatchObject({status:m==='US'?'ok':'insufficient_liquidity',lowDensityWarning:true});
+      expect(third.activeBarRatio).toBeCloseTo(1/3,12);
+      expect(evaluate({...g,options:{config:{enforceMinActiveBarRatio:true,minActiveBarRatio:0.7}}}).status).toBe('insufficient_liquidity');
     }
     const f=fixture('TW','2025-01-14',30,new Schedule(),14);
     expect(evaluate({...f,haltedOrLocked:true})).toMatchObject({status:'insufficient_liquidity',validHistoryDays:14});
@@ -338,8 +343,10 @@ describe('RTH, publication cutoffs, zero volume and status gates', () => {
       return start !== absent && (!sparse.has(start) || b.time===start);
     });
     const r=evaluate(withBars(f,bars));
-    expect(r).toMatchObject({status:'insufficient_liquidity', validHistoryDays:20, densityHistoryDays:20,
-      refDate:normal.at(-1), refFullDayVolume:540_000, estimatedFullDayVolume:null, rvol20SameTime:1.2});
+    expect(r).toMatchObject({status:'ok', lowDensityWarning:true, validHistoryDays:20, densityHistoryDays:20,
+      refDate:normal.at(-1), refFullDayVolume:540_000, rvol20SameTime:1.2});
+    expect(evaluate({...withBars(f,bars),options:{config:{minActiveBarRatio:0.7}}}))
+      .toMatchObject({status:'insufficient_liquidity', estimatedFullDayVolume:null, rvol20SameTime:1.2});
     expect(r.activeBarRatio).toBeCloseTo((10*54+10)/(20*54),12);
   });
 

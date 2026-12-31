@@ -1,7 +1,13 @@
 /** Read-only, best-effort TWSE MIS adapter. No cookies, credentials or persistent storage. */
 export const MIS_CACHE_MS = 15_000;
+// One missed answer must not swap a one-minute-old print for Yahoo's 20-minute-old one.
+// The held row keeps its own exchange time; after this long the caller falls back as before.
+export const MIS_HOLD_MS = 180_000;
 const MIN_REQUEST_GAP_MS = 1000;
 const TIMEOUT_MS = 2000;
+// The minute refresh runs behind prices already on screen, and MIS often needs more than two
+// seconds to answer a cloud region. A chart being opened keeps the short wait above.
+export const MIS_REFRESH_TIMEOUT_MS = 4500;
 const MAX_QUEUE_WAIT_MS = 2500;
 const WARRANT_QUEUE_MS = MIN_REQUEST_GAP_MS + TIMEOUT_MS + 500;
 const WARRANT_FAILURE_CACHE_MS = 3000;
@@ -321,7 +327,7 @@ export class TwseMisClient {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly cache = new Map<
     string,
-    { at: number; value: MisSnapshot | null }
+    { at: number; seen: number; value: MisSnapshot | null }
   >();
   private readonly prices = new Map<
     string,
@@ -556,13 +562,14 @@ export class TwseMisClient {
     };
   }
 
-  async get(symbols: readonly string[], closeSymbols: ReadonlySet<string> = new Set()): Promise<Map<string, MisSnapshot>> {
+  async get(symbols: readonly string[], closeSymbols: ReadonlySet<string> = new Set(),
+    timeoutMs = TIMEOUT_MS): Promise<Map<string, MisSnapshot>> {
     const receivedAt = this.now();
     const requested = [
       ...new Set(symbols.filter((symbol) => misChannel(symbol) !== null && canRequestQuote(symbol, receivedAt, closeSymbols))),
     ];
     if (!requested.length) return new Map();
-    return await this.queued(new Map<string, MisSnapshot>(), async () => {
+    const answered = await this.queued<Map<string, MisSnapshot> | null>(null, async () => {
       const now = this.now();
       if (!requested.some(symbol => canRequestQuote(symbol, now, closeSymbols))) return new Map();
       const date = taipeiDate(now);
@@ -581,8 +588,11 @@ export class TwseMisClient {
         const chunk = missing.slice(i, i + MAX_SYMBOLS);
         const allowed = () =>
           chunk.every(symbol => canRequestQuote(symbol, this.now(), closeSymbols)) && taipeiDate(this.now()) === date;
-        const { rows } = await this.requestRows(chunk, allowed);
+        const answer = await this.requestRows(chunk, allowed, this.options.timeoutMs ?? timeoutMs), rows = answer.rows;
         if (!rows && !allowed()) break;
+        if (answer.rows === null) {
+          console.warn("MIS quote batch", answer.reason, answer.status, answer.detail, chunk.length);
+        }
         const found = new Map<string, MisSnapshot>();
         for (const raw of rows ?? []) {
           // An unlabelled ambiguous venue cannot be attributed to either symbol.
@@ -616,9 +626,14 @@ export class TwseMisClient {
           ) found.set(row.symbol, row);
         }
         for (const symbol of chunk) {
+          const at = this.now(), value = found.get(symbol);
+          // Only an unanswered request keeps the last row. An answer without a usable
+          // row (halted, previous session, malformed) is still taken at its word.
+          const held = value || rows ? undefined : this.held(symbol);
           this.cache.set(symbol, {
-            at: this.now(),
-            value: found.get(symbol) ?? null,
+            at,
+            seen: held ? this.cache.get(symbol)!.seen : at,
+            value: value ?? held ?? null,
           });
         }
       }
@@ -638,6 +653,21 @@ export class TwseMisClient {
           : [];
       }));
     });
+    if (answered) return answered;
+    // Lost the queue slot to a slower batch: nothing was asked, so nothing changed.
+    return new Map(requested.flatMap((s) => {
+      const value = this.held(s);
+      return value ? [[s, value] as const] : [];
+    }));
+  }
+
+  /** Today's last answered row while the session is open, for at most MIS_HOLD_MS. */
+  private held(symbol: string): MisSnapshot | undefined {
+    const now = this.now(), entry = this.cache.get(symbol);
+    return entry?.value && inMisSession(now) && entry.value.date === taipeiDate(now) &&
+        now - entry.seen < MIS_HOLD_MS
+      ? entry.value
+      : undefined;
   }
 }
 

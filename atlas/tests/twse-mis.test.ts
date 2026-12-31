@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { inMisSession, misChannel, misOnlyChart, overlayMis, parseMisRow, TwseMisClient } from '../../supabase/functions/market-chart/twse-mis';
+import { inMisSession, misChannel, misOnlyChart, overlayMis, parseMisRow, MIS_REFRESH_TIMEOUT_MS, TwseMisClient } from '../../supabase/functions/market-chart/twse-mis';
 import { liveDailySource, normalizeYahooResponse, TWSE_MIS_SOURCE } from '../src/market-data/YahooNormalizer';
 import { normalizeLive } from '../src/market-data/LiveQuotes';
 import { quoteStatus } from '../src/market-data/quoteStatus';
@@ -171,12 +171,37 @@ describe('TWSE MIS per-instance batching, caching and fallback', () => {
     expect(await client.get(['^TWII'])).toEqual(new Map());
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+  it('keeps the last answered row through missed requests for three minutes, with its own exchange time', async () => {
+    let now = MIS_NOW, down = false;
+    const fetcher = vi.fn(async () => { if (down) throw new TypeError('offline'); return response(); });
+    const client = new TwseMisClient({ fetcher, now: () => now });
+    const seen = (await client.get(['^TWII'])).get('^TWII')!;
+    down = true;
+    for (const later of [60_000, 120_000, 179_000]) {
+      now = MIS_NOW + later;
+      expect((await client.get(['^TWII'])).get('^TWII')).toEqual(seen);
+    }
+    now = MIS_NOW + 180_000 + 15_000;
+    expect(await client.get(['^TWII'])).toEqual(new Map());
+    down = false;
+    now += 15_000;
+    fetcher.mockImplementationOnce(async () => Response.json({ msgArray: [] }));
+    expect(await client.get(['^TWII'])).toEqual(new Map());
+  });
   it('has a bounded timeout, with no network beyond the injected fake', async () => {
     const fetcher: typeof fetch = async (_url, init) => new Promise((_resolve, reject) => {
       init!.signal!.addEventListener('abort', () => reject(new DOMException('timeout', 'AbortError')), { once: true });
     });
     const client = new TwseMisClient({ fetcher, now: () => MIS_NOW, timeoutMs: 10 });
     expect(await client.get(['^TWII'])).toEqual(new Map());
+  });
+  it('waits longer for a background refresh than for a chart being opened', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      await new TwseMisClient({ fetcher: async () => response(), now: () => MIS_NOW }).get(['^TWII']);
+      await new TwseMisClient({ fetcher: async () => response(), now: () => MIS_NOW }).get(['^TWII'], new Set(), MIS_REFRESH_TIMEOUT_MS);
+      expect(timeout.mock.calls).toEqual([[2000], [4500]]);
+    } finally { timeout.mockRestore(); }
   });
   it.each(['2026-11-05T00:59:59Z', '2026-11-07T01:47:00Z'])('does not call MIS before opening or on weekends %s', async (date) => {
     const fetcher = vi.fn(async () => response());

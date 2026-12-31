@@ -45,6 +45,7 @@ import {
 import {
   inMisSession,
   misChannel,
+  MIS_REFRESH_TIMEOUT_MS,
   misOnlyChart,
   overlayMis,
   TwseMisClient,
@@ -284,7 +285,7 @@ async function quoteBatch(
   // One MIS batch for the Taiwan members; Yahoo history and #224 fills run unchanged in parallel.
   // Intersect with the validated batch; the option cannot add another ticker/upstream.
   const closeSymbols = new Set((requestedCloses ?? "").split(",").filter(symbol => validation.symbols.includes(symbol)));
-  const taiwan = mis.get(validation.symbols, closeSymbols);
+  const taiwan = mis.get(validation.symbols, closeSymbols, MIS_REFRESH_TIMEOUT_MS);
   const otcClose = validation.symbols.includes(MIS_ONLY_QUOTE_SYMBOL) ? tpexIndexDaily(now) : null;
   const pending = validation.symbols.filter((symbol) => {
     // Filter before reading the Yahoo cache or assigning Yahoo rate-limit errors.

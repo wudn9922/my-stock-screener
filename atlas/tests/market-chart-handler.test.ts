@@ -613,10 +613,14 @@ describe('market-chart endpoint MIS integration (all upstreams are fake)', () =>
     expect(raw.chart.result[0].meta.atlasLiveSource).toBeUndefined();
     expect(h.calls.filter(url => url.searchParams.get('interval') === '5m')).toHaveLength(1);
   });
-  it('does not cache the MIS overlay as Yahoo and restores the Yahoo source on failure', async () => {
+  it('holds a missed MIS print briefly, then restores the uncached Yahoo source', async () => {
     const h = harness();
     expect((await (await h.request('quotes=^TWII')).json()).results['^TWII'].chart.result[0].meta.atlasLiveSource).toBe('twse-mis');
     h.advance(21_000); h.fail('http');
+    const held = (await (await h.request('quotes=^TWII')).json()).results['^TWII'].chart.result[0].meta;
+    // One missed answer keeps the exchange price with the time it was really traded.
+    expect(held).toMatchObject({ atlasLiveSource: 'twse-mis', regularMarketPrice: 42306.23, regularMarketTime: MIS_NOW / 1000 - 25 });
+    h.advance(180_000);
     const next = await (await h.request('quotes=^TWII')).json();
     expect(next.results['^TWII']).toEqual(validation.slimChartPayload(misYahoo('^TWII', true)));
   });

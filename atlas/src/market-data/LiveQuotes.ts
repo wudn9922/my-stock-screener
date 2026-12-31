@@ -245,6 +245,22 @@ export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number)
   }
 }
 
+/** A Taiwan print older than this is shown as delayed, even when the exchange supplied it. */
+const TAIWAN_LIVE_SECONDS = 180;
+
+/**
+ * When the exchange feed misses a beat the function answers with Yahoo's row, about 20 minutes
+ * behind. Prices never move back in time: keep the newer same-day print, with its own clock,
+ * until the source catches up with it.
+ */
+export function keepNewerTaiwanPrint(last: LiveDaily | undefined, value: LiveDaily, nowSeconds: number): LiveDaily {
+  const shown = last?.quote, next = value.quote, market = getMarketProfile(value.symbol);
+  if (!last || !shown || market.market !== 'TW' || !shown.source?.includes(TWSE_MIS_SOURCE)
+      || calendarDate(shown.asOf, market) !== calendarDate(nowSeconds, market) || (next && next.asOf >= shown.asOf)) return value;
+  return { ...last, listedFlow: value.listedFlow, // never a previous response's access hint
+    quote: { ...shown, dataState: nowSeconds - shown.asOf > TAIWAN_LIVE_SECONDS ? 'delayed' : 'live' } };
+}
+
 interface Entry {
   listeners: Map<LiveListener, LiveSubscriptionOptions>;
   fetchedAt: number;
@@ -547,6 +563,7 @@ export class LiveQuoteFeed {
             // Carry prices, never a previous response's optional access hint.
             value = { ...entry.last, listedFlow: value?.listedFlow };
           }
+          if (value) value = keepNewerTaiwanPrint(entry.last, value, retrievedAt);
           if (!value) {
             for (const options of entry.listeners.values()) options.onError?.();
             continue;
