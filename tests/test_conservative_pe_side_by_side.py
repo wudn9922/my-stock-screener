@@ -110,6 +110,23 @@ class SideBySide(unittest.TestCase):
                 self.assertEqual(m.analysis_outcome(counts), outcome)
                 self.assertNotIn("private", self.log.getvalue())
 
+    def test_a_stock_only_a_busy_route_tried_keeps_its_place_for_the_next_run(self):
+        def busy(key, symbol, lane):
+            raise m.UpstreamFailure(capacity_only=True)
+
+        def cut(key, symbol, lane):
+            raise m.UpstreamFailure()
+        for spent, write, kept in ((["best"], busy, True), ([], busy, False), (["best"], cut, False)):
+            with self.subTest(spent=spent, kept=kept):
+                self.setUp()
+                self.state["attempted"]["AAA"] = "2026-12-04"
+                self.state["providers"] = dict.fromkeys(spent, 50)
+                counts = self.run_routes({"best": 50., "busy": 40.}, ["AAA", "BBB"], write)
+                self.assertEqual((counts["attempted"], counts["failed"]), (2, 2))
+                day = self.state["day"]
+                self.assertEqual(self.state["attempted"], {"AAA": "2026-12-04"} if kept else {"AAA": day, "BBB": day})
+                self.assertEqual(json.loads(self.published[-1])["attempted"], self.state["attempted"])
+
     def test_a_rejected_answer_is_final_and_stops_nothing_else(self):
         def write(key, symbol, lane):
             if symbol == "AAA":

@@ -4710,6 +4710,15 @@ def reserve_stock(state, symbol, publish, *, count=True):
     return last_attempt
 
 
+def restore_attempt(state, symbol, last_attempt, publish):
+    """Undo reserve_stock's attempt day, so the stock keeps its place among the oldest attempts."""
+    if last_attempt is None:
+        state["attempted"].pop(symbol, None)
+    else:
+        state["attempted"][symbol] = last_attempt
+    publish(state)
+
+
 def stock_evidence(company, output, session, sec, stamp, input_holds, focus):
     # A stock named for a manual run is a full recheck, so it reads half a year again.
     window = (FIRST_LOOKBACK_DAYS if company["symbol"] in focus
@@ -4733,12 +4742,9 @@ def settle_stock(error, company, last_attempt, stamp, counts, state, output, pub
         # No model was asked, so a later sweep of the same day may try this stock again.
         report = output / (symbol + ".json")
         if recent(report, stamp, company["baseline"]) and scenario_refresh(json.loads(report.read_text()), company):
-            pass  # A recent report being rewritten keeps its daily reservation.
-        elif last_attempt is None:
-            state["attempted"].pop(symbol, None)
+            publish(state)  # A recent report being rewritten keeps its daily reservation.
         else:
-            state["attempted"][symbol] = last_attempt
-        publish(state)
+            restore_attempt(state, symbol, last_attempt, publish)
     elif isinstance(error, BoundedEvidenceFailure) and (str(error) in EVIDENCE_REPAIR or str(error) in CUT_ANSWERS):
         # Finite known rejection only. Schema, receipts, unauthorized
         # routes, no provider and file/publication failures remain hard.
@@ -4801,13 +4807,19 @@ def unwritten(errors):
     return (rest or stopped or errors)[-1]
 
 
+def only_busy(error):
+    """No model answered: the route was busy, timed out or had ended."""
+    return isinstance(error, (StopRun, Exhausted)) or isinstance(error, UpstreamFailure) and error.capacity_only
+
+
 def refresh_side_by_side(chosen, output, state, session, sec, providers, publish, current=now, *,
                          aa_thresholds=None, input_holds=None, focus=()):
     """Every route writes one stock at a time, all routes at once, until its free quota, the time or the queue ends.
 
     One route after another leaves most free quotas unused: a report takes minutes.
     Stocks leave the queue in the given order. One that a route could not write goes back to the front for
-    the routes that have not tried it; a rejected answer is final, as in refresh_reports."""
+    the routes that have not tried it; a rejected answer is final, as in refresh_reports. One that only met
+    busy routes keeps its place for the next run while another route, spent today, has not tried it."""
     counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
     aa_thresholds = aa_thresholds or {}
     queue = [QueuedStock(company, aa_thresholds.get(company["symbol"])) for company in chosen]
@@ -4855,6 +4867,9 @@ def refresh_side_by_side(chosen, output, state, session, sec, providers, publish
 
     def settle(stock, error):
         status, reason, _ = settle_stock(error, stock.company, stock.last_attempt, stock.stamp, counts, state, output, publish)
+        if (stock.errors and only_busy(error) and all(map(only_busy, stock.errors))
+                and any(suits(route, stock) for route in routes)):
+            restore_attempt(state, stock.symbol, stock.last_attempt, publish)
         finish_stock(counts, stock.symbol, status, reason, stock.need)
 
     def read_evidence(stock):
