@@ -786,11 +786,16 @@ export function App({
     (stockView === 'volume' || (!stockViews && volumeMenuOpen) || (intradayVisible && volumeReadoutVisible));
   // US reuses the normal chart's authorized Yahoo 5m series. TW needs a separately verified
   // regular-lot channel: never send the mixed Yahoo/Fugle display history to the estimator.
+  // Keep the existing public daily TWII reference in its original units. Missing
+  // Yahoo quantities stay unknown and never enter the private turnover forecast.
+  const legacyIndexVolume = symbol === '^TWII' && tf === '1D';
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
     forecastStock ? forecastActive && !isTwForecastSymbol(symbol) && quoteAccess.status === 'ready'
-      : active && symbolReady && providerId === 'market' && isLiveSymbol(symbol) && !isTurnoverIndex(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume,
+      : active && symbolReady && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol)
+        && !unverifiedChartVolume && (!isTurnoverIndex(symbol) || legacyIndexVolume),
     intradayVisible, forecastStock ? 'forecast' : 'legacy');
-  const { forecast: stockForecast, legacyTwRatio } = useStockVolumeForecast(symbol,providers[providerId],volumeBars,forecastActive || indexForecastActive,quoteAccess.status === 'ready',
+  const { forecast: stockForecast, legacyTwRatio } = useStockVolumeForecast(symbol,providers[providerId],
+    isTurnoverIndex(symbol) ? null : volumeBars,forecastActive || indexForecastActive,quoteAccess.status === 'ready',
     taiwanQuote?.symbol === symbol ? taiwanQuote.quote : quote?.symbol === symbol && quote.provider === providerId ? quote.quote : null);
   const showStockForecast = forecastStock && !legacyTwRatio && stockForecast?.metric !== 'turnover';
   // Only the interactive forecast needs the compact 44px tab-row position; the old ratio is passive.
