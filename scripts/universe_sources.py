@@ -776,8 +776,31 @@ def _confirmed_common(row, screener):
             and (number(peer.get("marketCap")) or 0) > 0)
 
 
+def listed_class_candidates(nasdaq_text, other_text, today):
+    """Ambiguous, current primary-list issues only; never review derivative/ETF/test instruments."""
+    from scripts.us_listed_equity import candidate
+    out = {}
+    for text, nasdaq in ((nasdaq_text, True), (other_text, False)):
+        if not _current_directory(text, today):
+            continue
+        for row in parse_pipe_table(text):
+            if row.get("Test Issue") != "N" or row.get("ETF") != "N":
+                continue
+            # D (deficient) and E (delinquent) are not delistings. Keep the
+            # usual last-trade, volume and history gates on all these stocks.
+            if nasdaq and (row.get("NextShares") != "N" or row.get("Financial Status") not in ("N", "D", "E")):
+                continue
+            symbol = normalize_us_symbol(row.get("Symbol") if nasdaq else (row.get("ACT Symbol") or row.get("CQS Symbol")))
+            exchange = "NASDAQ" if nasdaq else US_OTHER_EXCHANGES.get(row.get("Exchange"))
+            name = row.get("Security Name", "")
+            kind = candidate(name, us_exclusion_reason(name))
+            if symbol and exchange in ("NASDAQ", "NYSE", "NYSE American") and kind:
+                out[symbol] = (name, exchange, kind)
+    return out
+
+
 def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=None, today=None,
-                    sec_blank_checks=None, sec_operating=None):
+                    sec_blank_checks=None, sec_operating=None, proved_classes=None):
     """
     nasdaqlisted.txt + otherlisted.txt → {symbol: {name, exchange}}。
     excluded（dict）累計排除原因：test / etf / symbol / 名稱規則的原因。
@@ -803,7 +826,15 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
     corroborate = current_screener and _current_directory(nasdaq_text, today)
     corroborate_other = current_screener and _current_directory(other_text, today)
 
-    def exclusion(name, symbol, corroborated):
+    class_candidates = listed_class_candidates(nasdaq_text, other_text, today) if proved_classes else {}
+
+    def exclusion(name, symbol, corroborated, exchange):
+        evidence = (proved_classes or {}).get(symbol) or {}
+        candidate = class_candidates.get(symbol)
+        if (candidate and candidate[:2] == (name, exchange) and evidence.get("name") == name
+                and evidence.get("exchange") == exchange and evidence.get("title")
+                and not sec_blank_checks.get(symbol)):
+            return None
         return _directory_exclusion(name, current_screener.get(symbol) or {} if corroborated else None,
                                     sec_blank_checks.get(symbol), symbol in sec_operating if sec_operating else None)
 
@@ -818,7 +849,7 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
 
         name = row.get("Security Name", "")
         symbol = normalize_us_symbol(row.get("Symbol", ""))
-        reason = exclusion(name, symbol, corroborate)
+        reason = exclusion(name, symbol, corroborate, "NASDAQ")
 
         if reason and not (reason == "when-issued" and corroborate and _confirmed_common(row, current_screener)):
             drop(reason)
@@ -847,7 +878,7 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
 
         name = row.get("Security Name", "")
         symbol = normalize_us_symbol(row.get("ACT Symbol") or row.get("CQS Symbol") or "")
-        reason = exclusion(name, symbol, corroborate_other)
+        reason = exclusion(name, symbol, corroborate_other, exchange)
 
         if reason:
             drop(reason)

@@ -1,0 +1,65 @@
+"""Refresh private membership evidence inside the existing serial SEC IPO lane."""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+from urllib.request import urlopen
+
+from scripts import universe_sources as src, us_listed_equity as eq
+
+DIRECTORY = "https://www.nasdaqtrader.com/dynamic/SymDir/"
+LIMIT = 3_000_000
+
+
+def download(name):
+    with urlopen(DIRECTORY + name, timeout=4) as res:
+        raw = res.read(LIMIT + 1)
+    if len(raw) > LIMIT:
+        raise ValueError("oversized directory")
+    return raw.decode("utf-8-sig")
+
+
+def refresh(path, today, read_directory, get):
+    if not get:
+        return False
+    try:
+        state = json.loads(path.read_text()) if path.is_file() else {"version": 1}
+        if not isinstance(state, dict) or state.get("version") != 1:
+            return False
+        # A short/truncated response must not erase a previous proof.
+        raw = tuple(read_directory(n) for n in ("nasdaqlisted.txt", "otherlisted.txt"))
+        if not all(src._current_directory(r, today) and len(src.parse_pipe_table(r)) >= 1_000 for r in raw):
+            return False
+        before = json.dumps(state, sort_keys=True)
+        candidates = src.listed_class_candidates(*raw, today)
+        if not candidates:
+            return False
+        eq.resolve(candidates, today, state, get)
+        after = json.dumps(state, sort_keys=True)
+        if before == after:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(after + "\n")
+        tmp.replace(path)
+        return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--output", type=Path)
+    a = p.parse_args()
+    # Any network call must participate in the configured shared first/last
+    # cooldown checkpoint, not a concurrent new universe reader.
+    if os.environ.get("ATLAS_SEC_LANE") != "ipo":
+        return
+    if refresh(Path(eq.CACHE), datetime.now(timezone.utc).date().isoformat(), download, eq.network_get()) and a.output:
+        with a.output.open("a") as f:
+            print("changed=true", file=f)
+
+
+if __name__ == "__main__":
+    main()
