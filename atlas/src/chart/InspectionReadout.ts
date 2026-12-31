@@ -1,5 +1,5 @@
 import { isPublishedIndex } from '../market-data/MarketProfile';
-import { formatMarketVolume, indexAxisCount, marketVolumeUnit, marketVolumeValue } from '../ui/format';
+import { formatMarketVolume, indexAxisCount, marketVolumeUnit, marketVolumeValue, TURNOVER_UNIT } from '../ui/format';
 
 /** Use the original candle's calendar day. Never run a date-only string through Date. */
 export function inspectionDate(label: string, currentYear: string): string {
@@ -26,6 +26,7 @@ export function inspectionVolume(raw: number, symbol: string, average: boolean):
  * Weighted source quantity has no known unit, so none is printed;
  * an average drops the unit its volume just stated. */
 export function indexVolumeShort(raw: number, symbol: string, average = false): string | null {
+  if (symbol === TURNOVER_UNIT) return formatMarketVolume(raw, symbol).slice(0, -1); // 億 already reads as money
   if (!isPublishedIndex(symbol)) return null;
   const amount = marketVolumeValue(raw, symbol);
   if (amount === null) return null;

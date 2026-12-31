@@ -63,6 +63,7 @@ import type { CloudSyncState } from '../cloud/startDrawingSync';
 import { CandleReader } from '../ui/CandleReader';
 import { DEFAULT_MA_RETURN_MIN_PERCENT } from '../chart/MaReturnExcursions';
 import { ChartEngine } from '../chart/ChartEngine';
+import { indexTurnoverView, turnoverTimeframe, withIndexTurnover } from '../chart/indexTurnoverView';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import {
   type Quote,
@@ -429,11 +430,6 @@ export function App({
   if (!visitedViews.has(stockView)) setVisitedViews(new Set([...visitedViews, stockView]));
   // A Taiwan bar and its average can use different units, which are shown on each value.
   const chartVolumeUnit = marketVolumeUnit(symbol);
-  const chartVolumeLabel = symbol === '^TWII' ? TWII_VOLUME_LABEL : '成交量';
-  // Phones print a plain 成交量 as 量; ^TWII's caveated label keeps its
-  // full text on both widths; its source note remains available on the label and value.
-  const volumeLabelMark = chartVolumeLabel === '成交量' ? 'short' : true;
-  const volumeLabelShort = symbol === '^TWII' ? TWII_VOLUME_LABEL : undefined;
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
@@ -838,7 +834,22 @@ export function App({
   const showStockForecast = forecastStock && !legacyTwRatio && stockForecast?.metric !== 'turnover';
   const indexTurnover = indexForecastActive && hasIndexTurnover(stockForecast) ? stockForecast : null;
   // Nights, holidays and readers without the live feed still get the exchange's own last full day.
-  const officialTurnover = useOfficialIndexTurnover(symbol, indexForecastActive && !indexTurnover);
+  const officialIndex = useOfficialIndexTurnover(symbol, indexForecastActive);
+  const officialTurnover = indexTurnover ? null : officialIndex.lastDay;
+  // Taiwan's two market indices are read by money traded. Only an unreadable file brings the source's own volume back.
+  const moneyBars = providerId === 'market' && isTurnoverIndex(symbol) && turnoverTimeframe(tf) && officialIndex.doc !== null;
+  const liveMoneyDate = indexTurnover?.date, liveMoney = indexTurnover?.currentCumVolume ?? null;
+  const turnoverView = useMemo(() => moneyBars ? indexTurnoverView(symbol, officialIndex.doc,
+    liveMoneyDate && liveMoney !== null ? { date: liveMoneyDate, amount: liveMoney } : null) : null,
+  [moneyBars, symbol, officialIndex.doc, liveMoneyDate, liveMoney]);
+  useEffect(() => { engine.current?.setIndexTurnover(turnoverView); }, [turnoverView, hasSeries]);
+  const referenceVolume = symbol === '^TWII' && !turnoverView;
+  const chartVolumeLabel = turnoverView ? '成交金額' : referenceVolume ? TWII_VOLUME_LABEL : '成交量';
+  // Phones print a plain 成交量 as 量; ^TWII's caveated label keeps its
+  // full text on both widths; its source note remains available on the label and value.
+  const volumeLabelMark = chartVolumeLabel === '成交量' ? 'short' : true;
+  const volumeLabelShort = turnoverView ? '金額' : referenceVolume ? TWII_VOLUME_LABEL : undefined;
+  const volumeLabelNote = turnoverView ? turnoverView.notice || undefined : referenceVolume ? TWII_SOURCE_VOLUME_NOTE : undefined;
   // Only the interactive forecast needs the compact 44px tab-row position; the old ratio is passive.
   const volumeInCompactTabs = mobile && !chartFocus.isFocused && !!onOpenFinancials && !isIndex && showStockForecast;
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
@@ -1590,8 +1601,8 @@ export function App({
       ) : panel === 'indicators' ? (
         <>
           {active && currentSeries && result && !chartError && !showMarketLogin && (
-            <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={result.bars}
-              market={result.market ?? market} precision={asset?.precision} />
+            <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={turnoverView ? withIndexTurnover(result, turnoverView, tf).bars : result.bars}
+              money={!!turnoverView} market={result.market ?? market} precision={asset?.precision} />
           )}
           {indicatorPanel}
         </>
@@ -2259,7 +2270,7 @@ export function App({
                         data-indicator-id={i.id}
                       >
                         <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' ? volumeLabelMark : undefined}
-                          title={i.type === 'Volume' && symbol === '^TWII' ? TWII_SOURCE_VOLUME_NOTE : undefined}
+                          title={i.type === 'Volume' ? volumeLabelNote : undefined}
                           data-short={i.type === 'Volume' ? volumeLabelShort : repeatedPeriod ? undefined : phoneAverageName(i.type, i.period)} style={{ color: i.color }}>
                           {i.type === 'Volume'
                             ? chartVolumeLabel
@@ -2285,7 +2296,7 @@ export function App({
                   )}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="legacy-volume-pair"><span className="indicator-name" data-indicator-volume-label={volumeLabelMark} data-short={volumeLabelShort} title={symbol === '^TWII' ? TWII_SOURCE_VOLUME_NOTE : undefined}>{chartVolumeLabel}</span>
+                      <span className="legacy-volume-pair"><span className="indicator-name" data-indicator-volume-label={volumeLabelMark} data-short={volumeLabelShort} title={volumeLabelNote}>{chartVolumeLabel}</span>
                         <span className="indicator-value" data-volume-value /></span>{' '}
                       <span className="indicator-average">
                         <span data-average-label>MA20</span>

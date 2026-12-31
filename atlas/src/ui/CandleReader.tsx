@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import { calendarDate, type MarketProfile } from '../market-data/MarketProfile';
 import type { Bar, Timeframe } from '../market-data/MarketDataProvider';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
-import { formatMarketVolumeDetail, formatPrice } from './format';
+import { formatMarketVolumeDetail, formatPrice, TURNOVER_UNIT } from './format';
 import './candleReader.css';
 
 interface Props {
@@ -11,6 +11,8 @@ interface Props {
   market: MarketProfile;
   bars: readonly Bar[];
   precision?: number;
+  /** The bars' volume is an index's market money (TWD), not a quantity. */
+  money?: boolean;
 }
 
 const exchangeClocks = new Map<string, Intl.DateTimeFormat>();
@@ -26,14 +28,14 @@ function exchangeClock(zone: string) {
   return formatter;
 }
 
-export function describeCandle(bar: Bar, { symbol, timeframe, market, precision = 2 }: Omit<Props, 'bars'>): string {
+export function describeCandle(bar: Bar, { symbol, timeframe, market, precision = 2, money = false }: Omit<Props, 'bars'>): string {
   const time = ['1D', '1W', '1M'].includes(timeframe)
     ? calendarDate(bar.time, market)
     : exchangeClock(market.timezone).format(bar.time * 1000) + '（' + market.timezone + '）';
   const price = (n: number) => formatPrice(n, precision);
   const volume = hasUnverifiedChartVolume(symbol) ? '無法驗證'
-    : bar.volumeUnknown ? '未知' : formatMarketVolumeDetail(bar.volume, symbol);
-  return `${time} 開 ${price(bar.open)} 高 ${price(bar.high)} 低 ${price(bar.low)} 收 ${price(bar.close)} 成交量 ${volume}`;
+    : bar.volumeUnknown ? '未知' : formatMarketVolumeDetail(bar.volume, money ? TURNOVER_UNIT : symbol);
+  return `${time} 開 ${price(bar.open)} 高 ${price(bar.high)} 低 ${price(bar.low)} 收 ${price(bar.close)} ${money ? '成交金額' : '成交量'} ${volume}`;
 }
 
 /** Native range semantics announce aria-valuetext without a second live region or global hotkeys. */
