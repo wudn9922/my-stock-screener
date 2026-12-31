@@ -246,6 +246,37 @@ class RuleAndConsumers(unittest.TestCase):
         self.assertEqual(analysis.ma_values, {"3": 95.0})
         self.assertEqual(bars.Close.tolist(), [100.0, 100.0, 100.0, 91.0])
 
+    def test_live_download_carries_its_own_splits_and_no_yahoo_dividend(self):
+        # The deployed alert image has no docs/, so the bars must bring their splits.
+        days = pd.to_datetime(["2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23"])
+        table = pd.DataFrame(
+            {
+                ("Close", "AAPL"): [25.0, 25.0, 24.0, 24.0],
+                ("Volume", "AAPL"): [100] * 4,
+                ("Dividends", "AAPL"): [0, 0, 9.0, 0],
+                ("Stock Splits", "AAPL"): [0, 0, 0, 2.0],
+            },
+            index=days,
+        )
+        cfg = [dict(ticker="AAPL", market="US", ma_list=[3])]
+        target = "breakout_alert.market_data_provider.yf.download"
+        with patch(target, return_value=table) as download:
+            bars = MarketDataProvider(cash_reader=None).get_daily_frames(cfg, "US")["AAPL"]
+            self.assertIs(download.call_args.kwargs["actions"], True)
+        self.assertEqual(bars.attrs, {"splitEvents": [("2026-12-23", 2.0)]})
+        self.assertEqual(list(bars), ["Close", "Volume"])
+        with patch("pathlib.Path.read_bytes", side_effect=FileNotFoundError):
+            # The close before the ex-date traded at 50 before the 2-for-1 split.
+            self.assertEqual(decisions(decision_doc(), bars)[-1][3], D(".975"))
+        del table[("Stock Splits", "AAPL")]
+        with patch(target, return_value=table):
+            bars = MarketDataProvider(cash_reader=None).get_daily_frames(cfg, "US")["AAPL"]
+        self.assertEqual(decisions(decision_doc(), bars)[-1][-1], "unverified-split-basis")
+        cfg = [dict(ticker="2330.TW", market="TW", ma_list=[3])]
+        with patch(target, return_value=table) as download:
+            MarketDataProvider(cash_reader=None).get_daily_frames(cfg, "TW")
+            self.assertIs(download.call_args.kwargs["actions"], False)
+
     def test_live_and_daily_same_factor_preserve_raw_data_and_cut_late_revision(self):
         doc = decision_doc()
         doc["receipts"][0]["amount"] = "5"

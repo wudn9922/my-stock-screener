@@ -191,6 +191,35 @@ def get_daily_download_period(max_ma):
     return "10y"
 
 
+def with_split_events(frame):
+    """Attach the share splits that came with the same bars.
+
+    The deployed image has no docs/ folder, so without this every US
+    dividend would stay unconfirmed. Yahoo's Dividends column is dropped
+    unread: dividend amounts only come from SEC filings.
+    """
+    result = frame.drop(
+        columns=["Dividends", "Stock Splits", "Capital Gains"],
+        errors="ignore"
+    )
+    result.attrs = {}
+
+    if "Stock Splits" not in frame.columns:
+        result.attrs["splitBasisUnknown"] = True
+        return result
+
+    splits = pd.to_numeric(
+        frame["Stock Splits"],
+        errors="coerce"
+    ).dropna()
+
+    result.attrs["splitEvents"] = [
+        (get_timestamp_local_date(stamp, "US").isoformat(), float(ratio))
+        for stamp, ratio in splits[splits != 0].items()
+    ]
+    return result
+
+
 def clean_daily_close_series(
     df,
     market,
@@ -578,6 +607,7 @@ class MarketDataProvider:
                     progress=False,
                     threads=False,
                     auto_adjust=False,
+                    actions=market == "US",
                     group_by="column",
                     timeout=25
                 )
@@ -605,6 +635,10 @@ class MarketDataProvider:
                         frame is not None
                         and not frame.empty
                     ):
+                        if market == "US":
+                            frame = with_split_events(
+                                frame
+                            )
                         frames[ticker] = frame
 
                 except Exception as exc:
