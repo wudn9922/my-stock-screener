@@ -1526,6 +1526,12 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
              if 0 <= (anchor[0] - quarter_day).days <= 371),
             None,
         )
+        # A verified full SEC duration can overlap a transition-year
+        # statement. Do not silently return to the first calendar label.
+        certified = (item.get("extra") or {}).get("fiscalYearEnd")
+        if prefer_sec and certified:
+            owner = next((anchor for anchor in confirmed if anchor[1] == certified
+                          and 0 <= (anchor[0] - quarter_day).days <= 371), owner)
         if owner is not None:
             annual_day, annual_end, fy = owner
             effective_annual = effective(annual_end)
@@ -1561,16 +1567,19 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
 
 def reconcile(annual, quarterly):
     """→ issues from comparing the four quarters of a fiscal year with the annual figure (revenue)."""
+    from us_fiscal_basis import row_actual_end
+
     issues = set()
     by_year = {}
     for item in quarterly:
         if item["fq"] is None or item["values"].get("revenue") is None:
             continue
-        quarters = by_year.setdefault(item["fy"], {})
+        owner = (item.get("extra") or {}).get("fiscalYearEnd")
+        quarters = by_year.setdefault((item["fy"], owner), {})
         quarters[item["fq"]] = None if item["fq"] in quarters else item
     for item in annual:
         total = item["values"].get("revenue")
-        quarters = by_year.get(item["fy"]) or {}
+        quarters = by_year.get((item["fy"], row_actual_end(item))) or by_year.get((item["fy"], None)) or {}
         rows = [quarters.get(q) for q in (1, 2, 3, 4)]
         if not total or None in rows:
             continue
