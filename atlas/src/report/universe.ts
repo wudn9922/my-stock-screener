@@ -106,7 +106,7 @@ export function universeUrl(report = reportUrl()): string {
 export function universeRowToItem(
   row: unknown,
   index: Readonly<Record<string, number>>,
-  context: { benchmark: string; asOf: string | null },
+  context: { benchmark: string; asOf: string | null; capReviews?: Record<string, unknown> },
 ): GroupItem | null {
   if (!Array.isArray(row)) return null;
   const get = (field: string) => (field in index ? row[index[field]!] : undefined);
@@ -127,10 +127,18 @@ export function universeRowToItem(
     return typeof value === 'string' && value.trim() ? value.trim().slice(0, 80) : null;
   };
   const marketCap = numeric('marketCap');
+  const asOf = 'asOf' in index ? observationDate(get('asOf')) : context.asOf;
+  const rawReview = context.capReviews?.[symbolText];
+  const review = rawReview && typeof rawReview === 'object' ? rawReview as Record<string, unknown> : null;
+  const weight = review?.classCap;
+  const classWeight = review?.status === 'issuer-total' && review.priceDate === asOf && asOf !== null &&
+    review.close === close && review.marketCap === marketCap && marketCap !== null && typeof weight === 'number' &&
+    Number.isFinite(weight) && weight > 0 && weight <= marketCap ? weight : null;
   const profile = {
     sector: profileText('sector'),
     industry: profileText('industry'),
     marketCap: marketCap !== null && marketCap > 0 ? marketCap : null,
+    ...(classWeight !== null ? { classMarketCap: classWeight } : {}),
   };
   const hasProfile = profile.sector !== null || profile.industry !== null || profile.marketCap !== null;
   return {
@@ -176,12 +184,14 @@ export function parseUniverse(data: unknown, url = ''): UniverseLoadResult {
     const items: GroupItem[] = [];
     const seen = new Set<string>();
     const sourceRows = Array.isArray(entry.rows) ? entry.rows : [];
+    const capReviews = market === 'US' && entry.marketCapReview && typeof entry.marketCapReview === 'object' && !Array.isArray(entry.marketCapReview)
+      ? entry.marketCapReview as Record<string, unknown> : undefined;
     let marked = 0;
     for (const row of sourceRows) {
       // Marked source rows are retained for diagnostics, not for screeners,
       // rule watchlists, or rankings (including keep-missing filters).
       if (market === 'US' && Array.isArray(row) && 'dataAnomaly' in index && textOrNull(row[index.dataAnomaly!])) { marked++; continue; }
-      const item = universeRowToItem(row, index, { benchmark, asOf });
+      const item = universeRowToItem(row, index, { benchmark, asOf, capReviews });
       if (item && !seen.has(item.symbol)) {
         seen.add(item.symbol);
         items.push(item);

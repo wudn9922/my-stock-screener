@@ -32,6 +32,7 @@ export type SizeBasis = 'cap' | 'turnover' | 'none';
 export interface IndustryStock {
   symbol: string;
   name: string;
+  classMarketCap?: number;
   marketCap: number | null;
   turnover: number | null;
   returns: Record<IndustryPeriod, number | null>;
@@ -89,6 +90,7 @@ export function stockOf(item: GroupItem): IndustryStock {
     symbol: item.symbol,
     name: item.name,
     marketCap: posOrNull(item.profile?.marketCap),
+    ...(item.profile?.classMarketCap !== undefined ? { classMarketCap: item.profile.classMarketCap } : {}),
     turnover: posOrNull(item.metrics?.turnover20),
     returns: { d1: item.changePct, w1: item.metrics?.r5 ?? null, m1: item.metrics?.r21 ?? null, m3: item.metrics?.r63 ?? null, m6:item.metrics?.r126 ?? null, ytd:item.metrics?.ytd ?? null },
   };
@@ -186,7 +188,7 @@ export function buildIndustryModel(market: UniverseMarket): IndustryModel | null
 export function sizeOf(stocks: readonly IndustryStock[], basis: SizeBasis): number | null {
   if (basis === 'none') return null;
   let sum = 0;
-  for (const stock of stocks) sum += (basis === 'cap' ? stock.marketCap : stock.turnover) ?? 0;
+  for (const stock of stocks) sum += (basis === 'cap' ? (stock.classMarketCap ?? stock.marketCap) : stock.turnover) ?? 0;
   return sum > 0 ? sum : null;
 }
 
@@ -224,14 +226,14 @@ export function summarize(stocks: readonly IndustryStock[], period: IndustryPeri
   let turnover = 0;
   for (const stock of stocks) {
     if (stock.marketCap !== null) {
-      marketCap += stock.marketCap;
+      marketCap += stock.classMarketCap ?? stock.marketCap;
       capCount++;
     }
     turnover += stock.turnover ?? 0;
     const value = stock.returns[period];
     if (value === null || !Number.isFinite(value)) continue;
     valid.push({ stock, value });
-    const weight = basis === 'cap' ? stock.marketCap : basis === 'turnover' ? stock.turnover : null;
+    const weight = basis === 'cap' ? (stock.classMarketCap ?? stock.marketCap) : basis === 'turnover' ? stock.turnover : null;
     if (weight !== null && weight > 0) {
       weightSum += weight;
       weighted += weight * value;

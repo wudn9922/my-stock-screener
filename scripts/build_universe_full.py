@@ -46,6 +46,7 @@ from tpex_retry import tpex_read
 import universe_cache as uc  # noqa: E402
 import universe_sources as src  # noqa: E402
 from universe_eligibility_policy import STALE_TRADING_DAYS  # noqa: E402
+from scripts import us_market_cap_basis as cap_basis  # noqa: E402
 import us_universe_quality as us_quality  # noqa: E402
 import twii_volume  # noqa: E402
 import yahoo_splits  # noqa: E402
@@ -1846,6 +1847,17 @@ class Run:
             + self.profile(market, record["symbol"], record["close"])
             for record in records
         ]
+        cap_reviews = {}
+        if market == "US":
+            covers = uc.read_json(Path(ROOT) / cap_basis.CACHED_FILE) or {}
+            if covers.get("issuers"):
+                progress = uc.read_json(Path(self.args.report_dir) / "fundamentals/us-market-progress.json") or {}
+                securities = {r["symbol"]: (r["close"], row[-1], r["asOf"]) for r, row in zip(records, rows, strict=True)}
+                cap_reviews = cap_basis.reconcile(securities, covers, progress.get("tickerMap") or {})
+                for r, row in zip(records, rows, strict=True):
+                    decision = cap_reviews.get(r["symbol"]) or {}
+                    if cap_basis.confirmed(decision, decision.get("marketCap"), r["close"], r["asOf"]):
+                        row[-1] = decision["marketCap"]
         info = self.list_info.get(market) or {}
         label, note = describe(market, info, len(listing), len(rows), reasons, self.us_profiles_date)
         if rank_meta is not None:
@@ -1875,6 +1887,7 @@ class Run:
         blocks = (archive_blocks(entries, self.now.astimezone(timezone.utc).isoformat())
                   if isinstance(archive_markets, dict) and isinstance(archive_markets.get(market.lower()), dict) else None)
         return {
+            **({"marketCapReview": cap_reviews} if cap_reviews else {}),
             **({"archiveAdjustmentBlocks": blocks} if blocks is not None else {}),
             **report_metrics.cash_statuses({"records": records}),
             **({"archiveStaleUS": self.stale_us_observation} if market == "US" and getattr(self, "stale_us_observation", None) else {}),

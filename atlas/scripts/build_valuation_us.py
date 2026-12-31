@@ -36,9 +36,11 @@ import math
 import os
 import sys
 import time
+from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from scripts import us_market_cap_basis as cap_basis  # noqa: E402
 from scripts import jsonio  # noqa: E402
 from atlas.scripts.us_ttm_evidence import sign_evidence  # noqa: E402
 
@@ -116,7 +118,11 @@ def parse_quotes(payload):
         if quote.get("quoteType") not in (None, "EQUITY"):
             continue
         currency = quote.get("financialCurrency") or "USD"
+        timestamp = finite_number(quote.get("regularMarketTime"))
+        day = (datetime.fromtimestamp(timestamp, timezone.utc).astimezone(ZoneInfo("America/New_York")).date().isoformat()
+               if timestamp is not None and 0 < timestamp < 4102444800 else None)
         result[symbol] = {
+            **({"priceDate": day} if day else {}),
             "eps": round4(eps),
             "currency": currency if isinstance(currency, str) else "USD",
             "marketCap": finite_number(quote.get("marketCap")),
@@ -386,7 +392,7 @@ def newer_annual(record, quote, document):
     market_cap, price = finite_number(quote.get("marketCap")), finite_number(quote.get("price"))
     if not market_cap or market_cap <= 0 or not price or price <= 0:
         return None
-    current = market_cap / price
+    current = quote.get("filedClassShares") or market_cap / price
     eps, income, shares = value(field), value("netIncome"), value("dilutedShares")
     if gap == 0 and record.get("annualSource") != SEC_ANNUAL_SOURCE:
         stated = finite_number(record.get("epsAnnual"))
@@ -575,7 +581,7 @@ def main():
                 {
                     "symbols": ",".join(batch),
                     "fields": "symbol,epsTrailingTwelveMonths,financialCurrency,quoteType,"
-                              "marketCap,regularMarketPrice",
+                              "marketCap,regularMarketPrice,regularMarketTime",
                 },
             )
             quotes.update(parse_quotes(payload))
@@ -587,6 +593,9 @@ def main():
                 raise RuntimeError(f"quote requests keep failing: {error}") from error
         time.sleep(QUOTE_DELAY)
 
+    # The report is restored by the existing job. Only use matched class shares to validate domestic filed EPS.
+    public_universe = read_json(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../docs/report/universe.json"))
+    cap_basis.valuation_counts(public_universe or {}, quotes, (public_universe or {}).get("markets", {}).get("US", {}).get("asOf"))
     eps_ttm = {symbol: q["eps"] for symbol, q in quotes.items() if q["currency"] == "USD"}
     if len(eps_ttm) < MIN_US_RECORDS:
         raise RuntimeError(f"only {len(eps_ttm)} US quotes with EPS")

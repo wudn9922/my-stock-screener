@@ -62,6 +62,13 @@ const stock = (symbol: string, marketCap: number | null, d1: number | null, turn
 });
 
 describe('summarize', () => {
+  it('displays a common issuer cap without counting it twice in size or return weights', () => {
+    const stocks = [{ ...stock('BIO', 1000, 5), classMarketCap: 800 },
+      { ...stock('BIO-B', 1000, -5), classMarketCap: 200 }];
+    expect(sizeOf(stocks, 'cap')).toBe(1000);
+    expect(summarize(stocks, 'd1', 'cap')).toMatchObject({ weighted: 3, marketCap: 1000 });
+    expect(stocks.map(s => s.marketCap)).toEqual([1000, 1000]);
+  });
   it('weights by market cap, takes the equal-weight median, counts risers', () => {
     const stocks = [stock('A', 900, 10), stock('B', 90, -2), stock('C', 10, 4)];
     const s = summarize(stocks, 'd1', 'cap');

@@ -15,6 +15,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "atlas/scripts"))
+from scripts import us_market_cap_basis as cap_basis  # noqa: E402
 import build_financials as fin  # noqa: E402
 import sec_q4_repair  # noqa: E402
 import build_financials_tw_finmind as statements  # noqa: E402
@@ -96,7 +97,7 @@ def newest_shares(quarterly):
     return None
 
 
-def american(document, record, market_cap, price, per_ads=1):
+def american(document, record, market_cap, price, per_ads=1, cap_review=None, price_date=None):
     annual, quarterly = Rows(document, "annual"), Rows(document, "quarterly")
     result = {name: [False, None] for name in CHECKS if name.startswith("us-")}
 
@@ -132,9 +133,11 @@ def american(document, record, market_cap, price, per_ads=1):
         if ours:
             note("us-annual-eps", all(off(value, stated, 0.05, 0.05) for value in ours) and f"{end}：{stated:g}，財報 {ours[0]:g}")
     shares = newest_shares(quarterly)
-    if shares and market_cap and price:
+    if cap_basis.confirmed(cap_review, market_cap, price, price_date):
+        note("us-shares", None)  # independently priced SEC cover classes; no weighted EPS denominator
+    elif shares and market_cap and price:
         gap = market_cap / price / shares * per_ads
-        note("us-shares", abs(math.log(gap)) > math.log(1.35) and f"市值 ÷ 股價是財報股數的 {gap:.3g} 倍")
+        note("us-shares", abs(math.log(gap)) > math.log(1.35) and f"市值 ÷ 股價是財報股數的 {gap:.3g} 倍；與申報封面的股數口徑未確認")
     return {name: tuple(pair) for name, pair in result.items()}
 
 
@@ -162,7 +165,8 @@ def compare(report):
                 found = taiwan(document, official.get(symbol.split(".")[0]) or {})
             elif document.get("currency") == "USD" and not fin.foreign_filer(document):
                 found = american(document, valuation.get(symbol), finite_number(cap), finite_number(price),
-                                 ADS_SHARES.get(symbol, 1))
+                                 ADS_SHARES.get(symbol, 1), (part.get("marketCapReview") or {}).get(symbol),
+                                 row[fields.index("asOf")] if "asOf" in fields else part.get("asOf"))
             else:
                 continue            # filed in another currency or per ordinary share: nothing to compare one to one
             for name, (compared, text) in found.items():
