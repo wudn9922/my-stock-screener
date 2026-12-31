@@ -49,3 +49,5 @@ export async function loadOfficialIndexTurnover(symbol: TurnoverSymbol, signal?:
     return null;
   }
 }
+
+export type OfficialIndexTurnover = NonNullable<ReturnType<typeof parseOfficialIndexTurnover>>;

@@ -117,7 +117,8 @@ import { isForecastSymbol, isTwForecastSymbol, isTurnoverIndex } from '../market
 import { useStockVolumeForecast } from '../ui/useStockVolumeForecast';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
 import { SameTimeVolumeChip } from '../ui/SameTimeVolumeChip';
-import { hasIndexTurnover, StockVolumeForecastChip } from '../ui/StockVolumeForecast';
+import { hasIndexTurnover, OfficialTurnoverChip, StockVolumeForecastChip } from '../ui/StockVolumeForecast';
+import { useOfficialIndexTurnover } from '../ui/useOfficialIndexTurnover';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from '../market-data/EdgeYahooProvider';
 import { archiveUnavailableSource, mergeArchivedLive } from '../market-data/ArchiveFirstProvider';
 import { PageActiveContext } from './pageActivity';
@@ -836,6 +837,8 @@ export function App({
     taiwanQuote?.symbol === symbol ? taiwanQuote.quote : quote?.symbol === symbol && quote.provider === providerId ? quote.quote : null);
   const showStockForecast = forecastStock && !legacyTwRatio && stockForecast?.metric !== 'turnover';
   const indexTurnover = indexForecastActive && hasIndexTurnover(stockForecast) ? stockForecast : null;
+  // Nights, holidays and readers without the live feed still get the exchange's own last full day.
+  const officialTurnover = useOfficialIndexTurnover(symbol, indexForecastActive && !indexTurnover);
   // Only the interactive forecast needs the compact 44px tab-row position; the old ratio is passive.
   const volumeInCompactTabs = mobile && !chartFocus.isFocused && !!onOpenFinancials && !isIndex && showStockForecast;
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
@@ -2201,7 +2204,8 @@ export function App({
                   )}
                   {/* Verified market-wide money says more than the note that the daily source has no volume. */}
                   {indexTurnover && <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={indexTurnover} />}
-                  {!indexTurnover && !volumeInCompactTabs && !unverifiedChartVolume && volumeReadoutVisible && (
+                  {!indexTurnover && officialTurnover && <OfficialTurnoverChip key={symbol} day={officialTurnover} />}
+                  {!indexTurnover && !officialTurnover && !volumeInCompactTabs && !unverifiedChartVolume && volumeReadoutVisible && (
                     <SameTimeVolumeChip symbol={symbol} dailyClose={dailyClosingVolume} ratio={sameTime} forecast={volumeResearch.forecast} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}

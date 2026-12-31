@@ -42,7 +42,8 @@ export function taiwanCandleCoverage(result: Sample, tf: Timeframe, profile: Mar
   const date = sessionDate(last, profile);
   const today = sessionDate(now, profile) === date;
   const close = today && session ? session.close : marketDateTime(date, profile.sessionCloseMinutes, profile);
-  const label = result.realtime ? twRealtimeLabel(result.realtime) + ' · ' : '';
+  // Delay and the live source only matter for today's bars; a finished day is complete either way.
+  const label = !result.realtime ? '' : (result.realtime.kind === 'yahoo' && !today ? 'Yahoo' : twRealtimeLabel(result.realtime)) + ' · ';
   const prefix = date.slice(5).replace('-', '/') + ' ';
   if (last === close) return label + (isVerifiedTaiwanAuction(result.bars.at(-1)!, result, tf, profile, today ? session : undefined)
     ? '收盤集合競價 ' : result.sessionCloseObservations?.includes(last) ? '收盤觀測點 ' : '來源收盤時點 ') + prefix + hhmm(last) + ' 台北';

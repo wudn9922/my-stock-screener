@@ -265,3 +265,34 @@ for (const [at, buckets, text] of [['2026-10-08T02:32:00Z', 18, '估全日 4,994
     await expect(chip).toContainText(text);
   });
 }
+
+test('after midnight an index keeps the last official full-day amount, in one line', async ({ page, isMobile }, info) => {
+  if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+  // Friday 00:30 in Taipei: the live source answers only for Friday's own session.
+  await page.clock.install({ time: new Date('2026-10-08T16:30:00Z') });
+  await indexCharts(page);
+  await mockForecastCalendar(page);
+  const row = (date: string, turnoverTwd: number) => ({ date, turnoverTwd, shares: 7e9, officialClose: '39075.91', source: 'twse', fetchedAt: '2026-10-08T15:41:00Z' });
+  await page.route('**/report/index-turnover/twse.json', route => route.fulfill({ json: {
+    version: 1, symbol: '^TWII', unit: 'TWD', shareUnit: 'shares', firstCheckedSession: '2026-10-08', generatedAt: '2026-10-08T15:41:00Z', asOf: '2026-10-08',
+    source: { provider: '臺灣證券交易所', publisher: '金融監督管理委員會證券期貨局', dataset: '每日市場成交資訊', datasetUrl: 'https://data.gov.tw/dataset/11672',
+      license: '政府資料開放授權條款第1版', licenseUrl: 'https://data.gov.tw/license',
+      notice: '金融監督管理委員會證券期貨局／臺灣證券交易所：每日市場成交資訊（資料年份見各筆日期）。依政府資料開放授權條款第1版釋出。' },
+    rows: [row('2026-10-07', 475e9), row('2026-10-08', 550e9)], pending: {},
+  } }));
+  await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
+  const chip = page.getByTestId('stock-volume-forecast');
+  await expect(chip).toContainText('10/08 成交 5,500億 · 較前日 +15.8%');
+  await expect(page.getByTestId('index-volume-missing')).toHaveCount(0);
+  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+  await settleLayout(page);
+  expect((await chip.locator('.stock-volume-chip-label').boundingBox())!.height).toBeLessThanOrEqual(26);
+  await chip.click();
+  const tip = page.getByRole('tooltip');
+  await expect(tip).toContainText('4,750億元（10/07）');
+  await expect(tip).toContainText('政府資料開放授權條款第1版');
+  await page.screenshot({ path: info.outputPath('official-turnover.png') });
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+  await expect(chip).toContainText('10/08 成交 5,500億');
+});

@@ -1,10 +1,11 @@
-import { Fragment, useId, useRef, useState } from 'react';
+import { Fragment, useId, useRef, useState, type ReactNode } from 'react';
 import type { DailyClosingVolume } from '../market-data/stockClosingQuote';
 import type { VolumeForecast } from '../market-data/VolumeEstimator';
 import { specialDayLabel } from '../market-data/MarketSpecialDayCalendar';
 import { multiple, sampleSize, volumeComparison, volumeNotes } from '../../../supabase/functions/_shared/volumeForecastText';
 import { compactShareCount, formatDateTime, formatMarketVolumeDetail, formatPercent, marketVolumeUnit } from './format';
 import { ResearchNote } from './research/Common';
+import type { OfficialDayTurnover } from './useOfficialIndexTurnover';
 import { useDismissOutside } from './dismissOutside';
 import './stockVolumeForecast.css';
 
@@ -122,39 +123,59 @@ export function StockVolumeForecastPanel({ symbol, forecast }: ForecastProps) {
   </section>;
 }
 
-export function StockVolumeForecastChip({ symbol, forecast: f, dailyClose }: ForecastProps & { dailyClose?: DailyClosingVolume }) {
+/** One small pressable line over the chart; the numbers behind it open on hover, focus or a tap. */
+function VolumeShell({ status, early = false, label, children }: { status: string; early?: boolean; label: ReactNode; children: ReactNode }) {
   const [mode, setMode] = useState<'closed' | 'peek' | 'pinned'>('closed');
   const host = useRef<HTMLDivElement>(null);
   const id = useId();
   const open = mode !== 'closed';
   useDismissOutside(open, () => [host.current], () => setMode('closed'));
-  if (f?.metric === 'turnover' && !hasIndexTurnover(f)) return null;
-  // Only replace an empty readout; verified RTH estimates, special sessions, ratios and actuals keep their own scope.
-  const fallback = dailyClose && (!f || (f.status === 'unavailable' && f.currentCumVolume === null && !volumeComparison(f))) ? dailyClose : undefined;
-  if (!f && !fallback) return null;
-  const early = f?.status === 'early_noise';
-  const dailyText = fallback?.shares == null ? '今日量尚未取得' : '收盤量 ' + (marketVolumeUnit(symbol) === '股'
-    ? compactShareCount(fallback.shares) + ' 股' : quantity(fallback.shares, symbol));
   return <div ref={host} className="stock-volume-shell" data-latest-volume-comparison
     onPointerEnter={e => { if (e.pointerType === 'mouse') setMode(m => m === 'closed' ? 'peek' : m); }}
     onPointerLeave={e => { if (e.pointerType === 'mouse') setMode(m => m === 'peek' ? 'closed' : m); }}
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setMode('closed'); }}>
     <button type="button" className={'volume-readout-chip stock-volume-chip' + (early ? ' early' : '')}
-      data-testid="stock-volume-forecast" data-status={f?.status ?? 'unavailable'} aria-expanded={open} aria-controls={open ? id : undefined}
+      data-testid="stock-volume-forecast" data-status={status} aria-expanded={open} aria-controls={open ? id : undefined}
       aria-describedby={open ? id : undefined}
       onFocus={e => { if (e.currentTarget.matches(':focus-visible')) setMode(m => m === 'closed' ? 'peek' : m); }}
       onClick={() => setMode(m => m === 'pinned' ? 'closed' : 'pinned')}>
       <span className="stock-volume-chip-label">
-        <span className="stock-volume-chip-copy">
-          {fallback ? dailyText : f && <>{headline(f, symbol)}{chipNotes(f, symbol).map(note => <Fragment key={note}> <small>{note}</small></Fragment>)}</>}
-        </span>
+        <span className="stock-volume-chip-copy">{label}</span>
         <span aria-hidden="true">ⓘ</span>
       </span>
     </button>
-    {open && <div className="stock-volume-tip" role="tooltip" id={id}>{fallback
+    {open && <div className="stock-volume-tip" role="tooltip" id={id}>{children}</div>}
+  </div>;
+}
+
+export function StockVolumeForecastChip({ symbol, forecast: f, dailyClose }: ForecastProps & { dailyClose?: DailyClosingVolume }) {
+  if (f?.metric === 'turnover' && !hasIndexTurnover(f)) return null;
+  // Only replace an empty readout; verified RTH estimates, special sessions, ratios and actuals keep their own scope.
+  const fallback = dailyClose && (!f || (f.status === 'unavailable' && f.currentCumVolume === null && !volumeComparison(f))) ? dailyClose : undefined;
+  if (!f && !fallback) return null;
+  const dailyText = fallback?.shares == null ? '今日量尚未取得' : '收盤量 ' + (marketVolumeUnit(symbol) === '股'
+    ? compactShareCount(fallback.shares) + ' 股' : quantity(fallback.shares, symbol));
+  return <VolumeShell status={f?.status ?? 'unavailable'} early={f?.status === 'early_noise'}
+    label={fallback ? dailyText : f && <>{headline(f, symbol)}{chipNotes(f, symbol).map(note => <Fragment key={note}> <small>{note}</small></Fragment>)}</>}>
+    {fallback
       ? <p className="forecast-note">{formatDateTime(fallback.date, false)} · {fallback.shares == null
         ? '尚未取得可核對的當日日 K 收盤成交量。'
         : `日 K 收盤成交量：${quantity(fallback.shares, symbol, true)}。僅顯示日 K 來源數字，不作盤中估量或跨來源比較。`}</p>
-      : f && <Facts symbol={symbol} forecast={f} />}</div>}
-  </div>;
+      : f && <Facts symbol={symbol} forecast={f} />}
+  </VolumeShell>;
+}
+
+/** The exchange's own total for the last finished day, for the hours when no live amount is available. */
+export function OfficialTurnoverChip({ day }: { day: OfficialDayTurnover }) {
+  const short = (date: string) => date.slice(5).replace('-', '/');
+  const change = day.previous ? formatPercent((day.amount / day.previous.amount - 1) * 100, 1) : null;
+  return <VolumeShell status="official" label={`${short(day.date)} 成交 ${money(day.amount)}${change ? ` · 較前日 ${change}` : ''}`}>
+    <p className="forecast-stamp"><time dateTime={day.date}>{formatDateTime(day.date, false)}</time>（台北交易日）</p>
+    <dl className="forecast-facts">
+      <div><dt>全日成交金額</dt><dd>{money(day.amount)}元</dd></div>
+      <div><dt>前一交易日</dt><dd>{day.previous ? `${money(day.previous.amount)}元（${short(day.previous.date)}）` : '—'}</dd></div>
+    </dl>
+    <p className="forecast-note">這是收盤後公布的全日統計，和盤中用 5 分 K 加總的金額範圍不同，兩者會差幾個百分點。</p>
+    <p className="forecast-source">{day.notice}</p>
+  </VolumeShell>;
 }
