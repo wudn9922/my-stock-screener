@@ -4,9 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { activeChips, applyFilters, filterAvailability, parseFilters, removeFilter, serializeFilters } from '../src/pages/screenerFilters';
+import { activeChips, applyFilters, filterAvailability, insiderMarketCapUnavailable, parseFilters, removeFilter, serializeFilters } from '../src/pages/screenerFilters';
 import { foreignSteadyNotice, foreignSteadyPill, parseForeignRanking, rankForeign, loadForeignRanking } from '../src/report/foreignRanking';
-import { isInsiderManager, parseInsiderBuys } from '../src/report/insiderBuys';
+import { insiderConditionStatus, isInsiderManager, parseInsiderBuys } from '../src/report/insiderBuys';
 import { holderName, insiderRoles, rankInsiders } from '../src/report/insiderRanking';
 import { groupItemSchema, type GroupItem } from '../src/report/schema';
 import { createWatchlist, evaluateWatchlist } from '../src/watchlists/model';
@@ -165,8 +165,24 @@ describe('US insider ranking and filter', () => {
   it('filters US stocks by one director or officer purchase with ib:2', () => {
     const state = parseFilters('ib:2');
     expect(serializeFilters(state)).toBe('ib:2');
-    expect(serializeFilters(parseFilters('ib:3'))).toBe('');
+    expect(serializeFilters(parseFilters('ib:4'))).toBe('');
     expect(applyFilters(items, state, { market: 'US', insiderBuys: file }).map(row => row.symbol)).toEqual(['MTDR', 'NNI', 'LONA', 'THIN']);
     expect(applyFilters(items, state, { market: 'TW', insiderBuys: file })).toEqual([]);
+  });
+
+  it('keeps only companies worth at most US$2 billion with ib:3, and says so when a list has no market values', () => {
+    const state = parseFilters('ib:3');
+    expect(serializeFilters(state)).toBe('ib:3');
+    const sized = [item('MTDR', 2e9, {}), item('NNI', 2.1e9, {}), item('THIN', null, {}), item('AAPL', 1e9, {}), item('DAL', 1e9, {})];
+    const context = { market: 'US' as const, insiderBuys: file };
+    expect(applyFilters(sized, state, context).map(row => row.symbol)).toEqual(['MTDR']);
+    expect(sized.map(row => insiderConditionStatus(file, row, 'small'))).toEqual([true, false, null, false, false]);
+    expect(insiderMarketCapUnavailable('small', sized)).toBeNull();
+    expect(insiderMarketCapUnavailable('small', [item('MTDR', null, {})])).toContain('沒有市值資料');
+    expect(insiderMarketCapUnavailable('buy', [item('MTDR', null, {})])).toBeNull();
+    const list = createWatchlist({ name: '小公司', market: 'US', group: 'us_all', filters: 'ib:3' });
+    const evaluate = (rows: GroupItem[]) => evaluateWatchlist(list, rows, undefined, undefined, undefined, undefined, undefined, file).map(row => row.symbol);
+    expect(evaluate(sized)).toEqual(['MTDR']);
+    expect(() => evaluate([item('MTDR', null, {})])).toThrow('沒有市值資料');
   });
 });

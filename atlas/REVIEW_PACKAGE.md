@@ -2373,3 +2373,6 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 
 進場計算器改為小視窗，個股、持股詳細與 MEXC 現貨／合約共用一份；MEXC 簡略列顯示進場金額與保證金。
 請核對 entrySizing 的做空、槓桿與加碼均價算式。獨立審查待完成。
+
+內部人篩選新增「小公司」（ib:3，市值 20 億美元以下），排行註明人數與金額不代表後續漲幅。
+請核對 insiderConditionStatus 對市值缺值回傳 null，以及沒有市值的名單會停用條件。獨立審查待完成。
