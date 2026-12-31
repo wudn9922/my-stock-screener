@@ -137,7 +137,7 @@ class IndexCacheTests(_PostgresFixture):
         for kind in ("live", "history"):
             start = Barrier(6)
 
-            def compete(_):
+            def compete(_, start=start, kind=kind):
                 start.wait()
                 return self.read(kind)
 
