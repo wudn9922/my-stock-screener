@@ -354,6 +354,15 @@ class Storage:
             # need this new standard-library-only dependency unless publishing it.
             import market_warnings_log as warnings_log
         for path, entry in delta.items():
+            if branch == "generated" and path in ("docs/report/index-turnover/twse.json", "docs/report/index-turnover/tpex.json"):
+                if __package__:
+                    from .index_turnover_schema import require_extension
+                else:
+                    from index_turnover_schema import require_extension
+                if entry is None or entry[0] != "100644":
+                    raise ValueError("Refusing to remove official index turnover")
+                old = json.loads(git("cat-file", "blob", original[path][1])) if path in original else None
+                require_extension(Path(path).stem, old, json.loads(git("cat-file", "blob", entry[1])))
             if path == WARNINGS_LOG:
                 if entry is None:
                     raise ValueError("Forward market warnings log is append-only")
