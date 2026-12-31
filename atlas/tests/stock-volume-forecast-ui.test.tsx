@@ -24,7 +24,7 @@ describe('native stock volume readouts', () => {
     expect(chip()).toContain('估量較昨 +21.6%');
     expect(chip()).not.toContain('1.35×');
     const text = panel({ vsRefSameTimeRatio: 1.25 });
-    for (const s of ['486 張（486,000 股）','1,313.442 張（1,313,442 股）','2026/10/07','33.3%','1.35×（有效 19 日）','1.25×','19 日（最多 20 日）','99.9%（20 日）','缺漏不補零','累計至 10:30（台北）','落後 2 分鐘','富果']) expect(text).toContain(s);
+    for (const s of ['486 張（486,000 股）','1,313.442 張（1,313,442 股）','2026/10/07','33.3%','1.35×（有效 19 日）','1.25×','19 日（最多 20 日）','99.9%（20 日）','沒有成交的時段以 0 計','累計至 10:30（台北）','落後 2 分鐘','富果']) expect(text).toContain(s);
   });
   it('drops rows without a value on the 價量 page and keeps the secondary figures in a fold', () => {
     const text = panel({ vsRefSameTimeRatio: null, refFullDayVolume: null });
@@ -47,6 +47,8 @@ describe('native stock volume readouts', () => {
       refRollbackReason:'TW_FTSE_REBALANCE'})).toContain('基準日已回溯');
     expect(panel({ status:'post_close' })).not.toContain('預估全日量');
     expect(chip({ status:'early_noise', timeKey:'09:05' })).toContain('早盤 15 分波動大');
+    expect(chip({ lowDensityWarning:true })).toContain('量少僅供參考');
+    expect(chip({})).not.toContain('量少僅供參考');
     expect(panel({ status:'early_noise', infoBadge:'FOMC 利率決議' })).toContain('早盤波動大，僅供參考');
     expect(panel({ date:'2026-12-10', source:'yahoo-us-rth', infoBadge:'FOMC 利率決議' }, 'AAPL')).toContain('非回測 SIP');
   });

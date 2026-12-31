@@ -57,10 +57,10 @@ function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast
   const known = rows.filter(([, value]) => !value.startsWith('—'));
   const notes = <>
     {!skip && f.isRefDateRolledBack && <p className="forecast-note">基準日已回溯{f.refRollbackReason ? `：${specialDayLabel(f.refRollbackReason)}` : ''}。</p>}
-    {!skip && f.activeBarRatio !== null && <p className="forecast-note">成交格密度＝有成交的已驗證時段／應有時段；缺漏不補零。</p>}
+    {!skip && f.activeBarRatio !== null && <p className="forecast-note">成交格密度＝有成交的已驗證時段／應有時段；沒有成交的時段以 0 計，無法確認的不計。</p>}
   </>;
   const caution = <>
-    {f.lowDensityWarning && !skip && <p className="forecast-note">{settled ? '歷史成交時段較稀疏。' : '成交時段較稀疏，估量僅供參考。'}</p>}
+    {f.lowDensityWarning && !skip && <p className="forecast-note">{settled ? '平日成交量少或時段稀疏。' : '平日成交量少或時段稀疏，估量僅供參考。'}</p>}
     {f.infoBadge && <p className="forecast-note">{f.infoBadge}</p>}
   </>;
   const origin = source && <p className="forecast-source">{source}。僅加總已完成的正式盤 5 分 K，不混用日 K 成交量。</p>;

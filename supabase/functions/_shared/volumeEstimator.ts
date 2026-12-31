@@ -14,6 +14,9 @@ export interface EstimatorMarketConfig {
   minMedianDailyVolume: number | null;
   minActiveBarRatio: number;
   enforceMinActiveBarRatio: boolean;
+  /** Below either, the estimate is shown with a caution (same units as the two minimums above). */
+  cautionMedianDailyVolume: number | null;
+  cautionActiveBarRatio: number;
   /** Reserved for validated alert policies. No automatic volume alert is emitted here. */
   alertThresholdsByTime?: Readonly<Record<string, Readonly<{ expansion50?: number; expansion100?: number }>>>;
 }
@@ -21,12 +24,15 @@ export interface EstimatorMarketConfig {
 export const ESTIMATOR_CONFIG_BY_MARKET: Readonly<Record<EstimatorMarket, Readonly<EstimatorMarketConfig>>> = {
   // Round 3 Fugle policy (ecf8e78). Atlas builds the requested per-stock median curve;
   // copying the policy constants is not a performance claim about this new application.
-  TW: { gamma: 0.7, eta: 0.25, earlyNoiseBefore: '09:15', minMedianDailyVolume: 400,
-    minActiveBarRatio: 0.70, enforceMinActiveBarRatio: true },
+  // The two minimums were 400 lots / 0.70. Replayed 2026-12-31 on 22 stocks (12 sessions each) with
+  // untraded intervals counted as zero: from about 100 lots and half the intervals the median error at
+  // 11:45 (6-18%) is close to that of large stocks (4-13%); below, it reaches 23-33%.
+  TW: { gamma: 0.7, eta: 0.25, earlyNoiseBefore: '09:15', minMedianDailyVolume: 100,
+    minActiveBarRatio: 0.50, enforceMinActiveBarRatio: true, cautionMedianDailyVolume: 400, cautionActiveBarRatio: 0.70 },
   // Native SIP study, run 50778487091, us_param_stability.csv: not_automatically_locked.
   // Inner-validation choices vary by time/fold. These are the requested defaults, NOT fitted constants.
   US: { gamma: 0.5, eta: 0.25, earlyNoiseBefore: '09:45', minMedianDailyVolume: null,
-    minActiveBarRatio: 0.70, enforceMinActiveBarRatio: false },
+    minActiveBarRatio: 0.70, enforceMinActiveBarRatio: false, cautionMedianDailyVolume: null, cautionActiveBarRatio: 0.70 },
 };
 
 export type VolumeSource = 'fugle-regular-lots' | 'yahoo-us-rth';
@@ -99,7 +105,8 @@ const MIN_DAYS = 15;
 const MAX_REF_DISTANCE = 5;
 const MIN_PROGRESS = 1e-4;
 
-// Missing time buckets are NEVER zero-filled. A provider's explicit zero is a valid observation.
+// Missing time buckets are NEVER zero-filled here. A provider's explicit zero is a valid observation;
+// an adapter that knows its source omits untraded intervals supplies those zeros itself.
 interface BucketDay { open: number; values: (number | null | undefined)[] }
 function groupObserved(e: VolumeEvidence, profile: MarketProfile, until: number): Map<string, BucketDay> {
   const result = new Map<string, BucketDay>();
@@ -314,8 +321,9 @@ export function forecastVolume(input: ForecastInput): VolumeForecast {
   }
   const config = { ...ESTIMATOR_CONFIG_BY_MARKET[market], ...options?.config };
   const lowDensity = activeBarRatio !== null && activeBarRatio < config.minActiveBarRatio;
-  output.lowDensityWarning = lowDensity && !config.enforceMinActiveBarRatio;
-  const minShares = (config.minMedianDailyVolume ?? 0) * (market === 'TW' ? 1000 : 1);
+  const unit = market === 'TW' ? 1000 : 1, minShares = (config.minMedianDailyVolume ?? 0) * unit;
+  output.lowDensityWarning = activeBarRatio !== null && activeBarRatio < config.cautionActiveBarRatio ||
+    history.medianDailyVolume !== null && history.medianDailyVolume < (config.cautionMedianDailyVolume ?? 0) * unit;
   const liquidityReason = history.validDays < MIN_DAYS ? '有效正常歷史不足 15 日（目前 ' + history.validDays + ' 日）。'
     : history.medianDailyVolume === null || history.medianDailyVolume < minShares
       ? '歷史正式盤成交量中位數低於 ' + config.minMedianDailyVolume + (market === 'TW' ? ' 張。' : ' 股。')
