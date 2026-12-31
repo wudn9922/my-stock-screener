@@ -26,7 +26,7 @@ MAX_ISSUERS = 8
 MAX_SECONDS = 35
 REFRESH_DAYS = 14
 RECEIPT_DAYS = 42
-COVER_BYTES = 2_000_000  # stream a prefix, not a many-MB financial statement
+COVER_BYTES = 4_000_000  # a prefix of the filing; Grupo Cibest's cover starts after 2.7 MB of hidden facts
 SYMBOL = re.compile(r"[A-Z][A-Z0-9]{0,6}(?:-[A-Z0-9]{1,2})?")
 ADR = r"(?:american deposit[ao]ry (?:shares?|receipts?)|\bAD[RS]\b)"
 BAD = re.compile(r"%|\b(?:series|warrants?|rights?|etfs?|notes?|debentures?|convertible|mandatory|redeemable|"
@@ -47,7 +47,10 @@ ADS_DEFINITION = re.compile(
     r"|american deposit[ao]ry (?:shares?|receipts?)\s*[,;:]?\s*each representing)\s+"
     r"(?:one|two|three|four|five|ten|twenty|\d+)(?:\s*\(\d+\))? (?:of (?:our|the) )?"
     r"(preferred|ordinary|common) shares?\b", re.I)
-WITHDRAWALS = {"N-54C", "15-12B", "15-12G", "25", "25-NSE"}
+# Form 25 is absent on purpose: exchanges file it whenever a note or preferred issue matures
+# (Petrobras 2026-09-25, WhiteHorse 2026-12-14), and a candidate is by definition still in
+# today's exchange directory. A delisted class leaves that directory by itself.
+WITHDRAWALS = {"N-54C", "15-12B", "15-12G"}
 FIELDS = {"security12btitle", "tradingsymbol", "securityexchangename", "entitycentralindexkey", "documenttype"}
 
 
@@ -343,6 +346,25 @@ def class_title(html, receipt, symbol, exchange, kind, *, primary_html=""):
     return None
 
 
+# "Ares Capital Corporation" against "Eaton Vance Tax-Managed Income Fund": most candidates are
+# ordinary closed-end funds. The name only orders the queue; it never proves anything.
+FUND_NAME = re.compile(r"\b(?:funds?|trust|municipals?)\b", re.I)
+RETRY_DAYS = 3
+
+
+def queue_rank(symbol, security, row, today):
+    """Renew a proven stock before its receipt lapses, then unreviewed likely issuers, then the rest.
+
+    A few hundred funds share eight reviews a night, more than one receipt's lifetime. In plain
+    rotation a proven stock would drop out of the roster until its next turn. A renewal tried in
+    the last days waits its turn, so one unreadable filing cannot block the queue every night.
+    """
+    attempted, checked = row.get("attempted") or "", row.get("checked") or ""
+    renew = bool(row.get("proof")) and age(attempted, today) >= RETRY_DAYS
+    name = re.sub(r" - closed[- ]end fund$", "", security[0], flags=re.I)
+    return (not renew, max(attempted, checked), security[2] == "bdc", bool(FUND_NAME.search(name)), symbol)
+
+
 def resolve(candidates, today, state, get, *, seconds=MAX_SECONDS, monotonic=time.monotonic, log=None):
     """Bound the whole evidence lookup. Same-day repeated runs don't re-fetch known results."""
     deadline = monotonic() + seconds
@@ -356,9 +378,7 @@ def resolve(candidates, today, state, get, *, seconds=MAX_SECONDS, monotonic=tim
         if s not in candidates or not isinstance(r, dict) or r.get("security") != list(candidates[s]):
             del cache[s]
     pending = sorted((s for s in candidates if age(cache.get(s, {}).get("checked"), today) >= REFRESH_DAYS),
-                     key=lambda s: (max(cache.get(s, {}).get("attempted") or "", cache.get(s, {}).get("checked") or ""),
-                                    candidates[s][2] == "bdc",
-                                    "closed end fund" not in candidates[s][0].casefold(), s))
+                     key=lambda s: queue_rank(s, candidates[s], cache.get(s, {}), today))
     try:
         if pending and get and monotonic() < deadline:
             mapping = mapped(json.loads(get(MAPPING, 1_500_000, deadline)))

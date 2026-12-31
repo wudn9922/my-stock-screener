@@ -148,6 +148,45 @@ class ListedEquityTest(TestCase):
         self.assertEqual(eq.resolve({'ARCC':('New Issuer - Closed End Fund','NASDAQ','bdc')},TODAY,state,None),{})
         self.assertFalse(eq.mapped({'fields':['ticker','cik','exchange'],'data':[['X',11,'Nasdaq'],['X',12,'NYSE']]}))
 
+    def test_proven_stock_is_renewed_before_it_lapses_among_hundreds_of_funds(self):
+        from datetime import date, timedelta
+        cand={'ARCC':(ARCC,'NASDAQ','bdc')}
+        cand.update({f'F{n:03}':(f'Testing {n} Income Fund Common Shares of Beneficial Interest','NYSE','bdc') for n in range(400)})
+        def get(url, cap, deadline):
+            if url == eq.MAPPING: return json.dumps({'fields':['cik','ticker','exchange'],'data':[[1287750,'ARCC','Nasdaq']]}).encode()
+            if '/submissions/' in url: return json.dumps(sub()).encode()
+            return cover('10-Q',('ARCC',COMMON,'NASDAQ')).encode()
+        state, listed, reviewed = {}, [], set()
+        for offset in range(110):
+            day=date(2026,12,31)+timedelta(days=offset)
+            if day.weekday()<5:
+                proofs=eq.resolve(cand,day.isoformat(),state,get)
+                listed.append('ARCC' in proofs)
+                reviewed.update(s for s,r in state['classes'].items() if r.get('checked'))
+        self.assertTrue(all(listed)) # the first night, then without a gap
+        self.assertEqual(len(reviewed),401) # renewal never starves the rest
+
+    def test_matured_note_does_not_withdraw_the_listed_stock(self):
+        def filed(*later):
+            row=sub(); recent=row['filings']['recent']
+            for form in later:
+                for key,value in (('form',form),('fileNumber','001-35752'),('filingDate','2026-12-14'),
+                                  ('accessionNumber','0001354457-26-001193'),('primaryDocument','xslF25X02/primary_doc.xml')):
+                    recent[key]=[value,*recent[key]]
+            return eq.periodic(row,CIK,'ARCC','NASDAQ','bdc',TODAY)
+        self.assertEqual(filed('25-NSE')['accession'],ACC) # WhiteHorse: 7.875% Notes due 2028
+        self.assertIsNone(filed('N-54C'))
+        self.assertIsNone(filed('15-12B'))
+
+    def test_unreadable_renewal_cannot_block_the_queue_every_night(self):
+        proven={'security':[ARCC,'NASDAQ','bdc'],'checked':'2026-12-01','proof':PROOF}
+        tried={**proven,'attempted':'2026-12-30'}
+        fund=('Testing Income Fund - Closed End Fund','NASDAQ','bdc')
+        rank=lambda s,sec,row: eq.queue_rank(s,sec,row,TODAY)
+        self.assertLess(rank('ARCC',(ARCC,'NASDAQ','bdc'),proven),rank('NEW',fund,{}))
+        self.assertGreater(rank('ARCC',(ARCC,'NASDAQ','bdc'),tried),rank('NEW',fund,{}))
+        self.assertLess(rank('GLAD',('Gladstone Capital Corporation - Closed End Fund','NASDAQ','bdc'),{}),rank('AAA',fund,{}))
+
     def test_503_screener_cannot_add_uncertified_short_names(self):
         cached={'US':{'fetchedAt':TODAY,'source':'nasdaqtrader','items':{'ONE':{'name':'One','exchange':'NASDAQ'},
                                                                       'TWO':{'name':'Two','exchange':'NYSE'}}}}
