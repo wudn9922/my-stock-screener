@@ -119,6 +119,7 @@ class TurnoverTests(unittest.TestCase):
         self.assertEqual([r["date"] for r in self.doc()["rows"]], dates[:1])
         self.run_tw({}, first=dates[0], read=reader)
         self.assertEqual(seen, ["2026-11", "2026-12", "2026-12"])
+        self.assertEqual(self.doc()["firstCheckedSession"], DEC)  # not the historical chunk's end
         self.assertEqual([r["date"] for r in self.doc()["rows"]], dates)
 
     def test_bad_month_does_not_erase_history_and_incorrect_archive_hash_blocks(self):
@@ -182,3 +183,23 @@ class TurnoverTests(unittest.TestCase):
         first = state("2026-12-25T17:00:00")
         self.assertEqual((first["status"], first["generatedAt"], first["lagTradingDays"]), ("ok", None, 1))
         self.assertEqual(state("2026-12-28T17:00:00")["status"], "late")
+
+    def test_scheduled_outage_revisits_only_a_bounded_post_launch_month(self):
+        # Last job was Nov 25. No per-day "pending" could have been written while it was down.
+        prior = "2026-11-25"
+        before = dict(schema.empty("twse", prior), asOf=prior, generatedAt=prior + "T16:30:00Z", rows=[
+            dict(date=prior, shares=10, turnoverTwd=100, officialClose="123.00",
+                 source="twse", fetchedAt=prior + "T16:30:00Z")])
+        build.checkpoint(self.out / "twse.json", before)
+        from_range = build.sessions(date(2026, 11, 1), date(2026, 12, 31))
+        archive(self.archive, "twse", {d: "123.00" for d in from_range})
+        called = []
+        def fetch(venue, month):
+            called.append(month)
+            return csv_bytes(venue, [(d, (10, 100, "123.00")) for d in from_range if d[:7] == month])
+        build.collect(self.archive, self.out, now=self.now, venues=("twse",), read=fetch)
+        self.assertLessEqual(len(called), 2)
+        self.assertTrue(all(m in ("2026-11", "2026-12") for m in called))
+        doc = self.doc()
+        self.assertEqual(doc["asOf"], DEC)
+        self.assertLess(min(r["date"] for r in doc["rows"] if r["date"] != prior), "2026-12-18")

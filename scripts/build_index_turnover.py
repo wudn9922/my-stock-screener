@@ -163,21 +163,28 @@ def collect(archive, output_dir, *, backfill=False, start=START, through=None, n
         wanted = wanted[-RECENT_SESSIONS:]
     if not wanted:
         return
+    # Monitoring begins when this collector is operating, not at the end of a
+    # historical CLI chunk. A January 2021 replay is not a 2021 deployment.
+    observed_session = sessions(latest - timedelta(days=36), latest)[-1]
     reader = read if read is not None else MonthlyReader()
     for venue in venues:
         path = output_dir / (venue + ".json")
         before = schema.validate(json.loads(path.read_bytes()), venue) if path.exists() else None
-        doc = json.loads(json.dumps(before)) if before is not None else schema.empty(venue, wanted[-1])
+        doc = json.loads(json.dumps(before)) if before is not None else schema.empty(venue, observed_session)
         records = {row["date"]: row for row in doc["rows"]}
         todo = defaultdict(list)
         targets = set(wanted)
         if not backfill:
-            # A temporary failure should not drop out of the queue on its eighth session.
-            # Rotate through at most one older pending month/day in addition to recent dates.
-            older = sorted({d[:7] for d in doc["pending"] if d < wanted[0] and d >= doc["firstCheckedSession"]})
+            # Do not strand holes after an extended outage (including days on which
+            # the job itself did not run). No historical preload: bound catch-up to
+            # a single missing month since deployment, plus the recent window.
+            first = date.fromisoformat(doc["firstCheckedSession"])
+            past = sessions(first, date.fromisoformat(wanted[0]) - timedelta(days=1))
+            older_days = {d for d in past if d not in records}
+            older = sorted({d[:7] for d in older_days})
             if older:
                 catch_up = older[date.fromisoformat(wanted[-1]).toordinal() % len(older)]
-                targets.update(d for d in doc["pending"] if d.startswith(catch_up) and d >= doc["firstCheckedSession"])
+                targets.update(d for d in older_days if d.startswith(catch_up))
         for day in sorted(targets):
             if day not in records:
                 todo[day[:7]].append(day)
