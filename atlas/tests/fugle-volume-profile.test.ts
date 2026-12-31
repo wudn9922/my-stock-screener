@@ -61,6 +61,39 @@ describe('Fugle native Taiwan whole-lot closing-volume profile (offline)', () =>
       ] });
     expect(h.claim).toHaveBeenCalledTimes(3);
   });
+  describe('intervals without a trade', () => {
+    const slots = (day: number, skip: (i: number) => boolean, last = 54) => Array.from({ length: 54 }, (_, i) => i)
+      .filter(i => i < last && !skip(i)).map(i => candle(day + (i === 53 ? 54 : i) * 300));
+    const volumes = (bars: { time: number; volume: number }[], day: number) => bars.filter(b => b.time >= day && b.time < day + 54 * 300)
+      .map(b => [(b.time - day) / 300, b.volume]);
+
+    it('are explicit zeros for a thinly traded stock, up to the last received row of today', async () => {
+      const h = harness('1618.TW');
+      h.history.data = [...slots(prev - 3 * 86400, i => i % 3 === 1), ...slots(prev, i => i >= 20 && i < 38 || i === 53)];
+      h.current.data = [candle(open + 300), candle(open + 900, 99999)];
+      const body = await (await h.read()).json();
+      expect(body.completedThrough).toBe(open + 600);
+      expect(volumes(body.bars, open)).toEqual([[0, 0], [1, 2000]]); // nothing is assumed after the last completed row
+      const friday = volumes(body.bars, prev - 3 * 86400), monday = volumes(body.bars, prev);
+      expect(friday).toEqual(Array.from({ length: 54 }, (_, i) => [i, i % 3 === 1 ? 0 : 2000]));
+      expect(monday).toHaveLength(54); // 18 quiet intervals in a row and no closing match
+      expect(monday.filter(([, v]) => v === 0)).toHaveLength(19);
+    });
+    it('stay unknown when the gap may be a halt or an outage', async () => {
+      const h = harness('1618.TW');
+      h.history.data = [...slots(prev - 3 * 86400, i => i % 3 === 1), ...slots(prev, i => i >= 20 && i < 39)];
+      expect(volumes((await (await h.read()).json()).bars, prev)).toHaveLength(35);
+    });
+    it('need a short gap and a real closing match on a stock that normally trades in every interval', async () => {
+      const days = Array.from({ length: 4 }, (_, i) => prev - (i + 3) * 86400).reverse().flatMap(day => slots(day, () => false));
+      for (const [skip, length] of [[(i: number) => i >= 20 && i < 26, 54], [(i: number) => i >= 20 && i < 27, 47], [(i: number) => i === 53, 53]] as const) {
+        const h = harness();
+        // Enough complete sessions that the last one's gap alone does not make the stock look thin.
+        h.history.data = [...days, ...slots(prev, skip)];
+        expect(volumes((await (await h.read()).json()).bars, prev)).toHaveLength(length);
+      }
+    });
+  });
   it('preserves exact 54 native slots and a one-time closing auction, no synthetic final slot before the real match', async () => {
     const h = harness();
     h.at(close + 10);

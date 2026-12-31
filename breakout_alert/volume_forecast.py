@@ -30,8 +30,8 @@ EARLY_PROGRESS = 0.08
 # 與 TS 的 ESTIMATOR_CONFIG_BY_MARKET、STANDARD_SLOTS、MarketProfile 相同；min_median 單位為股。
 CONFIG = {
     "TW": {"timezone": ZoneInfo("Asia/Taipei"), "calendar": "XTAI", "open": 540, "slots": 54,
-           "gamma": 0.7, "eta": 0.25, "early_before": "09:15", "min_median": 400_000,
-           "min_active": 0.70, "enforce_active": True},
+           "gamma": 0.7, "eta": 0.25, "early_before": "09:15", "min_median": 100_000,
+           "min_active": 0.50, "enforce_active": True},
     "US": {"timezone": ZoneInfo("America/New_York"), "calendar": "XNYS", "open": 570, "slots": 78,
            "gamma": 0.5, "eta": 0.25, "early_before": "09:45", "min_median": 0,
            "min_active": 0.70, "enforce_active": False},

@@ -22,6 +22,7 @@ export function volumeNotes(f: VolumeForecast, symbol: string): string[] {
   const { market } = getMarketProfile(symbol), notes: string[] = [];
   if (f.status === 'early_noise') notes.push(f.timeKey && f.timeKey >= ESTIMATOR_CONFIG_BY_MARKET[market].earlyNoiseBefore
     ? '量能進度偏低' : '早盤 15 分波動大');
+  else if (f.status === 'ok' && f.lowDensityWarning && market === 'TW') notes.push('量少僅供參考');
   if (f.timeKey && f.delayMinutes !== null && f.delayMinutes >= 5 && f.status !== 'special_day_skipped')
     notes.push(`至 ${f.timeKey} ${market === 'TW' ? '台北' : 'ET'}`);
   return notes;
