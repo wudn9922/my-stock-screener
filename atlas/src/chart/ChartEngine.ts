@@ -650,6 +650,10 @@ export class ChartEngine {
     const result = this.displayed(traded);
     const bars = result.bars;
     if (!this.mapper || !this.controller || bars.length !== this.bars.length || bars.some((bar, i) => bar.time !== this.bars[i]!.time)) return false;
+    // A compact daily index gets a pane only for known volume. The official
+    // turnover file can resolve after the candles without changing any times.
+    const volumeAvailabilityChanged = this.timeframe === '1D' && this.compactScale() && isPublishedIndex(this.symbol)
+      && this.bars.some(bar => bar.volume > 0) !== bars.some(bar => bar.volume > 0);
     const following = this.ohlcBar !== null && this.ohlcBar.time === this.bars.at(-1)?.time;
     const view = this.visibleRange();
     this.tradedResult = traded;
@@ -664,6 +668,7 @@ export class ChartEngine {
     this.refreshDrawings();
     this.syncVolumeData(bars);
     this.syncIndicators(this.indicatorInstances, bars, this.timeframe);
+    if (volumeAvailabilityChanged) this.syncVolumePane(this.indicatorInstances);
     this.loadedResult = result;
     this.refreshMaReturns();
     if (view) this.setRange(view);
