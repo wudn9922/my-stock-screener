@@ -1,13 +1,13 @@
 import type { ChartPatterns } from '../report/chartPatterns';
 import { foreignSteadyStatus, type ForeignRankingFile } from '../report/foreignRanking';
-import { insiderClusterStatus, type InsiderBuys } from '../report/insiderBuys';
+import { insiderConditionStatus, type InsiderBuys } from '../report/insiderBuys';
 import type { MonthlyRevenueFile } from '../report/monthlyRevenue';
 import { z } from 'zod';
 import type { GroupItem } from '../report/schema';
 import type { GrowthFile } from '../fundamentals/GrowthProvider';
 import type { ScreenerPeFigures } from '../app/dataSources';
 import type { PeRiverFile } from '../fundamentals/peRiverRank';
-import { activeChips, applyFilters, filterAvailability, FILTER_PARAM_MAX, parseFilters, serializeFilters, type FixedScreenerMas } from '../pages/screenerFilters';
+import { activeChips, applyFilters, filterAvailability, FILTER_PARAM_MAX, insiderMarketCapUnavailable, parseFilters, serializeFilters, type FixedScreenerMas } from '../pages/screenerFilters';
 
 const symbol = z.string().regex(/^[A-Z0-9^][A-Z0-9.^=-]{0,31}$/);
 const member = z.object({ symbol, name: z.string().max(200) });
@@ -85,6 +85,8 @@ export function evaluateWatchlist(
   const availability = filterAvailability(items, { market: list.market, growth, growthLoading: false, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys, chartPatterns, foreignRanking });
   const blocked = activeChips(filters, availability, list.market, !!fixedMAs && Object.keys(fixedMAs).length > 0).find((chip) => chip.unavailable);
   if (blocked) throw new Error(`${blocked.label}：${blocked.unavailable}。保留上次清單，待資料恢復後再比較。`);
+  const noMarketCap = insiderMarketCapUnavailable(filters.insider, items);
+  if (noMarketCap) throw new Error(`${noMarketCap}。保留上次清單。`);
   const source = items.filter((item) => item.status !== 'failed');
   if (list.kind === 'manual') {
     const found = new Set(source.map((item) => item.symbol));
@@ -98,7 +100,7 @@ export function evaluateWatchlist(
     // can stay unreadable for the whole 90-day window. It stays while every other condition still holds.
     const before = new Set((list.lastViewed ?? (list.lastOpenedAt !== null ? list.history.at(-1) : undefined))?.members.map((member) => member.symbol));
     const doubtful = candidates.filter((item) => before.has(item.symbol) && (list.market === 'US'
-      ? insiderClusterStatus(insiderBuys, item.symbol) : foreignSteadyStatus(foreignRanking, item)) === null);
+      ? !!filters.insider && insiderConditionStatus(insiderBuys, item, filters.insider) : foreignSteadyStatus(foreignRanking, item)) === null);
     for (const item of applyFilters(doubtful, { ...filters, insider: null, fbuy: false }, context)) passed.add(item);
   }
   return candidates.filter((item) => passed.has(item)).map(({ symbol, name }) => ({ symbol, name }));
