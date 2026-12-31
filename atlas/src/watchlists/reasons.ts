@@ -4,7 +4,7 @@ import { matchingPatterns, patternDetail } from '../report/chartPatterns';
 import { monthlyYoYs } from '../report/monthlyRevenue';
 import type { GroupItem } from '../report/schema';
 import type { SavedWatchlist, WatchlistVisit } from './model';
-import { activeChips, applyFilters, formatAmount, qualityLabel, recentExcludedEps, epsAccelStatus, epsStreak, filterAvailability, gateTally, growthRecordFor, maDeviation, parseFilters, removeFilter, screenerMa, type FilterChip, type FilterContext, type FilterState } from '../pages/screenerFilters';
+import { activeChips, applyFilters, formatAmount, formatCap, qualityLabel, recentExcludedEps, epsAccelStatus, epsStreak, filterAvailability, gateTally, growthRecordFor, maDeviation, parseFilters, removeFilter, screenerMa, type FilterChip, type FilterContext, type FilterState } from '../pages/screenerFilters';
 import { screenerPeValue } from '../fundamentals/peFigures';
 import { formatMarketVolume, formatPercent, formatRatio } from '../ui/format';
 
@@ -41,6 +41,7 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
   if (chip.id === 'vr') return `較前一交易日成交量 ${number(metrics?.volVsPrev, ' 倍')}`;
   if (chip.id === 'vol') return `20 日平均成交量 ${formatMarketVolume(metrics?.volumeAvg20, context.market)}`;
   if (chip.id === 'amt') return `20 日平均成交金額 ${formatAmount(metrics?.turnover20, context.market)}`;
+  if (chip.id === 'cap') return `市值 ${formatCap(item.profile?.marketCap, context.market)}`;
   if (chip.id === 'atr') return `ATR% ${number(metrics?.atrPct, '%')}`;
   if (chip.id === 'rng') return `20 日區間寬度 ${number(metrics?.range20, '%')}`;
   if (chip.id === 'pe') {
