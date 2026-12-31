@@ -63,6 +63,7 @@ import type { CloudSyncState } from '../cloud/startDrawingSync';
 import { CandleReader } from '../ui/CandleReader';
 import { DEFAULT_MA_RETURN_MIN_PERCENT } from '../chart/MaReturnExcursions';
 import { ChartEngine } from '../chart/ChartEngine';
+import { indexTurnoverView, turnoverTimeframe, withIndexTurnover } from '../chart/indexTurnoverView';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import {
   type Quote,
@@ -139,7 +140,7 @@ import {
   type SymbolCatalogEntry,
 } from '../market-data/SymbolCatalog';
 import { getStockPeFigures, type PeFigures } from '../fundamentals/peFigures';
-import { sitePreferences, upDownColors } from './sitePreferences';
+import { restoresDividends, sitePreferences, upDownColors } from './sitePreferences';
 import { displayTicker, formatDateTime, formatHeaderChange, formatPercent, formatPe, formatPrice, toneClass } from '../ui/format';
 import type { ChartRequest } from './chartRequest';
 import { marketVolumeUnit } from '../ui/format';
@@ -310,8 +311,6 @@ export function App({
     [pe, setPe] = useState<{ symbol: string; price: number | null; day: string | null; figures: PeFigures } | null>(null),
     [quotes, setQuotes] = useState<Record<string, Quote>>({}),
     [eventsStatus, setEventsStatus] = useState('公司事件：模擬資料不提供'),
-    // Viewing only and never saved: a reload always starts from the traded prices.
-    [dividendView, setDividendView] = useState(false),
     [dividends, setDividends] = useState<{ symbol: string; count: number | null; login?: boolean } | null>(null),
     [sheet, setSheet] = useState<DockTab | null>(null),
     [watchlistDock, setWatchlistDock] = useState(false),
@@ -408,6 +407,10 @@ export function App({
   const market = getMarketProfile(symbol);
   const asset = worldAssetFor(symbol);
   const isIndex = isIndexSymbol(symbol);
+  // Display only: saved bars, alerts, cost and profit keep the traded prices.
+  const canRestoreDividends = !isIndex && !asset && providerId !== 'demo';
+  const dividendChoice = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get).dividends;
+  const dividendView = canRestoreDividends && restoresDividends(market.market, dividendChoice);
   const maReturnKey = `${symbol}:${tf}:${providerId}`;
   const [maReturnLimits, setMaReturnLimits] = useState<Record<string, number>>({});
   const maReturnMin = maReturnLimits[maReturnKey] ?? DEFAULT_MA_RETURN_MIN_PERCENT;
@@ -429,11 +432,6 @@ export function App({
   if (!visitedViews.has(stockView)) setVisitedViews(new Set([...visitedViews, stockView]));
   // A Taiwan bar and its average can use different units, which are shown on each value.
   const chartVolumeUnit = marketVolumeUnit(symbol);
-  const chartVolumeLabel = symbol === '^TWII' ? TWII_VOLUME_LABEL : '成交量';
-  // Phones print a plain 成交量 as 量; ^TWII's caveated label keeps its
-  // full text on both widths; its source note remains available on the label and value.
-  const volumeLabelMark = chartVolumeLabel === '成交量' ? 'short' : true;
-  const volumeLabelShort = symbol === '^TWII' ? TWII_VOLUME_LABEL : undefined;
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
@@ -838,7 +836,22 @@ export function App({
   const showStockForecast = forecastStock && !legacyTwRatio && stockForecast?.metric !== 'turnover';
   const indexTurnover = indexForecastActive && hasIndexTurnover(stockForecast) ? stockForecast : null;
   // Nights, holidays and readers without the live feed still get the exchange's own last full day.
-  const officialTurnover = useOfficialIndexTurnover(symbol, indexForecastActive && !indexTurnover);
+  const officialIndex = useOfficialIndexTurnover(symbol, indexForecastActive);
+  const officialTurnover = indexTurnover ? null : officialIndex.lastDay;
+  // Taiwan's two market indices are read by money traded. Only an unreadable file brings the source's own volume back.
+  const moneyBars = providerId === 'market' && isTurnoverIndex(symbol) && turnoverTimeframe(tf) && officialIndex.doc !== null;
+  const liveMoneyDate = indexTurnover?.date, liveMoney = indexTurnover?.currentCumVolume ?? null;
+  const turnoverView = useMemo(() => moneyBars ? indexTurnoverView(symbol, officialIndex.doc,
+    liveMoneyDate && liveMoney !== null ? { date: liveMoneyDate, amount: liveMoney } : null) : null,
+  [moneyBars, symbol, officialIndex.doc, liveMoneyDate, liveMoney]);
+  useEffect(() => { engine.current?.setIndexTurnover(turnoverView); }, [turnoverView, hasSeries]);
+  const referenceVolume = symbol === '^TWII' && !turnoverView;
+  const chartVolumeLabel = turnoverView ? '成交金額' : referenceVolume ? TWII_VOLUME_LABEL : '成交量';
+  // Phones print a plain 成交量 as 量; ^TWII's caveated label keeps its
+  // full text on both widths; its source note remains available on the label and value.
+  const volumeLabelMark = chartVolumeLabel === '成交量' ? 'short' : true;
+  const volumeLabelShort = turnoverView ? '金額' : referenceVolume ? TWII_VOLUME_LABEL : undefined;
+  const volumeLabelNote = turnoverView ? turnoverView.notice || undefined : referenceVolume ? TWII_SOURCE_VOLUME_NOTE : undefined;
   // Only the interactive forecast needs the compact 44px tab-row position; the old ratio is passive.
   const volumeInCompactTabs = mobile && !chartFocus.isFocused && !!onOpenFinancials && !isIndex && showStockForecast;
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
@@ -1039,7 +1052,10 @@ export function App({
     }
   }, [taiwanHeadline, chartContext, result, currentSeries]);
   const historyOnly = !!currentSeries && result?.realtime?.kind === 'fugle-history';
-  const chosenQuote = historyOnly ? barQuote : twStockQuote ? newestStockQuote(entryQuote?.quote, fallbackQuote, closeDue) : entryQuote?.quote ?? fallbackQuote;
+  // Yesterday's private candles have no quote of their own; the public close of that same day is their last price.
+  const historyDate = result?.realtime?.kind === 'fugle-history' ? result.realtime.date : null;
+  const historyClose = historyOnly ? barQuote ?? [entryQuote?.quote, fallbackQuote].find(q => q && calendarDate(q.asOf, market) === historyDate) ?? null : null;
+  const chosenQuote = historyOnly ? historyClose : twStockQuote ? newestStockQuote(entryQuote?.quote, fallbackQuote, closeDue) : entryQuote?.quote ?? fallbackQuote;
   const witnessedAuction = taiwanHeadline && result?.bars.at(-1)?.time && result.bars.at(-1)!.volume > 0
     ? { asOf: result.bars.at(-1)!.time } : null;
   const archivedStockClose = closeDue !== null && !atTaiwanClose(chosenQuote, closeDue) && !!chosenQuote
@@ -1284,15 +1300,7 @@ export function App({
     if (store.getSnapshot().app.activeSymbol !== symbol || store.symbol(symbol).preferences.timeframe !== tf) return;
     onStateChange?.(symbol, tf);
   }, [symbolReady, active, symbol, tf, onStateChange, store]);
-  /** Drawings are saved at traded prices, so using them returns the chart to those prices. */
-  const leaveDividendView = () => {
-    if (!dividendView) return;
-    engine.current?.setDividendView(false);
-    setDividendView(false);
-    setNotice('畫線使用實際成交價，已關閉「還原股利」。');
-  };
   const chooseTool = (next: ActiveTool) => {
-    if (next !== 'select') leaveDividendView();
     engine.current?.controller?.setTool(next);
     setTool(next);
     setSheet(null);
@@ -1323,7 +1331,6 @@ export function App({
     }
   };
   const pickDrawing = (id: string) => {
-    leaveDividendView();
     engine.current?.setSelection(id);
     setSelected(id);
   };
@@ -1334,7 +1341,7 @@ export function App({
   const selectedDrawing = activeDrawings.find((d) => d.id === selected);
   const measurement =
     selectedDrawing && engine.current?.controller && selectedDrawing.type.includes('range')
-      ? measurementValues(selectedDrawing, engine.current.controller.machine.projection)
+      ? measurementValues(engine.current.shownDrawing(selectedDrawing), engine.current.controller.machine.projection)
       : null;
   const history = store.history(symbol);
   const exportAll = async () => {
@@ -1406,8 +1413,8 @@ export function App({
       symbol={symbol}
       timeframe={tf}
       indicators={activeIndicators}
-      dividends={!isIndex && !asset && providerId !== 'demo' ? {
-        enabled: dividendView, onToggle: () => setDividendView(on => !on),
+      dividends={canRestoreDividends ? {
+        enabled: dividendView, onToggle: () => sitePreferences.setDividends(market.market, !dividendView),
         ...(dividends?.symbol === symbol ? { count: dividends.count, login: dividends.login } : {}),
       } : undefined}
       peHistory={pePaneSupported ? { enabled: pePaneEnabled && pePaneTimeframe(tf), supportedTimeframe: pePaneTimeframe(tf), onToggle: togglePePane } : undefined}
@@ -1432,7 +1439,7 @@ export function App({
   );
   const drawingPanel = (
     <DrawingPanel
-      drawings={activeDrawings}
+      drawings={activeDrawings.map(d => engine.current?.shownDrawing(d) ?? d)}
       selected={selected}
       onSelect={pickDrawing}
       onAction={drawingAction}
@@ -1590,8 +1597,8 @@ export function App({
       ) : panel === 'indicators' ? (
         <>
           {active && currentSeries && result && !chartError && !showMarketLogin && (
-            <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={result.bars}
-              market={result.market ?? market} precision={asset?.precision} />
+            <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={turnoverView ? withIndexTurnover(result, turnoverView, tf).bars : engine.current?.shownBars(result) ?? result.bars}
+              money={!!turnoverView} market={result.market ?? market} precision={asset?.precision} />
           )}
           {indicatorPanel}
         </>
@@ -1689,9 +1696,10 @@ export function App({
     ? displayedTaiwanQuote.badge : null;
   const closedQuoteLabel = !asset && !regularOpen && providerId !== 'demo'
     ? (staleStockClose || !archivedStockClose && quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
-  const dataStateLabel = historyOnly ? '歷史' : closedQuoteLabel ?? referenceBadge ?? (providerId === 'demo' ? '模擬'
+  const historyLabel = historyOnly && !(headerQuote && closedQuoteLabel);
+  const dataStateLabel = historyLabel ? '歷史' : closedQuoteLabel ?? referenceBadge ?? (providerId === 'demo' ? '模擬'
     : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲');
-  const compactQuoteState = historyOnly ? '歷史' : closedQuoteLabel ?? referenceBadge ?? (taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
+  const compactQuoteState = historyLabel ? '歷史' : closedQuoteLabel ?? referenceBadge ?? (taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
     : headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel);
   const compactQuoteBadge = pendingStockClose ? <span role="status" data-testid="stock-close-pending">收盤資料更新中…</span>
     : showTaiwanQuoteLoading ? '報價載入中…'
@@ -2243,7 +2251,8 @@ export function App({
                 <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
                 <div className="indicator-chips" ref={legendRef}>
                   {dividendView && currentSeries && dividends?.symbol === symbol && !!dividends.count && (
-                    <span className="dividend-view-tag" data-testid="dividend-view-tag">還原股利</span>
+                    <span className="dividend-view-tag" data-testid="dividend-view-tag"
+                      title="除息前的價格已依股利比例調整，和富途的前復權相同。可在「指標」裡關閉。">還原股利</span>
                   )}
                   {chartIndicators.map((i) => {
                     const repeatedPeriod =
@@ -2259,7 +2268,7 @@ export function App({
                         data-indicator-id={i.id}
                       >
                         <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' ? volumeLabelMark : undefined}
-                          title={i.type === 'Volume' && symbol === '^TWII' ? TWII_SOURCE_VOLUME_NOTE : undefined}
+                          title={i.type === 'Volume' ? volumeLabelNote : undefined}
                           data-short={i.type === 'Volume' ? volumeLabelShort : repeatedPeriod ? undefined : phoneAverageName(i.type, i.period)} style={{ color: i.color }}>
                           {i.type === 'Volume'
                             ? chartVolumeLabel
@@ -2285,7 +2294,7 @@ export function App({
                   )}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="legacy-volume-pair"><span className="indicator-name" data-indicator-volume-label={volumeLabelMark} data-short={volumeLabelShort} title={symbol === '^TWII' ? TWII_SOURCE_VOLUME_NOTE : undefined}>{chartVolumeLabel}</span>
+                      <span className="legacy-volume-pair"><span className="indicator-name" data-indicator-volume-label={volumeLabelMark} data-short={volumeLabelShort} title={volumeLabelNote}>{chartVolumeLabel}</span>
                         <span className="indicator-value" data-volume-value /></span>{' '}
                       <span className="indicator-average">
                         <span data-average-label>MA20</span>

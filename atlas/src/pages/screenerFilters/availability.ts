@@ -6,7 +6,7 @@ import type { GrowthFile, GrowthRecord } from '../../fundamentals/GrowthProvider
 import { peRiverPercentile } from '../../fundamentals/peRiverRank';
 import {
   VOLATILITY_FILTERS, recentExcludedEps, volatilityValue,
-  type FilterAvailability, type FilterContext, type TrendFlag, type VolatilityKey,
+  type FilterAvailability, type FilterContext, type FilterState, type TrendFlag, type VolatilityKey,
 } from './state';
 import { growthRecordFor, maDeviation, screenerMa } from './values';
 
@@ -132,6 +132,12 @@ export function trendFlagUnavailable(flag: TrendFlag, availability: FilterAvaila
   if (flag === 'a200') return availability.ma200;
   if (flag === 'stack') return availability.ma20 ?? availability.ma50 ?? availability.ma200;
   return availability.tr;
+}
+
+/** Only the full-market list carries market values; elsewhere the small-company condition would wrongly find nothing. */
+export function insiderMarketCapUnavailable(insider: FilterState['insider'], items: readonly GroupItem[]): string | null {
+  return insider === 'small' && items.length > 0 && !items.some(item => item.profile?.marketCap != null)
+    ? '這份名單沒有市值資料，請改用美股全市場' : null;
 }
 
 export function insiderBuysUnavailable(context: Pick<FilterContext, 'market' | 'insiderBuys'>): string | null {

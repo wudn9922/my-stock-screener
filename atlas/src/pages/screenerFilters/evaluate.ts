@@ -101,7 +101,7 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
     return quality == null || (state.fq === 'good' ? quality === 'good' : quality !== 'limited');
   });
   const insider = state.insider;
-  if (insider) tests.push(item => context.market === 'US' && item.status !== 'failed' && insiderConditionStatus(context.insiderBuys, item.symbol, insider) === true);
+  if (insider) tests.push(item => context.market === 'US' && item.status !== 'failed' && insiderConditionStatus(context.insiderBuys, item, insider) === true);
   if (state.fbuy) tests.push(item => context.market === 'TW' && item.status !== 'failed' && foreignSteadyStatus(context.foreignRanking, item) === true);
   if (state.kp) {
     const kp = state.kp;

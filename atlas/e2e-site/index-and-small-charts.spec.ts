@@ -5,7 +5,7 @@ import { indexCharts } from '../e2e-support/index-chart-fixture';
 import { settleLayout } from './layout';
 import { mockForecastCalendar, mockIndexTurnover } from './volume-forecast-fixture';
 import { archives } from './archive-fixture';
-import { buildReport, dailyBars, mockSite } from './mocks';
+import { buildReport, dailyBars, mockSite, yahooChart } from './mocks';
 
 const frames = (page: Page) => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
@@ -193,10 +193,10 @@ test('index MA chips are neutral only when their displayed percent rounds to zer
   await expect(chip(61)).toHaveClass('up');
 });
 
-test('TPEx intraday controls require a grant and a historical chart disappears on revocation', async ({page}) => {
+test('TPEx intraday controls require a grant and a historical chart disappears on revocation', async ({page}, info) => {
   await page.clock.install({ time:new Date('2026-10-08T00:30:00Z') });
   await indexCharts(page);
-  let granted = true, offline = false, failedChecks = 0, chartReads = 0;
+  let close = 0, granted = true, offline = false, failedChecks = 0, chartReads = 0;
   const start = Date.parse('2026-10-07T01:00:00Z')/1000;
   const timestamp = Array.from({length:54},(_,i)=>start+300*i);
   const values = timestamp.map((_,i)=>290+i/100);
@@ -207,7 +207,18 @@ test('TPEx intraday controls require a grant and a historical chart disappears o
     if (params.get('accessOnly')==='1') return route.fulfill(granted
       ? {json:{symbol:'^TWOII',version:1,authorized:true}} : {status:403,json:{status:'unavailable'}});
     if (params.has('volumeProfile')) return route.fulfill({status:503,json:{status:'unavailable',reason:'outside-session'}});
-    if (!params.has('twRealtime')) return route.fallback();
+    if (!params.has('twRealtime')) {
+      // The public daily source stops at the same day as the historical candles.
+      const daily = yahooChart('^TWOII', '1d'), row = daily.chart.result[0]!, quote = row.indicators.quote[0]!;
+      const days = row.timestamp.filter(time => time < Date.parse('2026-10-07T16:00:00Z') / 1000).length;
+      row.timestamp.length = days;
+      for (const field of ['open', 'high', 'low', 'close', 'volume'] as const) quote[field].length = days;
+      row.meta.regularMarketTime = Date.parse('2026-10-07T05:30:00Z') / 1000;
+      row.meta.regularMarketPrice = quote.close[days - 1]!;
+      row.meta.chartPreviousClose = quote.close[days - 2]!;
+      close = quote.close[days - 1]!;
+      return route.fulfill({ json: daily });
+    }
     chartReads++;
     return route.fulfill({json:{chart:{result:[{meta:{symbol:'^TWOII',instrumentType:'INDEX',currency:'TWD',
       exchangeTimezoneName:'Asia/Taipei',dataGranularity:'5m',atlasRealtime:'fugle-history',atlasLastTradingDate:'2026-10-07'},
@@ -219,6 +230,11 @@ test('TPEx intraday controls require a grant and a historical chart disappears o
   await expect(page.getByTestId('tw-candle-coverage')).toContainText('最後交易日 2026-10-07');
   await expect(page.getByTestId('tw-candle-coverage')).not.toContainText('即時');
   await expect(page.getByTestId('stock-volume-forecast')).toHaveCount(0);
+  // The candles bring no quote: the public close of the same day stays in the header.
+  expect(close).toBeGreaterThan(0);
+  await expect(page.getByTestId('header-quote')).toContainText(close.toFixed(2));
+  await expect(page.getByTestId('chart-data-state')).toHaveText(/收盤價|最近報價/);
+  await page.screenshot({ path: info.outputPath('otc-history.png') });
   // Coming back with no connection is not a refusal: the chart and its saved timeframe stay.
   offline=true;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
@@ -296,3 +312,41 @@ test('after midnight an index keeps the last official full-day amount, in one li
   await page.getByRole('button', { name: '週期 5m', exact: true }).click();
   await expect(chip).toContainText('10/08 成交 5,500億');
 });
+
+for (const [symbol, venue, id, provider] of [['^TWII', 'twse', '11672', '臺灣證券交易所'], ['^TWOII', 'tpex', '17248', '證券櫃檯買賣中心']] as const) {
+  test(`${symbol} draws the exchange's daily money under its candles, in 億`, async ({ page, isMobile }, info) => {
+    if (isMobile) await page.setViewportSize({ width: 390, height: 844 });
+    await page.clock.install({ time: new Date('2026-10-08T16:30:00Z') });
+    await indexCharts(page);
+    await mockForecastCalendar(page);
+    const base = venue === 'twse' ? 480e9 : 120e9, rows: object[] = [];
+    for (let day = Date.parse('2024-01-01T00:00:00Z'); day <= Date.parse('2026-10-08T00:00:00Z'); day += 86_400_000) {
+      if ([0, 6].includes(new Date(day).getUTCDay())) continue;
+      rows.push({ date: new Date(day).toISOString().slice(0, 10), turnoverTwd: Math.round(base * (1 + (rows.length * 7 % 11 - 5) / 20)), shares: 7e9,
+        officialClose: '39075.91', source: venue, fetchedAt: '2026-10-08T15:41:00Z' });
+    }
+    await page.route(`**/report/index-turnover/${venue}.json`, route => route.fulfill({ json: {
+      version: 1, symbol, unit: 'TWD', shareUnit: 'shares', firstCheckedSession: '2026-10-08', generatedAt: '2026-10-08T15:41:00Z', asOf: '2026-10-08',
+      source: { provider, publisher: '金融監督管理委員會證券期貨局', dataset: '每日市場成交資訊', datasetUrl: 'https://data.gov.tw/dataset/' + id,
+        license: '政府資料開放授權條款第1版', licenseUrl: 'https://data.gov.tw/license', notice: '依政府資料開放授權條款第1版釋出。' },
+      rows, pending: {},
+    } }));
+    await page.goto('./?page=chart&symbol=' + encodeURIComponent(symbol) + '&tf=1D');
+    const legend = page.locator('.chart-stage .chart-plot-frame > .chart-overlay');
+    const value = legend.locator('[data-volume-value]'), average = legend.locator('[data-volume-average]');
+    for (const tf of ['1D', '1W', '1M']) {
+      if (tf !== '1D') await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
+      await expect(legend.locator('[data-indicator-volume-label]')).toHaveText('成交金額');
+      await expect(value).toHaveText(/^[\d,.]+[億兆]元$/);
+      await expect(value).toHaveAttribute('title', /政府資料開放授權條款/);
+      if (tf !== '1M') await expect(average).toHaveText(/^[\d,.]+[億兆]元$/);
+      await settleLayout(page);
+      if (isMobile && tf === '1D') expect((await legend.boundingBox())!.height, 'two phone rows').toBeLessThan(36);
+      await page.screenshot({ path: info.outputPath(`money-${venue}-${tf}.png`) });
+    }
+    if (venue === 'tpex') return; // its short intervals need a permission this reader lacks
+    // Five-minute bars keep their own source.
+    await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+    await expect(legend.locator('[data-indicator-volume-label]')).not.toHaveText('成交金額');
+  });
+}

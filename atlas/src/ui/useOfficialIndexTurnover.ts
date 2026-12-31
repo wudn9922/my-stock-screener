@@ -25,18 +25,28 @@ export function officialDayTurnover(doc: OfficialIndexTurnover | null, today: st
   return { date: last.date, amount: last.turnoverTwd, previous, notice: doc.source.notice, datasetUrl: doc.source.datasetUrl };
 }
 
-/** Public daily money for an index whose live five-minute amount is not available (night, holiday, no permission). */
-export function useOfficialIndexTurnover(symbol: string, enabled: boolean): OfficialDayTurnover | null {
+export interface OfficialIndexRead {
+  /** undefined while it loads, null when the file cannot be read. */
+  doc: OfficialIndexTurnover | null | undefined;
+  lastDay: OfficialDayTurnover | null;
+}
+
+/** An index's public daily money: every published day for the chart, and the last full day for its label. */
+export function useOfficialIndexTurnover(symbol: string, enabled: boolean): OfficialIndexRead {
   const day = sessionDate(Date.now() / 1000, getMarketProfile(symbol));
   const key = symbol + '|' + day;
-  const [read, setRead] = useState<{ key: string; value: OfficialDayTurnover | null }>();
+  const [read, setRead] = useState<OfficialIndexRead & { key: string }>();
   const active = enabled && isTurnoverIndex(symbol);
   useEffect(() => {
     if (!active) return;
     const abort = new AbortController();
-    void Promise.all([loadOfficialIndexTurnover(symbol as '^TWII' | '^TWOII', abort.signal), marketCalendar.ensure(Date.now())])
-      .then(([doc]) => { if (!abort.signal.aborted) setRead({ key, value: officialDayTurnover(doc, day) }); }, () => {});
+    void loadOfficialIndexTurnover(symbol as '^TWII' | '^TWOII', abort.signal).then(async doc => {
+      if (abort.signal.aborted) return;
+      setRead({ key, doc, lastDay: null });
+      await marketCalendar.ensure(Date.now());
+      if (!abort.signal.aborted) setRead({ key, doc, lastDay: officialDayTurnover(doc, day) });
+    }).catch(() => undefined);
     return () => abort.abort();
   }, [active, symbol, day, key]);
-  return active && read?.key === key ? read.value : null;
+  return read?.key === key ? read : { doc: undefined, lastDay: null };
 }
