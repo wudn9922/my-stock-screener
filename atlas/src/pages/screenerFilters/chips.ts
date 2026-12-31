@@ -4,7 +4,7 @@ import { INSIDER_CONDITION_LABELS } from '../../report/insiderBuys';
 import { formatMarketVolume, formatMarketVolumeDetail } from '../../ui/format';
 import { trendFlagUnavailable } from './availability';
 import {
-  SHARE_DEFAULT, TREND_FLAGS, TREND_LABELS, VOLATILITY_FILTERS, formatAmount, formatNumber, hasEpsCondition,
+  SHARE_DEFAULT, TREND_FLAGS, TREND_LABELS, VOLATILITY_FILTERS, formatAmount, formatCap, formatNumber, hasEpsCondition,
   volatilityFilterByKey, type FilterAvailability, type FilterKey, type FilterRange, type FilterState, type GrowthGate,
   type TrendFlag, type YearGate,
 } from './state';
@@ -94,6 +94,7 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
   });
   if (state.dayVol != null) chips.push({ id: 'dayVol', key: 'dayVol', label: `最新日 K 成交量 ≥${formatMarketVolume(state.dayVol, market)}` });
   if (state.amt != null) chips.push({ id: 'amt', key: 'amt', label: `20 日均額 ≥${formatAmount(state.amt, market)}` });
+  if (state.cap != null) chips.push({ id: 'cap', key: 'cap', label: `市值 ≥${formatCap(state.cap, market)}` });
   if (state.insider) chips.push({ id: 'insider', key: 'insider', label: INSIDER_CONDITION_LABELS[state.insider] });
   if (state.fbuy) chips.push({ id: 'fbuy', key: 'fbuy', label: FOREIGN_STEADY_LABEL });
   if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：良好或未知' : '財報品質：排除有限' });
@@ -147,7 +148,7 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
     } else next[id] = null;
   } else if (id === 'chg' || id === 'ema20' || id === 'epss' || id === 'pe' || id === 'per') next[id] = null;
   else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol') next[id] = null;
-  else if (id === 'amt' || id === 'dayVol' || id === 'fq' || id === 'kp') next[id] = null;
+  else if (id === 'amt' || id === 'cap' || id === 'dayVol' || id === 'fq' || id === 'kp') next[id] = null;
   else if (id === 'insider') next.insider = null;
   else if (id === 'fqeps' || id === 'fbuy') next[id] = false;
   else if (id === 'mrev' || id === 'mrev3') next[id] = null;
