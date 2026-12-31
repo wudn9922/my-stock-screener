@@ -94,11 +94,13 @@ FOREIGN_HISTORY_DAYS = 120
 TPEX_FOREIGN_SHARES_URL = "https://www.tpex.org.tw/openapi/v1/tpex_3insti_qfii"
 MAX_SAFE_SHARES = 2**53 - 1
 TPEX_SHARES_BACKFILL_PER_RUN = 8  # Bounded free public Historical QFII reads per ordinary run.
+FOREIGN_REFILL_PER_RUN = 10  # Older sessions re-read per market and run for stocks that joined the list later.
 TPEX_SHARES_HISTORY_DAYS = 160  # Cover Atlas's default 150 daily candles plus a small margin.
 TPEX_SHARES_MAX_CALENDAR_DAYS = 280  # Bound the older-session search without adding jobs.
 HOLDER_HISTORY_WEEKS = 53  # 52-week delta needs the baseline plus 52 observations
 # 單日或單次下載解析出的股票數，至少要涵蓋名單中該市場股票的這個比例，否則視為格式或內容有問題
 MIN_COVERAGE = 0.5
+REFILL_COVERAGE = 0.95  # An older session with fewer stocks than this share of the latest one is read again.
 # 最終輸出至少要有名單的這個比例的個股有資料
 MIN_STOCK_RATIO = 0.3
 # 一天內被剔除的異常列（比率超出 0–100 等）超過這個比例就整天不採用
@@ -802,6 +804,15 @@ def weekday_targets(today: date, lookback_days: int, existing: list[str]):
     return days
 
 
+def refill_targets(history):
+    """已在日期軸上、但很多股票沒有值的交易日（那天之後才加入名單），新→舊，每次最多補 FOREIGN_REFILL_PER_RUN 天。"""
+    count = Counter(day for per_day in history.values.values() for day in per_day)
+    if not history.dates:
+        return []
+    enough = REFILL_COVERAGE * count[history.dates[-1]]
+    return [date.fromisoformat(day) for day in reversed(history.dates) if count[day] < enough][:FOREIGN_REFILL_PER_RUN]
+
+
 # ---------------------------------------------------------------- 抓取層 ----------------------------------------------------------------
 
 
@@ -1093,6 +1104,21 @@ def update_foreign(history: History, endpoints, fetch, targets, member_codes, lo
     elif outcome.errors:
         outcome.message = "部分日期抓取失敗"
     return outcome
+
+
+def refill_foreign(history: History, endpoints, fetch, member_codes) -> list[str]:
+    """名單後來才加入的股票沒有先前的持股：重讀那些交易日，只填空白，不改已有的值，也不新增日期。"""
+    known = set(history.dates)
+    read = History()
+    update_foreign(read, endpoints, fetch, refill_targets(history), member_codes)
+    filled = set()
+    for code, per_day in read.values.items():
+        for day, value in per_day.items():
+            own = history.values.setdefault(code, {})
+            if day in known and day not in own:
+                own[day] = value
+                filled.add(day)
+    return sorted(filled)
 
 
 def update_holders(history: History, fetch, wanted_codes, url=TDCC_URL, log=print, distributions=None) -> Outcome:
@@ -1388,6 +1414,10 @@ def run(args, fetch=None, now=None, env=None) -> int:
                 outcomes[key] = Outcome("ok", "名單內沒有這個市場的股票")
             else:
                 outcomes[key] = update_foreign(foreign[key], endpoints, fetch, targets, members[key])
+                if not outcomes[key].errors:
+                    refilled = refill_foreign(foreign[key], endpoints, fetch, members[key])
+                    if refilled:
+                        outcomes[key].notes.append(f"補上後來加入名單的股票在 {refilled[0]}～{refilled[-1]} 的 {len(refilled)} 個交易日")
         except Exception as exc:  # noqa: BLE001 - 單一來源的任何錯誤都不能拖垮其他來源
             unexpected_errors.append(exc)
             outcomes[key] = Outcome("stale" if foreign[key].dates else "unavailable", "本次更新發生例外", errors=[f"{type(exc).__name__}: {exc}"])

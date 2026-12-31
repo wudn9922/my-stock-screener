@@ -134,6 +134,10 @@ export function parseFilters(value: string | null | undefined): FilterState {
       state.insider = parts.length === 1 && parts[0] === '1' ? 'cluster' : parts.length === 1 && parts[0] === '2' ? 'buy' : null;
       continue;
     }
+    if (key === 'fb') {
+      state.fbuy = parts.length === 1 && parts[0] === '13';
+      continue;
+    }
     if (key === 'kp' && parts.length <= 2) {
       const names = new Set((parts[0] ?? '').split(','));
       const kinds = CHART_PATTERNS.filter(kind => names.has(kind));
@@ -227,6 +231,7 @@ export function serializeFilters(state: FilterState): string {
   if (state.dayVol != null) tokens.push(`dayvol:${state.dayVol}`);
   if (state.amt != null) tokens.push(`amt:${state.amt}`);
   if (state.insider) tokens.push(state.insider === 'cluster' ? 'ib:1' : 'ib:2');
+  if (state.fbuy) tokens.push('fb:13');
   if (state.fq) tokens.push(`fq:${state.fq}`);
   if (state.fqeps) tokens.push('fqeps:1');
   for (const { key } of VOLATILITY_FILTERS) {

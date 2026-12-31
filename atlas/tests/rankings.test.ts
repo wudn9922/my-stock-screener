@@ -4,11 +4,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { applyFilters, parseFilters, serializeFilters } from '../src/pages/screenerFilters';
-import { parseForeignRanking, rankForeign, loadForeignRanking } from '../src/report/foreignRanking';
+import { activeChips, applyFilters, filterAvailability, parseFilters, removeFilter, serializeFilters } from '../src/pages/screenerFilters';
+import { foreignSteadyNotice, foreignSteadyPill, parseForeignRanking, rankForeign, loadForeignRanking } from '../src/report/foreignRanking';
 import { isInsiderManager, parseInsiderBuys } from '../src/report/insiderBuys';
 import { holderName, insiderRoles, rankInsiders } from '../src/report/insiderRanking';
 import { groupItemSchema, type GroupItem } from '../src/report/schema';
+import { createWatchlist, evaluateWatchlist } from '../src/watchlists/model';
 
 const item = (symbol: string, marketCap: number | null, metrics: Record<string, number>): GroupItem => ({
   ...groupItemSchema.parse({ symbol, name: symbol, status: 'matched', close: 10, changePct: 0, metrics: { turnover20: 1e9, ...metrics } }),
@@ -16,8 +17,8 @@ const item = (symbol: string, marketCap: number | null, metrics: Record<string, 
 });
 
 /** The file as the real writer that Pages assembly runs makes it. */
-function written(stocks: Record<string, (number | null)[]>) {
-  const axis = Array.from({ length: 64 }, (_, day) => new Date(Date.UTC(2026, 6, 1 + day)).toISOString().slice(0, 10));
+function written(stocks: Record<string, (number | null)[]>, sessions = 64) {
+  const axis = Array.from({ length: sessions }, (_, day) => new Date(Date.UTC(2026, 6, 1 + day)).toISOString().slice(0, 10));
   const folder = mkdtempSync(join(tmpdir(), 'rankings-'));
   try {
     writeFileSync(join(folder, 'tw-chips.json'), JSON.stringify({
@@ -69,6 +70,53 @@ describe('foreign ranking', () => {
     expect(await loadForeignRanking(answer(null, 404))).toEqual({ status: 'missing' });
     expect(await loadForeignRanking(answer({ version: 2 }))).toEqual({ status: 'error' });
     expect(await loadForeignRanking(answer(file))).toEqual({ status: 'ok', file });
+  });
+});
+
+describe('Taiwan foreign 13-week steady buying filter', () => {
+  const days = 100;
+  // The same three points gained steadily, and all in one step near the end.
+  const step = ramp(20, 0, days).map((value, at) => value + (at > 95 ? 3 : 0));
+  const file = written({
+    '9933.TW': ramp(20, 0.03, days), '1101.TW': ramp(20, 0.03, days), '2330.TW': ramp(70, 0.01, days), '2317.TW': step,
+    '2303.TW': ramp(40, -0.03, days), '2308.TW': [...Array<null>(30).fill(null), ...ramp(10, 0.05, 70)],
+  }, days)!;
+  const items = ['9933.TW', '1101.TW', '2330.TW', '2317.TW', '2303.TW', '2308.TW', '8299.TW']
+    .map(symbol => item(symbol, 1e9, symbol === '1101.TW' ? { turnover20: 19e6 } : {}));
+  const steady = parseFilters('fb:13');
+  const symbols = (rows: readonly { symbol: string }[]) => rows.map(row => row.symbol);
+
+  it('keeps only liquid stocks that rose far enough and along a line', () => {
+    expect(file.stocks['2317.TW']!.steady![0]).toBe(3);
+    expect(symbols(applyFilters(items, steady, { market: 'TW', foreignRanking: file }))).toEqual(['9933.TW']);
+    expect(serializeFilters(steady)).toBe('fb:13');
+    expect(activeChips(steady).map(chip => chip.label)).toEqual(['外資 13 週穩定買進']);
+    expect(serializeFilters(removeFilter(steady, 'fbuy'))).toBe('');
+    expect(parseFilters('fb:26').fbuy).toBe(false);
+    expect(foreignSteadyPill(file, '9933.TW')?.text).toMatch(/^外資 \+2\.\d\d 點$/);
+  });
+
+  it('says which stocks cannot be judged, and blocks without figures instead of showing an unfiltered list', () => {
+    expect(foreignSteadyNotice(file)).toContain('1 檔未滿 13 週');
+    const older = parseForeignRanking({ ...file, stocks: Object.fromEntries(Object.entries(file.stocks).map(([symbol, { steady: _, ...rest }]) => [symbol, rest])) });
+    for (const [context, reason] of [
+      [{ market: 'TW', foreignRanking: undefined }, '載入中'], [{ market: 'TW', foreignRanking: null }, '無法取得'],
+      [{ market: 'TW', foreignRanking: older }, '不滿 13 週'], [{ market: 'US', foreignRanking: file }, '僅適用台股'],
+    ] as const) {
+      expect(filterAvailability(items, context).fbuy).toContain(reason);
+      expect(applyFilters(items, steady, context)).toEqual([]);
+    }
+    expect(filterAvailability(items, { market: 'TW', foreignRanking: file }).fbuy).toBeNull();
+  });
+
+  it('keeps a saved-list member without 13 weeks of figures while the others still move', () => {
+    const list = createWatchlist({ name: '外資', market: 'TW', group: 'tw_all', filters: 'fb:13' });
+    const members = (previous: string[], foreignRanking: typeof file | null) => symbols(evaluateWatchlist(
+      { ...list, lastViewed: { date: '2026-10-08', members: previous.map(symbol => ({ symbol, name: symbol })) } },
+      items, null, undefined, undefined, undefined, undefined, undefined, undefined, foreignRanking));
+    expect(members([], file)).toEqual(['9933.TW']);
+    expect(members(['2308.TW', '2303.TW'], file)).toEqual(['9933.TW', '2308.TW']);
+    expect(() => members([], null)).toThrow('無法取得');
   });
 });
 

@@ -153,7 +153,7 @@ export function FilterSheet(props: FilterSheetProps) {
   const marketName = market === 'US' ? '美股' : '台股';
   const draftChips = activeChips(draft, availability, market, props.hasFixedMAs);
   const fundamentalCount = draftChips.filter((chip) => ['pe', 'per', 'eps', 'epsY', 'rev', 'revY', 'epss', 'accel', 'accelY', 'fq', 'fqeps', 'mrev', 'mrev3'].includes(chip.key)).length;
-  const chipCount = draftChips.filter((chip) => chip.key === 'insider').length;
+  const chipCount = draftChips.filter((chip) => chip.key === 'insider' || chip.key === 'fbuy').length;
   const section = { market, availability, draft, update, termEditor };
 
   return createPortal(
@@ -193,8 +193,7 @@ export function FilterSheet(props: FilterSheetProps) {
           {([
             ['all', '全部條件', Layers3, draftChips.length],
             ['technical', '行情與技術', BarChart3, draftChips.length - fundamentalCount - chipCount],
-            // Insider purchases are the only condition here so far, and only US filings are read.
-            ...(market === 'US' ? [['chips', '籌碼', Users, chipCount] as const] : []),
+            ['chips', '籌碼', Users, chipCount],
             ['fundamental', '基本面', SlidersHorizontal, fundamentalCount],
           ] as const).map(([key, label, Icon, selected]) => <button key={key} type="button" aria-pressed={category === key} onClick={() => setCategory(key)}><Icon size={16} />{label}{selected > 0 && <span>{selected}</span>}</button>)}
         </nav>
@@ -219,9 +218,9 @@ export function FilterSheet(props: FilterSheetProps) {
               amountText={amountText} setAmountText={setAmountText} amountInvalid={amountInvalid}
             />
           </div>
-          {market === 'US' && <div hidden={category !== 'all' && category !== 'chips'}>
-            <ChipSections {...section} insiderNotice={props.insiderNotice} />
-          </div>}
+          <div hidden={category !== 'all' && category !== 'chips'}>
+            <ChipSections {...section} insiderNotice={props.insiderNotice} foreignNotice={props.foreignNotice} />
+          </div>
           <div hidden={category !== 'all' && category !== 'fundamental'}>
             <FundamentalSections
               {...section}

@@ -131,12 +131,12 @@ test('world lists recheck the published snapshot and retain only a dated verifie
   const wti = page.getByRole('button', { name: /WTI 原油/ });
   const refresh = page.getByRole('button', { name: '重新讀取快照' });
   await expect(wti).toContainText('99.47');
-  await expect(wti).toContainText('資料日 2026-10-22');
+  await expect(wti).toContainText('資料日 2026/10/22');
   await expect(wti).not.toContainText('資料較舊');
   mode = 'mismatch';
   await refresh.click();
   await expect(wti).toContainText('沿用上次報價');
-  await expect(wti).toContainText('資料日 2026-10-22');
+  await expect(wti).toContainText('資料日 2026/10/22');
   await expect(wti).not.toContainText('101.25');
   mode = 'offline';
   await refresh.click();
@@ -148,7 +148,7 @@ test('world lists recheck the published snapshot and retain only a dated verifie
   mode = 'updated';
   await nav.getByRole('button', { name: '市場', exact: true }).click();
   await expect(wti).toContainText('101.25');
-  await expect(wti).toContainText('資料日 2026-10-23');
+  await expect(wti).toContainText('資料日 2026/10/23');
   await expect(wti).not.toContainText('沿用');
   await page.getByRole('button', { name: /連續看全部圖表/ }).click();
   const chart = page.locator('.world-candle-card').first();
@@ -187,7 +187,7 @@ test('a missing asset uses the displayed manifest rather than silently fetching 
   const refresh = page.getByRole('button', { name: '重新讀取快照' });
   await refresh.click();
   await expect(wti).toContainText('沿用上次報價');
-  await expect(wti).toContainText('資料日 2026-10-22');
+  await expect(wti).toContainText('資料日 2026/10/22');
   await expect(wti).not.toContainText('101.25');
   expect(manifestReads).toBe(2);
   await refresh.click();

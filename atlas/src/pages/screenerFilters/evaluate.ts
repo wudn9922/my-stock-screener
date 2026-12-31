@@ -1,4 +1,5 @@
 import { matchingPatterns } from '../../report/chartPatterns';
+import { foreignSteadyStatus } from '../../report/foreignRanking';
 import { insiderConditionStatus } from '../../report/insiderBuys';
 import { monthlyYoYs } from '../../report/monthlyRevenue';
 import type { GroupItem } from '../../report/schema';
@@ -100,6 +101,7 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
   });
   const insider = state.insider;
   if (insider) tests.push(item => context.market === 'US' && item.status !== 'failed' && insiderConditionStatus(context.insiderBuys, item.symbol, insider) === true);
+  if (state.fbuy) tests.push(item => context.market === 'TW' && item.status !== 'failed' && foreignSteadyStatus(context.foreignRanking, item) === true);
   if (state.kp) {
     const kp = state.kp;
     tests.push(item => item.status !== 'failed' && matchingPatterns(context.chartPatterns, context.market, item.symbol, kp).length > 0);

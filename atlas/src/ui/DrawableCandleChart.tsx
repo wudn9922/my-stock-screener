@@ -47,6 +47,12 @@ function drawableStudies(mode: PriceStudies, state: SymbolState, timeframe: Time
     : mode ? state.indicators : [];
 }
 
+/** The research instrument owns its date punctuation, not its trading timezone. */
+export function lastDrawableDay(identity: string, seconds: number, timeZone: string): string {
+  const day = new Intl.DateTimeFormat("sv-SE", { timeZone }).format(new Date(seconds * 1000));
+  return identity.startsWith("world:") ? day.replaceAll("-", "/") : day;
+}
+
 export function DrawableCandleChart({
   identity,
   renderWorkspace,
@@ -292,9 +298,7 @@ export function DrawableCandleChart({
   const status = <p className="source-note">
     {source} · {unit} · {shown.length} 根K線 · 最後日K{" "}
     {bars.at(-1)
-      ? new Intl.DateTimeFormat("sv-SE", {
-          timeZone: marketSymbol ? market.timezone : "UTC",
-        }).format(new Date(bars.at(-1)!.time * 1000))
+      ? lastDrawableDay(identity, bars.at(-1)!.time, marketSymbol ? market.timezone : "UTC")
       : "—"}{" "}
     · 畫線
     {!canPersist() ? '僅本次瀏覽暫存' : state.storageError
