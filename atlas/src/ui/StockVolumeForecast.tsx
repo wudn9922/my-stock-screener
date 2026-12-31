@@ -24,6 +24,12 @@ function headline(f: VolumeForecast, symbol: string) {
     : f.currentCumVolume !== null ? `累計 ${quantity(f.currentCumVolume, symbol)}` : '收盤量暫不估算');
 }
 
+/** The phone header has room for one small line; the notes stay complete in the tooltip and in alerts. */
+function chipNotes(f: VolumeForecast, symbol: string): string[] {
+  const notes = volumeNotes(f, symbol);
+  return notes.length > 1 && f.status === 'ok' ? [`量少，至 ${f.timeKey}`] : notes;
+}
+
 /** Rows the 價量 page keeps in view; the others wait behind 「更多數字」. The headline already gives the change. */
 const LEAD_ROWS = /^(預估全日量|實際收盤量|今日實際累計量|20 日同期量比)$/;
 
@@ -60,7 +66,7 @@ function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast
     {!skip && f.activeBarRatio !== null && <p className="forecast-note">成交格密度＝有成交的已驗證時段／應有時段；沒有成交的時段以 0 計，無法確認的不計。</p>}
   </>;
   const caution = <>
-    {f.lowDensityWarning && !skip && <p className="forecast-note">{settled ? '平日成交量少或時段稀疏。' : '平日成交量少或時段稀疏，估量僅供參考。'}</p>}
+    {f.lowDensityWarning && !skip && <p className="forecast-note">{settled || f.status !== 'ok' && f.status !== 'early_noise' ? '平日成交量少或時段稀疏。' : '平日成交量少或時段稀疏，估量僅供參考。'}</p>}
     {f.infoBadge && <p className="forecast-note">{f.infoBadge}</p>}
   </>;
   const origin = source && <p className="forecast-source">{source}。僅加總已完成的正式盤 5 分 K，不混用日 K 成交量。</p>;
@@ -116,7 +122,7 @@ export function StockVolumeForecastChip({ symbol, forecast: f, dailyClose }: For
       onClick={() => setMode(m => m === 'pinned' ? 'closed' : 'pinned')}>
       <span className="stock-volume-chip-label">
         <span className="stock-volume-chip-copy">
-          {fallback ? dailyText : f && <>{headline(f, symbol)}{volumeNotes(f, symbol).map(note => <Fragment key={note}> <small>{note}</small></Fragment>)}</>}
+          {fallback ? dailyText : f && <>{headline(f, symbol)}{chipNotes(f, symbol).map(note => <Fragment key={note}> <small>{note}</small></Fragment>)}</>}
         </span>
         <span aria-hidden="true">ⓘ</span>
       </span>
