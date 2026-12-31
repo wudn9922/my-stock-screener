@@ -1248,7 +1248,9 @@ def _apply_operations(archive, payload, now, audit):
             )
             if (verified != proof or _read_rows(io.StringIO(body.decode()),path,strict=True) != tail):
                 raise ValueError("US revision proof does not authorize this prefix and tail")
-            result = put_symbol(archive,symbol,tail,"daily",_audit=audit,_conflicts=audit.conflicts)
+            mode = "backfill" if proof.get("version") == us_revision.GAP_PROOF else "daily"
+            result = put_symbol(archive,symbol,tail,mode,fetched_at=stamp.isoformat(),
+                                _audit=audit,_conflicts=audit.conflicts,_events=audit.events)
             if result != {"added":len(tail),"corrected":0,"conflicts":0,"blocked":False}:
                 raise ValueError("US revision did not append the exact authorized tail")
             audit.events.append(event)

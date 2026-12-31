@@ -80,7 +80,7 @@ US_REVISION_DETAILS = {
     "legacy-ohl": {LEGACY_US_OHL},
     "close-mismatch": {"close-mismatch", "retained-overlap-not-identical"},
     "invalid-row": {"invalid-source-row", "invalid-archive-row", "malformed-source-row"},
-    "history-gap": {"archive-session-gap", "tail-session-gap", "source-missing-retained-session",
+    "history-gap": {"archive-session-gap", "tail-session-gap", "source-missing-retained-session", "unverified-interior-gap",
                     "archive-session-mismatch", "session-coverage-incomplete", "no-completed-new-sessions"},
     "split-evidence": {"split-in-range", "missing-split-evidence", "unexplained-price-gap"},
     "source-evidence": {"missing-source-evidence", "source-identity-mismatch", "missing-session-evidence",

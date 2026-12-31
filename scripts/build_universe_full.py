@@ -54,7 +54,7 @@ import kline_integrity as kline  # noqa: E402
 import kline_instruments as instruments  # noqa: E402
 import market_sessions as sessions  # noqa: E402
 import kline_archive_hold_diagnostics as hold_diag  # noqa: E402
-from market_holds import AdjustmentHold, archive_blocks, retired_guard_recheck, US_REVISION_RECHECK  # noqa: E402
+from market_holds import AdjustmentHold, archive_blocks, revision_detail, retired_guard_recheck, US_REVISION_RECHECK  # noqa: E402
 
 TWSE_COMPANIES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
 TPEX_COMPANIES_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"
@@ -915,6 +915,22 @@ class Run:
                 reasons = ({"us-source-revision"} if market == "US"
                            else {"inconsistent-history", "incomplete-history"})
                 candidates = []
+                # A new completed quote can trigger a bounded re-observation even
+                # during a per-symbol *quality* cooldown. It is a queue hint, never
+                # a candle or permission to clear a hold. No transport retry bypass.
+                if market == "US" and completed_us:
+                    for sym, entry in held.items():
+                        bar = (snapshot.get("bars") or {}).get(sym) or {}
+                        if (entry.get("archiveAdjustmentBlockReason") != "us-source-revision"
+                                or not recovery.quality_recheck(entry, latest, bar)
+                                or sym in orphan_candidates or entry.get(us_revision.STATE_KEY)
+                                or entry.get(us_revision.MARK)
+                                or (Path(self.cache_dir) / "archive-adjustments" / (sym + ".json")).exists()):
+                            continue
+                        review_pool.add(sym)
+                        last = block_age.parsed_stamp(entry.get(recovery.ATTEMPT))
+                        started = block_age.parsed_stamp(entry.get(block_age.BLOCKED_AT))
+                        candidates.append((last or started or self.now, sym))
                 for _, sym, started in aged:
                     entry = held[sym]
                     if ((entry.get("archiveAdjustmentBlockReason") in reasons or recovery.ATTEMPT in entry)
@@ -925,7 +941,7 @@ class Run:
                         last = block_age.parsed_stamp(entry.get(recovery.ATTEMPT))
                         if (sym in self.long_held and not last) or uc.can_retry(entry, self.today):
                             candidates.append((last or started, sym))
-                self.tail_reviews.update(sym for _, sym in sorted(candidates)[:recovery.LIMIT[market]])
+                self.tail_reviews.update(list(dict.fromkeys(sym for _, sym in sorted(candidates)))[:recovery.LIMIT[market]])
             order = sorted(listing)
 
             if market == "US":
@@ -1324,12 +1340,19 @@ class Run:
             accepted = list(fresh.values())
             try:
                 if us_equity:
+                    witness = entry.get("archiveRejectedClose")
+                    if witness and not us_revision.policy.rejected_close_resolved(witness, archived, packet):
+                        raise ValueError("close-mismatch")
                     proof, tail = us_revision.checked_candidate(
-                        symbol, retained, packet, self.now, accepted=accepted, version=us_revision.RECENT_PROOF)
+                        symbol, retained, packet, self.now, accepted=accepted,
+                        version=(us_revision.GAP_PROOF if us_revision.interior_dates(retained, self.now)
+                                 else us_revision.RECENT_PROOF))
+                    if revision_detail(entry) == "close-mismatch":
+                        us_revision.policy.check_legacy_closes(archived, packet)
                 else:
                     tail = recovery.taiwan_tail(symbol, retained, packet, accepted, self.now, closed)
                     proof = None
-                return uc.frame_from_rows(retained + tail), proof
+                return uc.frame_from_rows(sorted(retained + tail)), proof
             except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
                 if not us_equity:
                     reason = "incomplete-history" if not fresh or max(fresh) <= max(archived) else "inconsistent-history"
@@ -1666,6 +1689,9 @@ class Run:
                         entry[hold_diag.KEY] = detail
                         self.log(f"Archive hold detail {symbol}: {json.dumps(detail, allow_nan=False)}")
                     invalid = exc.__cause__
+                    if isinstance(invalid, us_revision.policy.CloseMismatch):
+                        entry["archiveRejectedClose"] = invalid.witness
+                        self.log(f"US archive close mismatch {symbol}: {json.dumps(invalid.witness)}")
                     if (entry["archiveAdjustmentBlockReason"] == "us-source-revision"
                             and isinstance(invalid, us_revision.policy.InvalidRevisionRow)
                             and src.US_SYMBOL.fullmatch(symbol)):
@@ -1725,6 +1751,7 @@ class Run:
                     self.entry(symbol).pop(us_revision.MARK, None)  # fully revalidated marker-only residue
                 entry.pop(recovery.ATTEMPT, None)
                 entry.pop(recovery.SPLIT, None)
+                entry.pop("archiveRejectedClose", None)
                 self.entry(symbol).pop("archiveFullReviewAttemptedAt", None)
                 self.entry(symbol).pop(block_age.BLOCKED_AT, None)
                 self.entry(symbol).pop("archiveAdjustmentBlocked", None)

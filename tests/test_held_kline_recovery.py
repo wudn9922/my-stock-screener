@@ -117,3 +117,101 @@ class HeldRecovery(_ArchiveCase):
         packet["rows"][-1][4] = None
         with self.assertRaisesRegex(ValueError, "invalid-source-row"):
             rev.checked_candidate("AAPL", self.old, packet, NOW, accepted=daily, version=rev.RECENT_PROOF)
+
+    def test_recent_quality_hold_gets_one_bounded_review_on_new_completed_quote(self):
+        entry = self.job.entry("AAPL")
+        entry[age.BLOCKED_AT] = NOW.isoformat()
+        session = self.days[-1]
+        self.job.snapshots["US"] = {"date": session, "bars": {"AAPL": {"date": session}}}
+        self.assertEqual(self.job.plan(), [("AAPL", "full", "adjusted")])
+        entry[recovery.ATTEMPT] = NOW.isoformat()
+        self.assertFalse(self.job.plan())
+        entry.pop(recovery.ATTEMPT)
+        entry["failReason"] = "HTTP 429"
+        self.assertFalse(self.job.plan())
+
+    def test_actual_mismatch_date_and_dollars_are_not_lost(self):
+        daily = self.old + [row(self.days[-1])]
+        packet = {"meta": dict(symbol="AAPL", dataGranularity="1d", currency="USD",
+                               instrumentType="EQUITY", exchangeTimezoneName="America/New_York"),
+                  "splitDays": [], "rows": [list(r) for r in daily]}
+        packet["rows"][-2][4] = "100.02"
+        with self.assertRaises(rev.policy.CloseMismatch) as capture:
+            rev.checked_candidate("AAPL", self.old, packet, NOW, version=rev.RECENT_PROOF)
+        self.assertEqual(capture.exception.witness, {"date": self.old[-1][0], "archive": "100.0000",
+                                                     "yahoo": "100.0200"})
+
+    def test_missing_interior_trade_revalidated_and_old_rows_untouched_on_two_applies(self):
+        days = rev.completed("2026-09-01", NOW)
+        missing = days[15:17]
+        existing = {r[0] for r in self.old}
+        old = [row(d) for d in days[:-1] if d not in missing]
+        ka.put_symbol(self.archive, "AAPL", [r for r in old if r[0] not in existing], "backfill",
+                      fetched_at=NOW.isoformat())
+        ka.update_manifest(self.archive)
+        self.checkpoint()
+        self.cache_rows("AAPL", old)
+        self.collect([row(d) for d in days])
+        result = self.publish()
+        self.assertEqual((result["added"], result["corrected"]), (3, 0))
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), [row(d) for d in days])
+        self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["added"], 0)
+        ev = next(e for e in ka.ki.read_log(self.archive / ka.LOG)["events"] if e.get("proofVersion") == rev.GAP_PROOF)
+        self.assertEqual(ev["revision"]["gapDates"], missing)
+        rev.verify_new_record(self.archive, "HEAD", ev)
+        # The older close discrepancy cannot be hidden just because the last five are fine.
+        packet = rev.proof_path(self.cache, "AAPL")
+        import json
+        source = json.loads(packet.read_text())["packet"]
+        import copy
+        partial = copy.deepcopy(source)
+        index = next(i for i, r in enumerate(partial["rows"]) if r[0] == missing[0])
+        partial["rows"][index] = [missing[0], 100, 100, 100, 100, 0]
+        proof, partial_rows = rev.checked_candidate("AAPL", old, partial, NOW, version=rev.GAP_PROOF)
+        self.assertNotIn(missing[0], {r[0] for r in partial_rows})
+        self.assertIn(missing[1], {r[0] for r in partial_rows})
+        self.assertEqual(proof["receipt"]["unconfirmedGapDates"], missing[:1])
+        rev.verify_record(rev.make_record(proof))
+        partial["rows"][index][2] = 101
+        with self.assertRaisesRegex(ValueError, "unverified-interior-gap"):
+            rev.checked_candidate("AAPL", old, partial, NOW, version=rev.GAP_PROOF)
+        source["rows"][9][4] = "100.25"
+        with self.assertRaisesRegex(ValueError, "close-mismatch"):
+            rev.checked_candidate("AAPL", old, source, NOW, version=rev.GAP_PROOF)
+        source["rows"][9][4] = "100"
+        source["splitDays"] = missing[:1]
+        with self.assertRaisesRegex(ValueError, "split-in-range"):
+            rev.checked_candidate("AAPL", old, source, NOW, version=rev.GAP_PROOF)
+
+
+    def test_legacy_mismatch_without_date_checks_received_overlap_beyond_five_anchors(self):
+        entry = self.job.entry("AAPL")
+        entry["failReason"] = "US source revision held: close-mismatch"
+        changed = list(self.old[0])
+        changed[4] = "100.25"
+        self.collect([changed, *self.old[1:], row(self.days[-1])])
+        self.assertTrue(entry["archiveAdjustmentBlocked"])
+        self.assertEqual(entry["archiveRejectedClose"]["date"], self.old[0][0])
+        self.assertEqual(self.publish()["added"], 0)
+
+    def test_short_window_never_forgets_a_previously_disputed_close(self):
+        previous = self.old[0]
+        witness = {"date": previous[0], "archive": previous[4], "yahoo": "135"}
+        self.job.entry("AAPL")["archiveRejectedClose"] = witness
+        self.collect(self.old[1:] + [row(self.days[-1])])
+        self.assertTrue(self.job.entry("AAPL")["archiveAdjustmentBlocked"])
+        self.assertEqual(self.publish()["added"], 0)
+        self.assertTrue(rev.policy.rejected_close_resolved(witness, {previous[0]: previous},
+                                                           {"rows": [previous]}))
+
+    def test_disputed_close_may_settle_on_the_three_decimal_grid(self):
+        day = self.old[0][0]
+        kept = (day, "0.9800", "0.9900", "0.9700", "0.9733", 1000)
+        witness = {"date": day, "archive": "0.9733", "yahoo": "1.2000"}
+        def resolved(close, bar=kept):
+            return rev.policy.rejected_close_resolved(
+                witness, {day: bar}, {"rows": [[day, "0.98", "0.99", "0.97", close, 1000]]})
+        self.assertTrue(resolved("0.973"))    # same rule as every other retained close
+        self.assertFalse(resolved("0.985"))
+        # A later correction of the archive is judged on its current price, not the old witness.
+        self.assertTrue(resolved("0.985", (day, "0.9800", "0.9900", "0.9700", "0.9850", 1000)))
