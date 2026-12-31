@@ -243,6 +243,8 @@ export const groupItemSchema = z
  * universe.json). Report group rows have none. `marketCap` is in the market's currency (TWD / USD).
  */
 export interface StockProfile {
+  /** Priced class weight, when marketCap is the verified total for a multi-class issuer. */
+  classMarketCap?: number;
   sector: string | null;
   industry: string | null;
   marketCap: number | null;

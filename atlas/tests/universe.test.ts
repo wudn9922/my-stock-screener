@@ -277,3 +277,19 @@ describe('universe.json', () => {
     expect(universeMarketOf(undefined)).toBeNull();
   });
 });
+
+it('keeps a verified listed-class heatmap weight separate from the issuer market cap used for ranking', () => {
+  const asOf = '2026-12-30';
+  const doc = { fields: ['symbol', 'name', 'close', 'asOf', 'marketCap'], markets: { US: {
+    asOf, rows: [['BIO-B', 'Bio', 10, asOf, 1300]],
+    marketCapReview: { 'BIO-B': { status: 'issuer-total', close: 10, priceDate: asOf, marketCap: 1300, classCap: 300 } },
+  } } };
+  const parse = () => {
+    const result = parseUniverse(doc);
+    expect(result.status).toBe('ok');
+    return result.status === 'ok' ? result.universe.markets.US?.items[0]?.profile : null;
+  };
+  expect(parse()).toMatchObject({ marketCap: 1300, classMarketCap: 300 });
+  doc.markets.US.marketCapReview['BIO-B'].priceDate = '2026-12-29';
+  expect(parse()).not.toHaveProperty('classMarketCap');
+});

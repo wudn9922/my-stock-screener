@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 from build_data_status import calendar_for
 from build_screener_history import read, write
 from universe_cache import read_bars, bars_path, UNKNOWN_VOLUME_DATES
+from scripts import us_market_cap_basis as cap_basis
 from scripts.output_guard import OutputRejected, require, retain_count, retain_keys, unique_keys
 
 # Single source for the per-market liquidity floor (shared with market warnings).
@@ -115,6 +116,9 @@ def build(root=ROOT, cache=None, now=None):
             group = (item.get("industry") or item.get("sector")) if market == "TW" else item.get("sector")
             if not isinstance(group, str) or not group.strip():
                 group = "未分類"
+            review = (source.get("marketCapReview") or {}).get(symbol)
+            if market == "US" and cap_basis.confirmed(review, item.get("marketCap"), item.get("close"), as_of):
+                item["marketCap"] = review["classCap"]  # do not count the whole issuer for each listed sibling
             frames[symbol] = read_bars(bars_path(cache, symbol))
             records.append((group, item, frames[symbol]))
         method = market_method(market)
