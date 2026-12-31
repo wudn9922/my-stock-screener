@@ -24,6 +24,7 @@ import breakout_regimes as regimes  # noqa: E402
 import universe_cache as uc  # noqa: E402
 from market_retention import resolve_coverage  # noqa: E402
 from build_breadth import load_daily_bars, write_json_atomic  # noqa: E402
+from scripts import us_decision_cache  # noqa: E402
 from scripts.indicator_liquidity import coverage_universe  # noqa: E402
 from market_sessions import archive_primary, archive_official_days, market_prices, read_policy, POLICY_FILE  # noqa: E402
 
@@ -86,6 +87,8 @@ def load_inputs(cache_dir, today):
                 continue
             bars = load_daily_bars(uc.bars_path(cache_dir, symbol), bo.PRICE_COLUMNS)
             if bars is not None:
+                if key == "us":
+                    us_decision_cache.attach(bars, symbol, cache_dir)
                 frames[symbol] = bars
         policy = read_policy(Path(cache_dir)/POLICY_FILE).get(key,{})
         primary = archive_primary(Path(cache_dir).parent/'kline-archive',key)

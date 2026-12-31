@@ -38,6 +38,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from scripts import us_decision_cache  # noqa: E402
 from scripts import held_kline_recovery as recovery  # noqa: E402
 from scripts import us_revision_evidence as us_revision  # noqa: E402
 from scripts import us_listed_equity as listed_equity  # noqa: E402
@@ -112,6 +113,10 @@ class HttpError(RuntimeError):
 
 class RateLimited(HttpError):
     pass
+
+
+def _us_cash_symbol(symbol):
+    return not symbol.startswith("^") and market_of(symbol) == "US"
 
 
 class Network:
@@ -190,7 +195,7 @@ class Network:
         self.crumb = crumb
 
     def chart(self, symbol, range_):
-        params = {"range": range_, "interval": "1d", "events": "splits", "includePrePost": "false"}
+        params = {"range": range_, "interval": "1d", "events": "div,splits" if _us_cash_symbol(symbol) else "splits", "includePrePost": "false"}
 
         if self.crumb:
             params["crumb"] = self.crumb
@@ -200,10 +205,20 @@ class Network:
     def chart_period(self, symbol, start, end):
         """Same Yahoo OHLC basis, exact bounded history for permanent-archive backfill."""
         params = {"period1": int(start.timestamp()), "period2": int(end.timestamp()),
-                  "interval": "1d", "events": "splits", "includePrePost": "false"}
+                  "interval": "1d", "events": "div,splits" if _us_cash_symbol(symbol) else "splits", "includePrePost": "false"}
         if self.crumb:
             params["crumb"] = self.crumb
         return self.get_json(YAHOO_CHART_URL.format(symbol=symbol), params, timeout=30)
+
+    def cash_chart(self, symbol):
+        url = YAHOO_CHART_URL.format(symbol=symbol)
+        response = self.session.get(url, params={"range": "10y", "interval": "1d",
+                                                "events": "div,splits", "includePrePost": "false"}, timeout=30)
+        if response.status_code == 429:
+            raise RateLimited(429, url)
+        if response.status_code != 200:
+            raise HttpError(response.status_code, url)
+        return response.json()
 
     def quote(self, symbols):
         params = {
@@ -213,6 +228,8 @@ class Network:
                       "sharesOutstanding,marketCap,exchangeTimezoneName",
         }
 
+        if any(_us_cash_symbol(s) for s in symbols):
+            params["fields"] += ",exDividendDate"
         if self.crumb:
             params["crumb"] = self.crumb
 
@@ -471,6 +488,7 @@ class Run:
         self.started = clock()
         self.deadline = self.started + args.budget
         self.cache_dir = args.cache_dir
+        self.cash = us_decision_cache.Update(self.cache_dir)
         self.state = uc.load_state(self.cache_dir)
         if getattr(args, "archive_dir", None) and not getattr(args, "offline", False):
             # Legacy blocks have no original timestamp. Start observing them now;
@@ -772,7 +790,10 @@ class Run:
 
             if self.yahoo_ready:
                 try:
-                    rows, _, _ = src.parse_yahoo_chart(self.net.chart(symbol, FULL_RANGE), symbol)
+                    payload = self.net.chart(symbol, FULL_RANGE)
+                    rows, _, _ = src.parse_yahoo_chart(payload, symbol)
+                    if market == "US":
+                        self.cash.chart(symbol, payload, full=True)
                     if symbol == '^TWII':
                         rows = twii_volume.fill_yahoo_rows(symbol, rows, self.net.get_json, self.log)
                     fresh = uc.drop_unfinished(uc.frame_from_rows(rows), market, self.now)
@@ -784,6 +805,8 @@ class Run:
 
                 self.sleep(REQUEST_DELAY)
 
+            if market == "US" and not frame.empty:
+                report_metrics.attach_benchmark(frame, self.cash.records.get(symbol))
             self.bench[market] = {"symbol": symbol, "close": frame["Close"] if not frame.empty else None}
             self.calendars[market] = uc.TradingCalendar(
                 [day.strftime("%Y-%m-%d") for day in frame.index] if not frame.empty else []
@@ -804,7 +827,9 @@ class Run:
             batch = symbols[start:start + QUOTE_BATCH]
 
             try:
-                bars.update(src.parse_yahoo_quotes(self.net.quote(batch), market_of))
+                response = self.net.quote(batch)
+                bars.update(src.parse_yahoo_quotes(response, market_of))
+                self.cash.quotes(response)
                 failures = 0
             except Exception as exc:  # noqa: BLE001
                 failures += 1
@@ -1152,6 +1177,8 @@ class Run:
                     or meta.get('exchangeTimezoneName') != profile['timezone']
                     or meta.get('currency') != profile['currency']):
                 raise src.SourceFormatError(f'Yahoo chart {symbol}: index identity or venue mismatch')
+        if _us_cash_symbol(symbol):
+            self.cash.chart(symbol, payload, full=range_ != RECENT_RANGE)
         if market_of(symbol) == "US" and events:
             # Only the named stock can supply split evidence. Chart close is
             # already adjusted in the normal case; ambiguous inputs stay as-is.
@@ -1876,6 +1903,7 @@ class Run:
         universe = report_metrics.build_universe(
             eligible, market, uc.bars_dir(self.cache_dir), self.bench.get(market),
             name_fn=lambda symbol: names.get(symbol, ""), rank_listed=len(listing),
+            cash_cache_dir=self.cache_dir,
         )
         records = universe["records"]
         reasons["other"] += len(eligible) - len(records)
@@ -2152,6 +2180,8 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
                 job.us_profiles_date = cached.get("fetchedAt")
             job.listing[market] = key_items
             frame = uc.read_bars(uc.bars_path(job.cache_dir, BENCHMARKS[market]))
+            if market == "US" and not frame.empty:
+                report_metrics.attach_benchmark(frame, job.cash.records.get(BENCHMARKS[market]))
             job.bench[market] = {"symbol": BENCHMARKS[market], "close": frame["Close"] if not frame.empty else None}
             job.calendars[market] = uc.TradingCalendar([day.strftime("%Y-%m-%d") for day in frame.index])
     else:
@@ -2178,6 +2208,11 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
 
         if job.yahoo_ready:
             job.execute(queue)
+            if "US" in job.markets:
+                try:
+                    job.cash.finish(job, REQUEST_DELAY, RateLimited)
+                except Exception as exc:
+                    job.log(f"US cash cache unavailable ({type(exc).__name__})")
         else:
             job.adjustment_telemetry.stop = job.yahoo_connect_stop
             job.save()

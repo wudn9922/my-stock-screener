@@ -290,7 +290,8 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
         pending = set()
         analytical, boundaries = signal_frame(bars.loc[:as_of], symbol, market_key, cash_ledger, pending=pending)
         if pending:
-            unconfirmed[symbol] = sorted(d.isoformat() for d in pending)
+            unconfirmed[symbol] = (["除息未確認"] if market_key.lower() == "us" else
+                                   sorted(d.isoformat() for d in pending))
         if boundaries:
             cash_unknown[symbol] = [d.date().isoformat() for d in boundaries]
             # Like an unresolvable price-basis discontinuity, never infer an entry

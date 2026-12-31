@@ -21,10 +21,11 @@ import numpy as np
 import pandas as pd
 from kline_integrity import usable_frame, read_csv as read_kline_csv, tw_adjusted_analysis, TW_OUTLIER_DATES
 from screener_config import MAX_DAYS, UPDATE_BARS
-from scripts import jsonio
+from scripts import jsonio, us_decision_cache
 from scripts.market_sessions import analysis_prices, market_prices
 from scripts import indicator_liquidity as liquidity
-from scripts.analytical_cash_series import metric_frame
+from scripts.analytical_cash_series import metric_frame, scaled
+from breakout_alert import yahoo_cash
 
 UNIVERSE_VERSION = 1
 UNIVERSE_FILE = "universe.json"
@@ -199,6 +200,8 @@ def clean_prices(df):
     unknown_dates = tuple(day.isoformat() for day in result.index[result["_volume_unknown"]])
     result = result.drop(columns=["_volume_unknown"])
     result.attrs.update(df.attrs)
+    if "Dividends" in df:
+        result.attrs[yahoo_cash.ATTR] = yahoo_cash.from_frame(df)
     result.attrs[UNKNOWN_VOLUME_DATES] = unknown_dates
     return result
 
@@ -253,6 +256,9 @@ def with_history(frame, path, *, split_adjusted=False):
     if shared.empty:
         return frame
 
+    if yahoo_cash.ATTR in history.attrs:
+        frame = frame.copy()
+        frame.attrs[yahoo_cash.ATTR] = history.attrs[yahoo_cash.ATTR]
     replaced = _basis_differs(frame.loc[shared, "Close"], history.loc[shared, "Close"])
     if replaced:
         if split_adjusted:
@@ -413,6 +419,7 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
     if df.empty:
         return None
 
+    bench_actions = getattr(bench_close, "attrs", {}).get(yahoo_cash.ATTR)
     bench_close = clean_close_series(bench_close)
 
     close = df["Close"].to_numpy(dtype=float)
@@ -425,18 +432,16 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
     last = close[-1]
 
     returns = {}
-
+    return_basis = decision_close if market == "US" else close
     for period in RETURN_PERIODS:
         returns[period] = (
-            pct_change(last, close[-1 - period])
+            pct_change(last, return_basis[-1 - period])
             if bars > period
             else None
         )
 
-    # Only the requested one-month return changes. RS below deliberately keeps
-    # BOTH legs price-only until an independently licensed, comparable total-
-    # return benchmark exists. Daily changes/quotes/OHLC and turnover use df.
-    if bars > 21:
+    # Taiwan retains its existing one-month-only return convention.
+    if market == "TW" and bars > 21:
         returns[21] = pct_change(last, decision_close[-22])
     sma = {}
 
@@ -483,6 +488,17 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
     if from_hi52 is not None:
         from_hi52 = min(from_hi52, 0.0)
 
+    # Use matching units for the two legs. Never compare a cash-adjusted
+    # stock to a price-only SPY on an incomplete response.
+    rs_close = close
+    if market == "US" and cash_meta and bench_close is not None and bench_actions:
+        first = max(dates[0], bench_close.index[0]).date()
+        last_day = min(dates[-1], bench_close.index[-1]).date()
+        factors, missing = yahoo_cash.select(bench_actions, first, last_day)
+        if not missing and cash_meta["status"] == "已核實現金除息":
+            rs_close = decision_close
+            bench_close = scaled(bench_close.to_frame("Close"), factors, forward=True)["Close"]
+            cash_meta["relativeStrength"] = "cash-vs-cash"
     relative = {}
 
     for period in sorted({21} | {period for period, _ in RS_SCORE_WEIGHTS}):
@@ -490,7 +506,7 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
         stock_return = None
 
         if bars > period:
-            stock_return = pct_change(last, close[-1 - period])
+            stock_return = pct_change(last, rs_close[-1 - period])
             bench_return = _bench_return(
                 bench_close,
                 dates[-1 - period],
@@ -505,7 +521,7 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
     # are explicit no-trade placeholders, not a session of zero volatility.
     unknown_volume_dates = set(df.attrs.get(UNKNOWN_VOLUME_DATES, ()))
     known_volume = df.index.map(lambda d: d.isoformat() not in unknown_volume_dates)
-    trades = df
+    trades = analysis if market == "US" else df
     if market == "TW":
         flat = df[["Open", "High", "Low", "Close"]].eq(df["Close"], axis="index").all(axis=1)
         trades = df.loc[~(flat & df["Volume"].eq(0) & known_volume)]
@@ -537,14 +553,15 @@ def compute_stock_metrics(df, bench_close=None, bench_symbol="SPY", *, market="U
     )
     turnover = None
     if complete_volume_window:
-        turnover = finite_or_none((trade_close[-TURNOVER_BARS:] * trade_volume[-TURNOVER_BARS:]).mean())
+        turnover_close = close if market == "US" else trade_close
+        turnover = finite_or_none((turnover_close[-TURNOVER_BARS:] * trade_volume[-TURNOVER_BARS:]).mean())
         if turnover is not None:
             turnover = int(round(turnover))
     volume_average = (
         round_or_none(trade_volume[-VOLUME_AVERAGE_BARS:].mean()) if complete_volume_window else None
     )
 
-    prior_year = close[dates.year < dates[-1].year]
+    prior_year = return_basis[dates.year < dates[-1].year]
     return {
         "bars": int(bars),
         **({"cashDecision": cash_meta} if cash_meta else {}),
@@ -656,6 +673,12 @@ def _extract_close(data, symbol):
     return clean_close_series(data["Close"])
 
 
+def attach_benchmark(frame, record):
+    # Select the Series after setting the DataFrame attrs (pandas caches columns).
+    frame.attrs[yahoo_cash.ATTR] = record
+    frame["Close"].attrs[yahoo_cash.ATTR] = record
+
+
 def download_benchmark(symbol):
     import yfinance as yf
 
@@ -666,7 +689,7 @@ def download_benchmark(symbol):
         progress=False,
         threads=False,
         auto_adjust=False,
-        actions=False,
+        actions=symbol == "SPY",
         group_by="column",
         timeout=30
     )
@@ -685,6 +708,9 @@ def load_benchmark(symbol, cache_df=None, downloader=None):
     try:
         downloaded = (downloader or download_benchmark)(symbol)
         close = _extract_close(downloaded, symbol)
+        if symbol == "SPY" and close is not None and isinstance(downloaded, pd.DataFrame):
+            from market_data import _extract_yfinance_data
+            close.attrs[yahoo_cash.ATTR] = yahoo_cash.from_frame(_extract_yfinance_data(downloaded, symbol))
     except Exception as exc:
         print(f"⚠️ 基準 {symbol} 下載失敗：{type(exc).__name__}: {exc}")
         return None
@@ -732,7 +758,7 @@ def build_stock_record(symbol, df, bench, market, name=""):
     }
 
 
-def build_universe(tickers, market, data_dir, bench, name_fn=None, *, rank_listed=None):
+def build_universe(tickers, market, data_dir, bench, name_fn=None, *, rank_listed=None, cash_cache_dir=None):
     """
     tickers 的 CSV 全部計算指標；過期（最後一根 K 早於市場眾數日期 7 天以上）與讀不到的略過。
     bench：{"symbol": "^TWII", "close": Series 或 None}。
@@ -758,6 +784,8 @@ def build_universe(tickers, market, data_dir, bench, name_fn=None, *, rank_liste
             if df.empty:
                 continue
 
+            if market == "US":
+                us_decision_cache.attach(df, symbol, cash_cache_dir)
             frames[symbol] = df
             if df.attrs.get(TW_OUTLIER_DATES):
                 print(f"⚠️ {symbol} 價格基準異常（單日跳動超過漲跌幅限制後又回復），不計入指標：{'、'.join(df.attrs[TW_OUTLIER_DATES])}")

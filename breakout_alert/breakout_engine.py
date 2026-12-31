@@ -385,7 +385,8 @@ class BreakoutEngine:
             if cash_info is not None:
                 old = prior_metadata if isinstance(prior_metadata, dict) else {}
                 old_basis = old.get("cashDecision") or {}
-                metadata["cashDecision"] = cash_info
+                metadata["cashDecision"] = (cash_info if market != "US" else
+                                            {k: v for k, v in cash_info.items() if k != "previousToCurrent"})
                 # Reclassify the last actually observed raw price and today's
                 # price against the same new MA. A mere corporate-action basis
                 # switch must not masquerade as a crossing in either direction.

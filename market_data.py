@@ -114,6 +114,10 @@ def write_kline_csv(frame, csv_path):
     )
 
 
+def _us_actions(ticker):
+    return not ticker.endswith((".TW", ".TWO")) and not ticker.startswith("^")
+
+
 def download_single_ticker_with_retry(
     ticker,
     period="15d",
@@ -143,7 +147,7 @@ def download_single_ticker_with_retry(
                 progress=False,
                 threads=False,
                 auto_adjust=False,
-                actions=False,
+                actions=_us_actions(ticker),
                 group_by="column",
                 timeout=30
             )
@@ -156,6 +160,9 @@ def download_single_ticker_with_retry(
             df = clean_ohlcv_dataframe(df)
 
             if not df.empty:
+                if _us_actions(ticker):
+                    from breakout_alert import yahoo_cash
+                    df.attrs[yahoo_cash.ATTR] = yahoo_cash.from_frame(_extract_yfinance_data(downloaded, ticker))
                 print(
                     f"✅ {ticker} 單檔下載成功，"
                     f"最新日期："
@@ -200,7 +207,7 @@ def download_market_data(
                 progress=False,
                 threads=False,
                 auto_adjust=False,
-                actions=False,
+                actions=any(_us_actions(t) for t in tickers),
                 group_by="column",
                 timeout=45
             )

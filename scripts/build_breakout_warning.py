@@ -45,6 +45,7 @@ from output_guard import OutputRejected, require, retain_count, unique_keys
 from market_retention import InsufficientCoverage, retained
 from scripts import indicator_liquidity as liquidity
 from scripts.analytical_cash_series import signal_frame
+from scripts import us_decision_cache
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = 1
@@ -351,7 +352,7 @@ def warning_input(root, staged):
 
 
 def _work(args):
-    root, market, symbol, calendar, methods, volume_calendar = args
+    root, market, symbol, calendar, methods, volume_calendar, cache_dir = args
     try:
         bars = load_bars(root, market, symbol)
         if bars.empty:
@@ -362,16 +363,19 @@ def _work(args):
             raise ValueError('no archived bars within the index history')
         volumes = liquidity.raw_volume(bars).reindex(volume_calendar)
         states = liquidity.classify_volume(volumes, market)
-        decisions, boundaries = signal_frame(bars, symbol, market)
+        if market == "us":
+            us_decision_cache.attach(bars, symbol, cache_dir)
+        pending = set()
+        decisions, boundaries = signal_frame(bars, symbol, market, pending=pending)
         events = [event for event in stock_events(decisions, calendar, market, methods, cash_boundaries=boundaries)
                   if states.get(event[0]) == liquidity.QUALIFIED]
-        return bars.index[-1], events, int(states.get(calendar[-1], liquidity.UNKNOWN)), bool(volumes.get(calendar[-1], np.nan) > 0)
+        return bars.index[-1], events, int(states.get(calendar[-1], liquidity.UNKNOWN)), bool(volumes.get(calendar[-1], np.nan) > 0), bool(pending)
     except Exception as exc:  # noqa: BLE001 - one broken file must not stop the market
         print(f"⚠️ {symbol}: {type(exc).__name__}: {exc}")
         return None
 
 
-def build_market(root, market, workers=None, listing=None):
+def build_market(root, market, workers=None, listing=None, cache_dir=None):
     cfg = MARKETS[market]
     index = load_bars(root, market, cfg["index"])
     if index.empty:
@@ -382,7 +386,7 @@ def build_market(root, market, workers=None, listing=None):
         raise ValueError(f"{market} 封存只有 {len(symbols)} 檔股票")
     unique_keys(symbols, f'{market} archive stocks')
     volume_calendar = liquidity.sessions_for(market, calendar[0], calendar[-1])
-    jobs = [(root, market, s, calendar, cfg["methods"], volume_calendar) for s in symbols]
+    jobs = [(root, market, s, calendar, cfg["methods"], volume_calendar, cache_dir) for s in symbols]
     if workers == 1:
         results = list(map(_work, jobs))
     else:
@@ -428,6 +432,8 @@ def build_market(root, market, workers=None, listing=None):
               "methods": methods, "closes": closes, "liquidity": liquidity_meta}
     if market == "tw":
         result["longHistory"] = history
+    elif any(r and r[4] for r in cohort):
+        result["cashDecision"] = {"status": "除息未確認", "stocks": sum(1 for r in cohort if r and r[4])}
     return result
 
 
@@ -509,7 +515,9 @@ def publish_markets(root, args, prior):
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     for market in requested:
         try:
-            candidate = build_market(root, market, args.workers, current_symbols(args.cache_dir, market))
+            listing = current_symbols(args.cache_dir, market)
+            cache = {"cache_dir": args.cache_dir} if market == "us" and args.cache_dir else {}
+            candidate = build_market(root, market, args.workers, listing, **cache)
             if "liquidity" in candidate:
                 denominator = liquidity.coverage_universe(candidate, candidate["stocks"], market)
                 evaluated = candidate["liquidity"]["evaluated"]
