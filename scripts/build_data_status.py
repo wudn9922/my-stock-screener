@@ -21,6 +21,7 @@ import exchange_calendars as xcals
 if __package__:
     from . import (artifact_outcomes, data_status_history, financials_audit, ma_selector_health, market_holds, monthly_revenue_outcome,
                    statement_crosscheck, workflow_cadence, workflow_delivery_status)
+    from . import index_turnover_schema as turnover
     from .insider_collection import PROGRESS as INSIDER_PROGRESS, collection_note
     from . import research_ecb_calendar as ecb
     from . import research_freshness as research
@@ -30,6 +31,7 @@ if __package__:
 else:
     from insider_collection import PROGRESS as INSIDER_PROGRESS, collection_note
     import artifact_outcomes
+    import index_turnover_schema as turnover
     import data_status_history
     import financials_audit
     import market_holds
@@ -124,8 +126,12 @@ TDCC_STALE_AFTER_WEEKS = 2
 
 # All cadence, date selectors, publication grace and thresholds live in this table.
 # Quarterly entries monitor refresh coverage, NOT whether a new fiscal quarter is due.
+TURNOVER_WINDOW = PublicationWindow(time(15, 35), time(16, 35), frozenset(range(7)))  # data-status.yml, 23:35 Taipei
 SOURCES = (
     Source("report", "每日報告", "無", "latest.json", "reportDate", publish_minutes=TW_PIPELINE_MINUTES),
+    *(Source(f"index-turnover-{venue}", f"{name}官方每日成交金額", "TW", f"index-turnover/{venue}.json", "asOf",
+             normal_delay=1, stale_after=3, publication_window=TURNOVER_WINDOW)
+      for venue, name in (("twse", "上市"), ("tpex", "上櫃"))),
     Source("universe-tw", "全市場台股", "TW", "universe.json", "markets.TW.asOf", publish_minutes=TW_PIPELINE_MINUTES, counts_field="markets.TW.counts"),
     Source("universe-us", "全市場美股", "US", "universe.json", "markets.US.asOf", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES, counts_field="markets.US.counts"),
     Source("breakouts-tw", "台股突破", "TW", "breakouts.json", "markets.tw.asOf|asOf", 6, 7, "weekly", publish_minutes=TW_PIPELINE_MINUTES),
@@ -490,7 +496,54 @@ def cny_reference_series(document, now):
     return asset if prev == ref.get("asOf") and prev <= ecb.ecb_due_day(now).isoformat() else None
 
 
-def evaluate(source, document, now, *, archive_generated=None, error=None, history=None):
+def evaluate_turnover(source, document, now, result, history, monitoring_from=None):
+    from_source = source.id.removeprefix("index-turnover-")
+    if document is None:
+        # First scheduled publication may not have run yet. Persist the actual
+        # onboarding date, never invent a last-good row or fetch timestamp.
+        first = turnover.iso_day(monitoring_from)
+        document = turnover.empty(from_source, first)
+        result["turnoverMonitoringFrom"] = first
+    else:
+        turnover.validate(document, from_source)
+        if parsed_time(document["generatedAt"]) > now:
+            raise ValueError("成交金額擷取時間在未來")
+    if __package__:
+        from .market_sessions import exchange_sessions, verified_closures
+    else:
+        from market_sessions import exchange_sessions, verified_closures
+    until = result["expectedDate"]
+    # Only count sessions after this collector started, not pre-launch history.
+    # If a day is backfilled after a later day, consecutive internal gaps also count.
+    start = min(until, document["firstCheckedSession"])
+    days = sorted(d for d in exchange_sessions("tw", start, until) - verified_closures("tw", strict=True).keys()
+                  if start <= d <= until and d >= document["firstCheckedSession"])
+    good = {r["date"] for r in document["rows"]}
+    run = longest = 0
+    for day in days:
+        run = 0 if day in good else run + 1
+        longest = max(longest, run)
+    state = "ok" if longest < 2 else "late" if longest == 2 else "stale"
+    result.update(status=state, lagTradingDays=run, dataDate=document["asOf"], generatedAt=document["generatedAt"])
+    reason = ("官方成交金額已與同日封存收盤核對。" if not longest else
+              f"等待官方量值與同日封存收盤核對；連續 {longest} 個交易日待補，不填零。")
+    if document["pending"]:
+        latest = max(document["pending"])
+        why = {"source-unavailable": "來源未回應", "invalid-month": "月份或格式不符",
+               "missing-official-day": "當日尚未出表", "archive-unavailable": "封存收盤待確認",
+               "close-mismatch": "收盤指數不符"}
+        reason += f" 待補 {len(document['pending'])} 日；{latest}：{why[document['pending'][latest]]}。"
+    if not document["generatedAt"]:
+        reason = "尚無可驗證的官方成交金額；" + (f"已連續 {longest} 個交易日待補。" if longest else "等待首次排程。")
+    result["reason"] = reason
+    if history is not None:
+        history.append({"kind": "source", "id": source.id, "status": state,
+                        "reasonCode": {"ok": "within-window", "late": "late-source", "stale": "stale-source"}[state],
+                        "lastSuccessAt": document["asOf"]})
+    return result
+
+
+def evaluate(source, document, now, *, archive_generated=None, error=None, history=None, turnover_monitoring_from=None):
     cny_asset = cny_reference_series(document, now) if source.id == "world-usdcny" and not error else None
     if cny_asset is not None:
         source = replace(source, name="USD/CNY（ECB 參考價）", date_field="series.usdcny.cnyReference.asOf",
@@ -519,12 +572,16 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
             result["expectedDate"], result["publishGraceMinutes"] = exchange_expectation(source, now)
         else:
             result["expectedDate"] = expected_date(source, now)
+        if source.id.startswith("index-turnover-") and turnover_monitoring_from and document is None:
+            return evaluate_turnover(source, None, now, result, history, turnover_monitoring_from)
         if error:
             reason_code = "input-unavailable"
             raise ValueError(error)
         reason_code = "invalid-input"
         if not isinstance(document, dict):
             raise ValueError("資料不是 JSON 物件")
+        if source.id.startswith("index-turnover-"):
+            return evaluate_turnover(source, document, now, result, history)
         rotation = sec_rotation_receipt(document) if source.id == "us-sec-market-rotation" else None
         # Date-only fields are source session labels. Timestamp-only sources use
         # their exchange timezone; a fresh collection is not a new fiscal period.
@@ -1177,6 +1234,9 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
+    report, previous = Path(root) / "docs/report", previous_status(Path(root) / "docs/report")
+    prior_sources = previous.get("sources")
+    prior_rows = {r.get("id"): r for r in prior_sources if isinstance(r, dict)} if isinstance(prior_sources, list) else {}
     loaded, sources = {}, []
     holds = checkpoints = {}
     for source in SOURCES:
@@ -1205,7 +1265,15 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         if source.kind == "screenshot":
             sources.append(evaluate_screenshot(source, doc, now, root, history))
             continue
-        sources.append(evaluate(source, doc, now, archive_generated=archive_generated, error=error, history=history))
+        start = None
+        if source.id.startswith("index-turnover-") and error and "FileNotFoundError" in error:
+            # If the entire report store is unreadable, retain normal missing-input diagnostics.
+            primary = loaded.get("latest.json", (None,))[0]
+            if isinstance(primary, dict) and primary.get("reportDate"):
+                prior = prior_rows.get(source.id, {})
+                start = prior.get("turnoverMonitoringFrom") or prior.get("dataDate") or now.astimezone(data_status_history.TAIPEI).date().isoformat()
+        sources.append(evaluate(source, doc, now, archive_generated=archive_generated, error=error, history=history,
+                                turnover_monitoring_from=start))
     events_warning = upcoming_warning(Path(root) / "docs/report", now)
     if events_warning:
         sources.append(events_warning)
@@ -1314,7 +1382,6 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     universe = loaded.get("universe.json", (None, None))[0]
     result["archiveStaleUS"] = market_holds.stale_us_observation(universe, now)
     result["heldInputs"], result["heldInputLastValid"] = holds, checkpoints
-    report, previous = Path(root) / "docs/report", previous_status(Path(root) / "docs/report")
     result["financialsAudit"] = statement_audit(report, now, previous)
     result["statementCrossCheck"] = statement_crosscheck.check(report, now, previous.get("statementCrossCheck"))
     return result

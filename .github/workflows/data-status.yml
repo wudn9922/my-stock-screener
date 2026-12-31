@@ -135,6 +135,30 @@ jobs:
         id: upcoming
         if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true' && steps.signal_archive.outcome == 'success'
         run: python scripts/build_upcoming_events.py --status-refresh
+      - name: Collect official Taiwan index turnover (23:35 Taipei slot only)
+        id: turnover
+        if: >-
+          !cancelled() && steps.inputs.outcome == 'success' && steps.signal_archive.outcome == 'success' &&
+          (github.event.schedule || needs.delivery-slot.outputs.cron) == '35 15 * * *'
+        # Restored good rows are immutable; a refused/late source is pending.
+        # Even an invalid local snapshot must not page or block the status job.
+        run: |
+          directory=docs/report/index-turnover
+          baseline="$RUNNER_TEMP/restore-index-turnover"
+          mkdir -p "$baseline" "$directory"
+          cp -a "$directory/." "$baseline/"
+          if ! python -m scripts.build_index_turnover --archive .cache/kline-archive ||
+             ! python scripts/generated_branch.py publish indexTurnover; then
+            # The independent inventory below must not describe uncommitted files.
+            for venue in twse tpex; do
+              if test -f "$baseline/$venue.json"; then
+                cp "$baseline/$venue.json" "$directory/$venue.json"
+              else
+                rm -f "$directory/$venue.json"
+              fi
+            done
+            echo 'Official turnover not published; prior verified rows retained.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Build read-only data inventory
         id: status
         # An archive checkout failure is reported as unavailable, not a reason

@@ -111,3 +111,7 @@ docs/report/**/*.tmp
 
 # Daily public MEXC equity route catalogue (stored on generated).
 /docs/report/mexc-equity-catalog.json
+
+# Licensed official index turnover is a generated-only series, never archived bar volume.
+/docs/report/index-turnover/twse.json
+/docs/report/index-turnover/tpex.json
