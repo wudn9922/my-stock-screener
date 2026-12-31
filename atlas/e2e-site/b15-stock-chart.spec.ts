@@ -162,6 +162,28 @@ test(`1618 in the evening: ${name} is the closing price once the official row is
   await expect(page.getByTestId('ohlc-header')).toContainText('C 32.15');
 });
 
+test('^TWOII after hours: no quote warning once the archive holds the latest close', async ({page}) => {
+  const ticker = '^TWOII', csv = 'Date,Open,High,Low,Close,Volume\n2026-12-23,295,300,293,298,700000\n2026-12-24,298,301,296,299.96,760000\n2026-12-28,299.12,304.45,297.03,302.22,814000\n';
+  const open = async (time: string) => {
+    await page.clock.install({time:new Date(time)});
+    await mockMarketLogin(page);
+    await mockSite(page);
+    await page.route('**/report/market-calendar.json',r=>r.fulfill({contentType:'application/json',body:calendar}));
+    await page.route('**/kline-archive/**', r => r.fulfill(!decodeURIComponent(decodeURIComponent(r.request().url())).includes('/tw/' + ticker) ? {status:404}
+      : r.request().url().includes('.json') ? {json:archiveIndexFixture(ticker,{2026:csv})} : {contentType:'text/csv',body:csv}));
+    await page.route('**/functions/v1/market-chart**', r => new URL(r.request().url()).searchParams.has('quotes')
+      ? r.fulfill({json:{results:{},errors:{}}}) : r.fulfill({status:404,json:{}}));
+    await page.goto('./?page=chart&symbol=%5ETWOII&tf=1D');
+    await expect(page.getByTestId('header-quote')).toContainText('302.22');
+    await expect(page.getByTestId('source-label')).toContainText('即時報價暫時無法取得');
+  };
+  await open('2026-12-28T20:50:00+08:00');
+  await expect(page.getByTestId('archive-availability')).toHaveCount(0);
+  await page.clock.setFixedTime(new Date('2026-12-29T10:00:00+08:00'));
+  await page.reload();
+  await expect(page.getByTestId('archive-availability')).toContainText('顯示至 2026-12-28 收盤');
+});
+
 test('Batch 15: verified five-minute closing auction has volume and prior-candle change', async ({page},info) => {
   if (info.project.name === 'desktop-chromium') await page.setViewportSize({width:600,height:900});
   await page.clock.install({time:wall});

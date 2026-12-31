@@ -5,7 +5,7 @@ import type { Valuation } from '../src/fundamentals/ValuationProvider';
 import { marketTimeOptions } from '../src/chart/MarketTimeLabels';
 import { TickMarkType, type UTCTimestamp } from 'lightweight-charts';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
-import { archivedTaiwanClose, newestStockQuote, waitingForStockClose } from '../src/market-data/stockClosingQuote';
+import { archivedTaiwanClose, archiveHasLatestClose, newestStockQuote, waitingForStockClose } from '../src/market-data/stockClosingQuote';
 import { chartVolumeScope } from '../src/market-data/chartVolumeScope';
 import type { BarResult, Quote } from '../src/market-data/MarketDataProvider';
 
@@ -102,6 +102,20 @@ it('settles a stock without an auction trade only on the official row of that se
   expect(archivedTaiwanClose(series(date, 'live', 247.5), early, tw)).toBe(false);
   expect(archivedTaiwanClose(series(date), proof(close - 86400), tw)).toBe(false);
   expect(archivedTaiwanClose({ bars: [bar] }, early, tw)).toBe(false);
+});
+
+it('needs no quote warning only when the archived row is the latest finished session', () => {
+  const at = (stamp: string) => Date.parse(stamp + '+08:00') / 1000;
+  const sessions = Object.fromEntries([day, date, '2026-12-16'].map(d => [d, { open: at(d + 'T09:00:00'), close: at(d + 'T13:30:00'), earlyClose: false }]));
+  const calendar = { recentSessions: (_: string, today: string, count: number) => Object.keys(sessions).filter(d => d <= today).slice(-count),
+    sessionForDate: (_: string, d: string) => sessions[d] ?? null } as unknown as Parameters<typeof archiveHasLatestClose>[3];
+  const latest = (lastDate: string, stamp: string) => archiveHasLatestClose(lastDate, tw, at(stamp), calendar);
+  expect(latest(date, `${date}T20:00:00`)).toBe(true);
+  expect(latest(date, '2026-12-16T08:30:00')).toBe(true); // before the next open
+  expect(latest(date, '2026-12-16T09:30:00')).toBe(false); // trading: a live quote is missing
+  expect(latest(date, '2026-12-16T14:00:00')).toBe(false); // a newer close exists
+  expect(latest(day, `${date}T20:00:00`)).toBe(false);
+  expect(archiveHasLatestClose(date, tw, at(`${date}T20:00:00`), { ...calendar!, recentSessions: () => [] })).toBe(false);
 });
 
 it('names regular-lot scope only for verified Fugle intraday, and never calls unverified US volumes consolidated', () => {

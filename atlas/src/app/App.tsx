@@ -4,7 +4,7 @@ import { isKnownFund } from '../market-data/fundIdentity';
 import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
-import { archivedTaiwanClose, atTaiwanClose, chartClosingVolume, newestStockQuote, taiwanCloseDue, usDailyClose } from '../market-data/stockClosingQuote';
+import { archivedTaiwanClose, archiveHasLatestClose, atTaiwanClose, chartClosingVolume, newestStockQuote, taiwanCloseDue, usDailyClose } from '../market-data/stockClosingQuote';
 import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } from '../ui/StockHeaderIdentity';
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
@@ -2185,7 +2185,8 @@ export function App({
           {pendingUsDaily && <p className="archive-availability" role="status" data-testid="pending-stock-candle">
             紐約 {pendingUsDaily.quoteDay.slice(5).replace('-', '/')} 報價 {formatPrice(chosenQuote?.price ?? null)}，日 K 待同步。標頭與圖表至 {pendingUsDaily.candleDay.slice(5).replace('-', '/')}。
           </p>}
-          {!pendingCandleDay && !pendingUsDaily && result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
+          {!pendingCandleDay && !pendingUsDaily && result?.archive?.status === 'unavailable'
+            && !archiveHasLatestClose(result.archive.lastDate, market, clockNow / 1000) && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
           </p>}
           <div className="chart-series-status">
