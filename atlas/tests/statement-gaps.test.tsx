@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
+import { statementRows } from '../src/fundamentals/financialStatements';
 import { parseFinancials } from '../src/fundamentals/FinancialHistory';
 import { parseStatementGaps, statementGapsFor } from '../src/report/statementGaps';
 import { buildView, explainView } from '../src/ui/financials/financialsView';
@@ -28,6 +29,23 @@ const gapsOf = (entry: object) => statementGapsFor(file(entry), 'AAPL');
 const text = (html: string) => html.replace(/<[^>]+>/g, '');
 
 describe('statement gaps', () => {
+  it('shows investment company amounts as distinct lines, not industrial sales or earnings', () => {
+    const raw = { version: 1, symbol: 'FUND', market: 'US', currency: 'USD', statementBasis: 'bdc-investment-operations',
+      quarterly: { end: ['2026-06-30', '2026-03-31'], values: { bdcInvestmentIncome: [20, 10], bdcNetAssetsFromOperations: [-3, 4] } } };
+    const result = parseFinancials(raw);
+    if (result.status !== 'ok') throw Error('missing financials');
+    expect(result.data.quarterly.values.revenue).toEqual([null, null]);
+    expect(result.data.quarterly.values.netIncome).toEqual([null, null]);
+    const rows = statementRows(result.data, 'quarterly', 'income');
+    expect(rows.find((r) => r.label === '投資總收入')?.values).toEqual([10, 20]);
+    expect(rows.find((r) => r.label === '營運造成的淨資產增減')?.values).toEqual([4, -3]);
+    expect(rows.some((r) => r.id === 'revenue' || r.id === 'netIncome')).toBe(false);
+  });
+  it('distinguishes a missing company file from a missing standing quarter', () => {
+    expect(gapsOf({ missingFile: 'wait' })?.missingFile).toBe('等 SEC 更新');
+    expect(gapsOf({ missingFile: 'unrecognized' })?.missingFile).toBeNull();
+    expect(gapsOf({ freq: 'half' })?.missingFile).toBeNull();
+  });
   it('knows a reason only for the listed cells, and a whole-column one only in the recent window', () => {
     const gaps = gapsOf({ gaps: { none: ['q:*:equity', `q:${ends.at(-2)},${last}:eps,revenue`], unknown: [`q:${last}:netIncome`] } })!;
     const at = ends.length - 1;

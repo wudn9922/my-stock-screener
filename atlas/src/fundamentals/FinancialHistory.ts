@@ -112,6 +112,8 @@ export interface SecIncomeFiling {
 export type Q4EpsDifference = 'plain' | 'doubtful';
 
 export interface FinancialSeries {
+  /** Distinct BDC statement, not commercial revenue or parent net income. */
+  bdcOperations?: { investmentIncome: (number | null)[]; operatingChange: (number | null)[] };
   /** Period end dates, ascending (YYYY-MM-DD). */
   end: string[];
   /** Actual SEC period end; `end` keeps the existing alignment and fiscal labels. */
@@ -149,6 +151,7 @@ export interface FinancialSeries {
 }
 
 export interface FinancialHistory {
+  statementBasis?: 'bdc-investment-operations';
   version: 1;
   symbol: string;
   market: 'US' | 'TW';
@@ -357,7 +360,7 @@ function parseQuality(value: unknown): EpsQuality | null {
   return Object.keys(out).length > 0 ? out : null;
 }
 
-export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false): FinancialSeries {
+export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false, bdc = false): FinancialSeries {
   const block = recordOf(raw);
   const ends = arrayOf(block.end);
   const fy = arrayOf(block.fy);
@@ -383,6 +386,13 @@ export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false): Fi
   });
   const order = [...byEnd.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(-MAX_PERIODS[kind]);
   const out = emptySeries();
+  if (bdc) {
+    const col = (name: string) => {
+      const values = arrayOf(rawValues[name]);
+      return order.map(([, i]) => values.length === ends.length ? finiteOrNull(values[i]) : null);
+    };
+    out.bdcOperations = { investmentIncome: col('bdcInvestmentIncome'), operatingChange: col('bdcNetAssetsFromOperations') };
+  }
   if (noGross) out.grossNotApplicable = true;
   for (const [end, index] of order) {
     out.end.push(end);
@@ -618,6 +628,7 @@ const historySchema = z
     currency: optionalText,
     foreignReporter: z.unknown().optional(),
     grossProfitNotApplicable: z.unknown().optional(),
+    statementBasis: z.unknown().optional(),
     adrRatio: z.unknown().optional(),
     generatedAt: optionalText,
     checkedAt: optionalText,
@@ -645,7 +656,9 @@ const historySchema = z
       const number = finiteOrNull(value);
       return number === null ? null : Math.max(0, Math.floor(number));
     };
+    const isBdc = market === 'US' && raw.statementBasis === 'bdc-investment-operations';
     const history: FinancialHistory = {
+      ...(isBdc ? { statementBasis: 'bdc-investment-operations' as const } : {}),
       version: 1,
       symbol,
       market,
@@ -656,8 +669,8 @@ const historySchema = z
       checkedAt: validDate(raw.checkedAt),
       source: raw.source,
       fyEndMonth: month !== null && Number.isInteger(month) && month >= 1 && month <= 12 ? month : null,
-      annual: parseSeries(raw.annual, 'annual', raw.grossProfitNotApplicable === true),
-      quarterly: parseSeries(raw.quarterly, 'quarterly', raw.grossProfitNotApplicable === true),
+      annual: parseSeries(raw.annual, 'annual', raw.grossProfitNotApplicable === true, isBdc),
+      quarterly: parseSeries(raw.quarterly, 'quarterly', raw.grossProfitNotApplicable === true, isBdc),
       split: {
         adjusted: split.adjusted === true,
         events: arrayOf(split.events).flatMap((event) => {

@@ -50,6 +50,61 @@ TEXTS = {
 }
 
 
+# Blank documents are distinct from blank fields: do not invent a period or imply the company never filed.
+MISSING_FILES = {
+    "short-history": "已找到申報，但尚無足夠可核對的同期間財報數字",
+    "no-cik": "SEC 名單找不到相符的發行人",
+    "issuer-unverified": "SEC 發行人身分或上市代號尚未核實",
+    "name-differs": "交易所和 SEC 的發行人名稱尚未核對一致",
+    "investment-company": "投資公司另採專用口徑，數字尚未核實",
+    "no-periodic-filing": "目前查到的申報清單沒有可採用的定期財報",
+    "no-facts": "SEC 無可用結構化數字，不代表未申報",
+    "no-us-gaap": "SEC 資料的會計科目或幣別尚未核實",
+    "us-gaap-no-usable-facts": "SEC 美式會計數字尚無法確認期間",
+    "ifrs-no-usable-facts": "SEC 國際準則數字尚無法確認期間",
+    "no-recent-report": "僅找到較早的財報，近期資料尚未核實",
+    "blank-check": "申報屬空殼公司，不能當作現行營運公司的歷史",
+    "asset-backed": "申報屬資產證券化主體，不能當作現行公司財報",
+    "bdc-no-pair": "投資總收入與營運淨資產變動尚未核對",
+    "registration-unverified": "註冊申報的公司、期間或財報數字尚未核實",
+    "interim-unverified": "已查外國公司臨時申報，尚未核實單季合併財報",
+    "fetch-error": "讀取 SEC 資料未完成，留待下次再查",
+    "pending": "尚待查核這家公司的原始申報",
+    "bank-reports": "銀行曾向 FDIC 申報，SEC 財報尚未核實",
+}
+TEXTS.update({"file-" + code: msg for code, msg in MISSING_FILES.items()})
+
+
+# Evidence of previously published bank reports, not an exclusion list. A new SEC
+# file wins; a ticker alone (e.g. a later company that reuses it) is insufficient.
+# Issuer filings: Bank OZK https://ir.ozk.com/static-files/658c7447-2668-48cd-94fb-fa8d00e1c485
+# TowneBank https://s201.q4cdn.com/520199522/files/doc_financials/2025/q4/TOWN-2025-12-31-10K-FINAL.pdf
+# Northeast Bank https://investor.northeastbank.com/static-files/c20982c7-1df0-4aaf-b4ab-34edc68f97f6
+BANK_REPORT_NAMES = {"NBN": "northeast bank", "TOWN": "towne bank", "OZK": "bank ozk"}
+
+
+def missing_files(report, index):
+    coverage = ((index.get(fin.SEC_NEW_FILES_KEY) or {}).get("files") or {})
+    universe = read_json(report / "universe.json") or {}
+    fields = universe.get("fields") or []
+    if "symbol" not in fields:
+        return {}
+    result = {}
+    for row in ((universe.get("markets") or {}).get("US") or {}).get("rows") or []:
+        if not isinstance(row, list):
+            continue
+        entry = dict(zip(fields, row, strict=False))
+        key = fin.financials_key(entry.get("symbol"))
+        if not key or fin.market_of(key) != "US" or (report / "financials" / f"{key}.json").is_file():
+            continue
+        reason = (coverage.get(key) or {}).get("outcome")
+        if (reason in {"no-cik", "issuer-unverified"} and key in BANK_REPORT_NAMES
+                and str(entry.get("name") or "").strip().casefold() == BANK_REPORT_NAMES[key]):
+            reason = "bank-reports"
+        result[key] = "file-" + (reason if reason in MISSING_FILES else "pending")
+    return result
+
+
 def one_eps(codes):
     """{target: code} with "eps" for the periods without any EPS: the page shows the basic one when diluted is blank."""
     result = {target: code for target, code in codes.items() if not target.endswith((":epsBasic", ":epsDiluted"))}
@@ -112,7 +167,7 @@ def build(report, today):
     us, abroad = index.get(fin.SEC_GAPS_KEY), index.get(fin.FOREIGN_COVERAGE_KEY)
     known = us.get("items") if isinstance(us, dict) else None
     files = abroad.get("files") if isinstance(abroad, dict) else None
-    if not isinstance(known, dict) and not isinstance(files, dict):
+    if not any(isinstance(x, dict) for x in (known, files, (index.get(fin.SEC_NEW_FILES_KEY) or {}).get("files"))):
         return None
     companies, days = {}, []
     ledger = index.get("recentRevenueGaps") or {}
@@ -145,7 +200,9 @@ def build(report, today):
             freq = SEMIANNUAL_PART
         companies[key] = company(foreign_gaps(document, entry, today) if document else {}, document, freq)
     companies = {key: value for key, value in sorted(companies.items()) if value}
-    used = {code for value in companies.values() for code in (value.get("freq"), *value.get("gaps", ()))}
+    for key, reason in missing_files(report, index).items():
+        companies.setdefault(key, {})["missingFile"] = reason
+    used = {code for value in companies.values() for code in (value.get("freq"), value.get("missingFile"), *value.get("gaps", ()))}
     days = [day for day in (*days, (abroad or {}).get("checkedOn")) if fin.parse_day(day)]
     return {"version": 1, "asOf": max(days, default=today.isoformat()),
             "texts": {code: text for code, text in TEXTS.items() if code in used}, "companies": companies}

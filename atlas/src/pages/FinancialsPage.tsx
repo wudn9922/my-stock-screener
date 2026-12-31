@@ -262,7 +262,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   const restating = useMemo(() => (displayHistory ? hasEpsRestatement(displayHistory) : false), [displayHistory]);
   const epsBasis: EpsDisplayBasis = restating ? epsBasisChoice : 'restated';
   const [gapsFile, setGapsFile] = useState<StatementGapsFile | null>(null);
-  const wantsGaps = history?.market === 'US';
+  const wantsGaps = history?.market === 'US' || (!!key && !isTaiwanSymbol && result?.status === 'missing');
   useEffect(() => {
     if (!wantsGaps) return;
     let active = true;
@@ -350,7 +350,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     );
   else if (result.status === 'missing')
     body = (
-      <PageState kind="empty" title="財報資料尚未產生" message={`${result.message}排程每天更新，新加入的股票約需一兩天；指數、ETF 沒有財報。`} />
+      <PageState kind="empty" title="財報資料尚未產生" message={gaps?.missingFile ?? `${result.message}排程每天更新，新加入的股票約需一兩天；指數、ETF 沒有財報。`} />
     );
   else if (!('data' in result))
     body = <PageState kind="error" title={result.status === 'invalid' ? '財報資料無法辨識' : '財報資料載入失敗'} message={result.message} onRetry={retry} />;
