@@ -125,9 +125,8 @@ class USSafeTailTests(_ArchiveCase):
                                  expected)
 
     def test_real_old_close_conflict_is_not_hidden_by_exact_recent_closes(self):
-        packet = self.source(skip=1)
+        packet = self.source(skip=1, close=".72")
         packet["rows"][0][4] = ".7290"
-        packet["rows"][-3][1] = ".69"
         self.collect(packet)
         self.assert_held("close-mismatch")
         self.assertEqual(self.entry["archiveRejectedClose"]["date"], self.old[1][0])
@@ -148,6 +147,26 @@ class USSafeTailTests(_ArchiveCase):
         packet["rows"][-5][4] = ".72"  # immediately before the split, not settled exactly
         with self.assertRaisesRegex(ValueError, "split-in-range"):
             self.checked(packet)
+
+    def test_existing_full_ohl_proof_does_not_require_the_new_stricter_close_match(self):
+        # $0.01 on a $100 stock is within the existing full-history tick
+        # guard, but it is neither exact nor rounding of the original close.
+        self.symbol = "FULL"
+        self.old = [ka.normalize([d, 100, 101, 99, 100, 1000]) for d in self.days[:-2]]
+        self.tail = [ka.normalize([d, 100, 101, 99, 100, 1000]) for d in self.days[-2:]]
+        self.seed(self.symbol, self.old)
+        self.cache_rows(self.symbol, self.old)
+        self.entry = self.job.entry(self.symbol)
+        self.entry.update(archiveAdjustmentBlocked=True, archiveAdjustmentBlockReason="us-source-revision",
+                          failReason="US source revision held: ohl-outside-tolerance")
+        packet = self.source(close="100.01")
+        packet["rows"][-3][2] = "104.0000"
+        self.collect(packet)
+        proof = ka.json_read(rev.proof_path(self.cache, self.symbol), None)
+        self.assertIsNotNone(proof, self.entry.get("failReason"))
+        self.assertEqual(proof["version"], rev.MINOR_PROOF)
+        self.assertEqual(self.job.fetch_chart.call_count, 2)
+        self.assertEqual(ka.symbol_rows(self.archive, self.symbol), self.old)
 
     def test_rejected_safe_tail_split_never_enters_the_rewrite_lane(self):
         self.entry["archiveRejectedClose"] = {"date": self.old[-1][0], "archive": ".7227", "yahoo": ".72"}

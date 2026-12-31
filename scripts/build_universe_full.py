@@ -1368,8 +1368,11 @@ class Run:
                         try:
                             proof, tail = safe_tail(packet, accepted)
                         except (ArithmeticError, KeyError, TypeError, ValueError) as rejected:
-                            # A failed append-only proof never enters the split
-                            # rewrite or another more permissive recovery lane.
+                            # An original OHL hold can still use the existing full
+                            # history check. A failure of the new proof alone
+                            # never authorizes a split rewrite or a gap fill.
+                            if str(exc) == "ohl-outside-tolerance" and str(rejected) != "split-in-range":
+                                raise exc from None
                             raise AdjustmentHold("us-source-revision", f"US source revision held: {rejected}") from rejected
                 else:
                     tail = recovery.taiwan_tail(symbol, retained, packet, accepted, self.now, closed)
