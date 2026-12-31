@@ -20,10 +20,25 @@ const panel = (f: Partial<VolumeForecast> = {}, symbol = '2330.TW') =>
   renderToStaticMarkup(<StockVolumeForecastPanel symbol={symbol} forecast={{...sample, ...f}} />);
 
 describe('native stock volume readouts', () => {
-  it('does not format a turnover forecast in either stock-only renderer', () => {
-    const money = {metric:'turnover',unit:'TWD',source:'fugle-index-turnover'} as const;
-    expect(chip(money)).toBe('');
-    expect(panel(money,'^TWOII')).toBe('');
+  describe('index turnover', () => {
+    const money = { metric:'turnover', unit:'TWD', source:'fugle-index-turnover', currentCumVolume:182_300_000_000,
+      estimatedFullDayVolume:541_960_000_000, refFullDayVolume:458_412_000_000, vsRefRatio:1.1823, vsRefChangePct:18.23 } as const;
+    const words = (f: Partial<VolumeForecast> = {}) => chip({ ...money, ...f }).replace(/<[^>]+>/g, '');
+    it('states the day in 億, never in 張, shares or 量', () => {
+      expect(words()).toContain('估全日 5,420億 · 較昨 +18.2%');
+      expect(words({ status:'post_close', currentCumVolume:535_660_000_000, vsRefChangePct:16.85 })).toContain('成交 5,357億 · 較昨 +16.9%');
+      expect(words({ isRefDateRolledBack:true })).toContain('較 10/07 +18.2%');
+      for (const f of [{}, { status:'post_close' as const }]) expect(words(f)).not.toMatch(/張|股|量/);
+    });
+    it('keeps the early-session note and the amount so far when no estimate can be made', () => {
+      expect(words({ status:'early_noise', timeKey:'09:10' })).toContain('早盤 15 分波動大');
+      expect(words({ status:'unavailable', estimatedFullDayVolume:null, vsRefChangePct:null })).toContain('累計 1,823億');
+      expect(words({ status:'special_day_skipped' })).toContain('累計 1,823億');
+    });
+    it('shows nothing without a verified amount, and never on the 價量 page', () => {
+      expect(chip({ ...money, currentCumVolume:null, estimatedFullDayVolume:null })).toBe('');
+      expect(panel(money,'^TWOII')).toBe('');
+    });
   });
   it('puts the predicted change (not either same-time ratio) on the chip and discloses both ratios and the cutoff', () => {
     expect(chip()).toContain('估量較昨 +21.6%');

@@ -19,7 +19,24 @@ function quantity(value: number | null, symbol: string, exact = false): string {
   const lots = `${lotNumber.format(shares / 1000)} 張`;
   return exact ? `${lots}（${formatMarketVolumeDetail(shares, symbol)}）` : lots;
 }
+const hundredMillions = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 0 });
+/** An index's market-wide money, in the 億 the market itself is quoted in. */
+const money = (value: number | null) => value === null || !Number.isFinite(value) ? '—' : `${hundredMillions.format(value / 1e8)}億`;
+
+/** A verified amount is all an index needs; without one the chart keeps its own volume note. */
+export const hasIndexTurnover = (f: VolumeForecast | null | undefined): f is VolumeForecast =>
+  f?.metric === 'turnover' && f.currentCumVolume !== null;
+
+function turnoverHeadline(f: VolumeForecast) {
+  const settled = f.status === 'post_close', predicting = f.status === 'ok' || f.status === 'early_noise';
+  const change = (settled || predicting) && f.vsRefChangePct !== null
+    ? ` · 較${f.isRefDateRolledBack && f.refDate ? ` ${f.refDate.slice(5).replace('-', '/')}` : '昨'} ${formatPercent(f.vsRefChangePct, 1)}` : '';
+  if (settled) return `成交 ${money(f.currentCumVolume)}${change}`;
+  if (predicting && f.estimatedFullDayVolume !== null) return `估全日 ${money(f.estimatedFullDayVolume)}${change}`;
+  return `累計 ${money(f.currentCumVolume)}`;
+}
 function headline(f: VolumeForecast, symbol: string) {
+  if (f.metric === 'turnover') return turnoverHeadline(f);
   return volumeComparison(f) ?? (f.status === 'post_close' ? `收盤量 ${quantity(f.currentCumVolume, symbol)}`
     : f.currentCumVolume !== null ? `累計 ${quantity(f.currentCumVolume, symbol)}` : '收盤量暫不估算');
 }
@@ -35,26 +52,30 @@ const LEAD_ROWS = /^(預估全日量|實際收盤量|今日實際累計量|20 �
 
 /** `page`: the 價量 page drops rows without a value; the chart's tooltip keeps them as 「—」. */
 function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast: VolumeForecast; page?: boolean }) {
-  const marketClock = marketVolumeUnit(symbol) === '張' ? '台北' : '紐約';
-  const source = f.source === 'fugle-regular-lots' ? '富果 · 台股正式盤整股（不含零股）'
+  const turnover = f.metric === 'turnover';
+  const marketClock = turnover || marketVolumeUnit(symbol) === '張' ? '台北' : '紐約';
+  const amount = (value: number | null) => turnover ? value === null ? '—' : `${money(value)}元` : quantity(value, symbol, true);
+  const [volumeWord, totalWord, estimateWord] = turnover ? ['成交金額', '全日成交金額', '估計金額'] : ['量', '正式盤總量', '估量'];
+  const source = turnover ? '富果 · 大盤 5 分成交金額（盤中統計，和收盤後公布的全日統計可能略有不同）'
+    : f.source === 'fugle-regular-lots' ? '富果 · 台股正式盤整股（不含零股）'
     : f.source === 'yahoo-us-rth' ? 'Yahoo · 美股正式盤（非回測 SIP 資料，涵蓋範圍未驗證）' : null;
   const skip = f.status === 'special_day_skipped';
   const settled = f.status === 'post_close';
   const predicting = f.status === 'ok' || f.status === 'early_noise';
   const change = (predicting || settled) && f.vsRefChangePct !== null ? formatPercent(f.vsRefChangePct, 1) : null;
   const rows: [string, string][] = [
-    ...(!skip && !settled ? [['預估全日量', quantity(predicting ? f.estimatedFullDayVolume : null, symbol, true)] as [string, string]] : []),
-    [settled ? '實際收盤量' : '今日實際累計量', quantity(f.currentCumVolume, symbol, true)],
+    ...(!skip && !settled ? [[turnover ? '預估全日成交金額' : '預估全日量', amount(predicting ? f.estimatedFullDayVolume : null)] as [string, string]] : []),
+    [turnover ? settled ? '全日成交金額' : '今日累計成交金額' : settled ? '實際收盤量' : '今日實際累計量', amount(f.currentCumVolume)],
     ...(skip ? [] : [
       ['歷史累計進度 F(t)', percent(f.historicalProgressF)],
       ['基準日', f.refDate ? formatDateTime(f.refDate, false) : '—'],
-      ['基準日正式盤總量', quantity(f.refFullDayVolume, symbol, true)],
-      [settled ? '收盤量較基準日' : '估量較基準日', change ? `${change}（${multiple(f.vsRefRatio)}）` : '—'],
-      ['20 日同期量比', multiple(f.rvol20SameTime) + sampleSize(f)],
-      ['基準日同期量比', multiple(f.vsRefSameTimeRatio)],
+      [`基準日${totalWord}`, amount(f.refFullDayVolume)],
+      [`${settled ? turnover ? volumeWord : `收盤${volumeWord}` : estimateWord}較基準日`, change ? `${change}（${multiple(f.vsRefRatio)}）` : '—'],
+      [turnover ? '20 日同時段倍數' : '20 日同期量比', multiple(f.rvol20SameTime) + sampleSize(f)],
+      [turnover ? '基準日同時段倍數' : '基準日同期量比', multiple(f.vsRefSameTimeRatio)],
       ['有效正常歷史', `${f.validHistoryDays} 日（最多 20 日）`],
-      ['已驗證成交格密度', f.activeBarRatio !== null && f.densityHistoryDays
-        ? `${percent(f.activeBarRatio)}（${f.densityHistoryDays} 日）` : percent(f.activeBarRatio)],
+      ...(turnover ? [] : [['已驗證成交格密度', f.activeBarRatio !== null && f.densityHistoryDays
+        ? `${percent(f.activeBarRatio)}（${f.densityHistoryDays} 日）` : percent(f.activeBarRatio)]]),
     ] as [string, string][]),
   ];
   const facts = (shown: typeof rows) => shown.length > 0 && <dl className="forecast-facts">
@@ -63,13 +84,13 @@ function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast
   const known = rows.filter(([, value]) => !value.startsWith('—'));
   const notes = <>
     {!skip && f.isRefDateRolledBack && <p className="forecast-note">基準日已回溯{f.refRollbackReason ? `：${specialDayLabel(f.refRollbackReason)}` : ''}。</p>}
-    {!skip && f.activeBarRatio !== null && <p className="forecast-note">成交格密度＝有成交的已驗證時段／應有時段；沒有成交的時段以 0 計，無法確認的不計。</p>}
+    {!skip && !turnover && f.activeBarRatio !== null && <p className="forecast-note">成交格密度＝有成交的已驗證時段／應有時段；沒有成交的時段以 0 計，無法確認的不計。</p>}
   </>;
   const caution = <>
     {f.lowDensityWarning && !skip && <p className="forecast-note">{settled || f.status !== 'ok' && f.status !== 'early_noise' ? '平日成交量少或時段稀疏。' : '平日成交量少或時段稀疏，估量僅供參考。'}</p>}
     {f.infoBadge && <p className="forecast-note">{f.infoBadge}</p>}
   </>;
-  const origin = source && <p className="forecast-source">{source}。僅加總已完成的正式盤 5 分 K，不混用日 K 成交量。</p>;
+  const origin = source && <p className="forecast-source">{source}。{turnover ? '只加總已完成的 5 分 K。' : '僅加總已完成的正式盤 5 分 K，不混用日 K 成交量。'}</p>;
   return <>
     <p className="forecast-stamp"><time dateTime={f.date}>{formatDateTime(f.date, false)}</time>
       {f.timeKey ? ` · 累計至 ${f.timeKey}（${marketClock}）` : `（${marketClock}交易日）`}
@@ -79,7 +100,7 @@ function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast
     {!skip && f.status !== 'ok' && f.status !== 'post_close' && (
       <p className="forecast-note">{f.status === 'early_noise' ? '早盤波動大，僅供參考。' : f.statusReason}</p>
     )}
-    {settled && f.statusReason && <p className="forecast-note">{f.statusReason}</p>}
+    {settled && f.statusReason && <p className="forecast-note">{turnover ? f.statusReason.replace('實際總量', '實際總額') : f.statusReason}</p>}
     {page ? <>
       {facts(known.filter(([name]) => LEAD_ROWS.test(name)))}
       {caution}
@@ -106,7 +127,7 @@ export function StockVolumeForecastChip({ symbol, forecast: f, dailyClose }: For
   const id = useId();
   const open = mode !== 'closed';
   useDismissOutside(open, () => [host.current], () => setMode('closed'));
-  if (f?.metric === 'turnover') return null;
+  if (f?.metric === 'turnover' && !hasIndexTurnover(f)) return null;
   // Only replace an empty readout; verified RTH estimates, special sessions, ratios and actuals keep their own scope.
   const fallback = dailyClose && (!f || (f.status === 'unavailable' && f.currentCumVolume === null && !volumeComparison(f))) ? dailyClose : undefined;
   if (!f && !fallback) return null;
