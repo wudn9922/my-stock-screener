@@ -4,7 +4,7 @@ import { isKnownFund } from '../market-data/fundIdentity';
 import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
-import { atTaiwanClose, chartClosingVolume, newestStockQuote, taiwanCloseDue, usDailyClose } from '../market-data/stockClosingQuote';
+import { archivedTaiwanClose, atTaiwanClose, chartClosingVolume, newestStockQuote, taiwanCloseDue, usDailyClose } from '../market-data/stockClosingQuote';
 import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } from '../ui/StockHeaderIdentity';
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
@@ -1039,7 +1039,10 @@ export function App({
   const chosenQuote = historyOnly ? barQuote : twStockQuote ? newestStockQuote(entryQuote?.quote, fallbackQuote, closeDue) : entryQuote?.quote ?? fallbackQuote;
   const witnessedAuction = taiwanHeadline && result?.bars.at(-1)?.time && result.bars.at(-1)!.volume > 0
     ? { asOf: result.bars.at(-1)!.time } : null;
-  const staleStockClose = closeDue !== null && witnessedAuction?.asOf !== closeDue && !atTaiwanClose(chosenQuote, closeDue);
+  const archivedStockClose = closeDue !== null && !atTaiwanClose(chosenQuote, closeDue) && !!chosenQuote
+    && calendarDate(chosenQuote.asOf, market) === calendarDate(closeDue, market)
+    && archivedTaiwanClose(currentSeries ? result : null, chosenQuote, market);
+  const staleStockClose = closeDue !== null && witnessedAuction?.asOf !== closeDue && !atTaiwanClose(chosenQuote, closeDue) && !archivedStockClose;
   const pendingStockClose = staleStockClose && !entryQuote && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
     && (!chosenQuote || calendarDate(chosenQuote.asOf, market) !== calendarDate(nowForQuote / 1000, market));
   const showTaiwanQuoteLoading = !historyOnly && loadingTaiwanQuote && !taiwanHeadline;
@@ -1682,7 +1685,7 @@ export function App({
   const referenceBadge = displayedTaiwanQuote?.badge === '收盤價' || displayedTaiwanQuote?.badge === '參考價'
     ? displayedTaiwanQuote.badge : null;
   const closedQuoteLabel = !asset && !regularOpen && providerId !== 'demo'
-    ? (staleStockClose || quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
+    ? (staleStockClose || !archivedStockClose && quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
   const dataStateLabel = historyOnly ? '歷史' : closedQuoteLabel ?? referenceBadge ?? (providerId === 'demo' ? '模擬'
     : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲');
   const compactQuoteState = historyOnly ? '歷史' : closedQuoteLabel ?? referenceBadge ?? (taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
@@ -1741,7 +1744,7 @@ export function App({
     : pendingStockClose ? null : staleStockClose && headerQuote
     ? headerQuote.dailyBucketTime ? `收盤價尚未取得 · ${formatDateTime(headerQuote.asOf, false).slice(5)} 日線，成交時間未確認`
     : `收盤價尚未取得 · ${formatDateTime(headerQuote.asOf).slice(calendarDate(headerQuote.asOf, market) === today ? 11 : 5)} 報價` : (regularOpen ? taiwanHeadline?.status : null) ?? (!asset && publishedQuote
-    ? usIndexHeadline ? usIndexHeadlineStatus(publishedQuote) : displayedTaiwanQuote?.text ?? quoteStatus(symbol, publishedQuote, undefined, clockNow)
+    ? usIndexHeadline ? usIndexHeadlineStatus(publishedQuote) : displayedTaiwanQuote?.text ?? quoteStatus(symbol, archivedStockClose ? { ...publishedQuote, closeSettled: true } : publishedQuote, undefined, clockNow)
     : !asset && !regularOpen && taiwanHeadline ? '已收盤' : null));
   // Keep the date-only label where no US extended session is shown, so the
   // valuation stays on the same row. When New York quotes can sit beside it,

@@ -184,6 +184,18 @@ export class ArchiveFirstProvider implements MarketDataProvider {
   }
 }
 
+/** The official Taiwan rows are published around 18:15 Taipei, but a browser that read the index
+ * earlier keeps it for the rest of the UTC day. Name the finished session worth one more look. */
+const TW_ARCHIVE_DELAY_SECONDS = 4 * 3600;
+function missingTaiwanDay(value: LiveDaily, daily: BarResult, closed: ReadonlySet<string>): string | null {
+  const profile = getMarketProfile(value.symbol);
+  if (profile.market !== 'TW' || isIndexSymbol(value.symbol) || !value.quote || !daily.archive) return null;
+  const day = calendarDate(value.quote.asOf, profile), session = marketCalendar.sessionForDate('TW', day);
+  if (session === null || closed.has(day) || daily.archive.lastDate >= day) return null;
+  const close = session?.close ?? marketDateTime(day, profile.sessionCloseMinutes, profile);
+  return value.retrievedAt >= close + TW_ARCHIVE_DELAY_SECONDS ? day : null;
+}
+
 export async function mergeArchivedLive(current: BarResult, value: LiveDaily, timeframe: Timeframe,
   archive: KlineArchive = klineArchive()): Promise<BarResult> {
   const closed = new Set([...(current.closedSessions ?? []),...closedMarketDates(value.symbol)]);
@@ -199,6 +211,11 @@ export async function mergeArchivedLive(current: BarResult, value: LiveDaily, ti
   let daily = await archive.getDaily(value.symbol);
   if (!daily) return current;
   for (const day of daily.closedSessions ?? []) closed.add(day);
+  const twDay = missingTaiwanDay(value, daily, closed);
+  if (twDay) {
+    const refreshed = await archive.getDailyThrough?.(value.symbol, twDay).catch(() => null);
+    if (refreshed?.archive && refreshed.archive.lastDate > daily.archive!.lastDate) daily = refreshed;
+  }
   let merged = mergeArchiveDaily(daily.bars, value.bars, value.symbol, undefined, closed);
   let recoveredFromArchive = false;
   const gap = usStockCandleGap(value.symbol, timeframe, merged.bars.at(-1)?.time, value.quote);

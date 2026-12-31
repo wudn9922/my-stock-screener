@@ -4,6 +4,7 @@ import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite, yahooChart } from './mocks';
+import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 
 const symbol = '2603.TW', date = '2026-12-15', before = '2026-12-14';
 const wall = new Date(`${date}T14:00:00+08:00`);
@@ -121,6 +122,44 @@ test('2382: 13:46 shows the 13:12 print and provisional candle until the confirm
   const finished = closeReads;
   await page.clock.fastForward(62_000);
   expect(closeReads).toBe(finished);
+});
+
+for (const [name, printed] of [['auction stamped 13:30:06', '13:30:06'], ['no auction trade, last trade 13:07', '13:07:00']] as const)
+test(`1618 in the evening: ${name} is the closing price once the official row is published`, async ({page}) => {
+  const ticker = '1618.TW', day = '2026-12-28', previous = '2026-12-24';
+  await page.clock.install({time:new Date(day+'T19:30:00+08:00')});
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json',r=>r.fulfill({contentType:'application/json',body:calendar}));
+  // This browser first receives the index it read before the evening publication.
+  const older = `Date,Open,High,Low,Close,Volume\n2026-12-23,30.6,31,30.4,30.8,90000\n${previous},30.5,31.1,30.5,30.95,134134\n`;
+  const full = older + `${day},30.75,32.8,30.75,32.15,382856\n`;
+  await page.route('**/kline-archive/**', r => {
+    const url = r.request().url(), rows = url.includes('archive-reload') ? full : older;
+    if (!url.includes('/tw/' + ticker)) return r.fulfill({status:404});
+    return r.fulfill(url.includes('.json') ? {json:archiveIndexFixture(ticker,{2026:rows})} : {contentType:'text/csv',body:rows});
+  });
+  const payload = yahooChart(ticker,'1d'), row = payload.chart.result[0]!;
+  row.timestamp = [stamp(previous,'09:00'),stamp(day,'09:00')];
+  Object.assign(row.meta,{symbol:ticker,currency:'TWD',exchangeTimezoneName:'Asia/Taipei',chartPreviousClose:30.95,
+    regularMarketTime:Date.parse(`${day}T${printed}+08:00`)/1000,regularMarketPrice:32.15});
+  row.indicators.quote = [{open:[30.5,30.75],high:[31.1,32.8],low:[30.5,30.75],close:[30.95,32.15],volume:[134134,382000]}];
+  await page.route('**/functions/v1/market-chart**', r => {
+    const q = new URL(r.request().url()).searchParams;
+    if (q.get('quotes')?.split(',').includes(ticker)) return r.fulfill({json:{results:{[ticker]:payload},errors:{}}});
+    return q.has('volumeProfile') ? r.fulfill({status:503,json:{status:'unavailable'}}) : r.fallback();
+  });
+  await page.goto(`./?page=chart&symbol=${ticker}&tf=1D`);
+  const quote = page.getByTestId('header-quote');
+  await expect(quote).toContainText('32.15');
+  await expect(quote).toContainText('+3.88%');
+  const compactHeader = await page.locator('.ws-header-compact').isVisible();
+  if (compactHeader) await expect(page.locator('.ws-live-short:visible')).toHaveText('12/28 收盤');
+  else await expect(page.getByText(`已收盤 · 最後成交 12/28 ${printed.slice(0,5)} 台北`,{exact:true}).filter({visible:true}).last()).toBeVisible();
+  await expect(page.getByTestId('stock-volume-forecast').filter({visible:true})).toContainText('收盤量 383 張');
+  await expect(page.getByText(/收盤價尚未取得|尚待收盤價|待收盤價/)).toHaveCount(0);
+  await expect(page.getByTestId('provisional-tw-daily')).toHaveCount(0);
+  await expect(page.getByTestId('ohlc-header')).toContainText('C 32.15');
 });
 
 test('Batch 15: verified five-minute closing auction has volume and prior-candle change', async ({page},info) => {
