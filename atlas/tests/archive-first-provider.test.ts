@@ -182,6 +182,51 @@ describe('archive-first chart C2', () => {
   });
 });
 
+describe('Taiwan daily row published after the index was read', () => {
+  const head = 'Date,Open,High,Low,Close,Volume\n2026-12-29,30.6,31,30.4,30.8,90000\n2026-12-30,30.5,31.1,30.5,30.95,134134\n';
+  const full = head + '2026-12-31,30.75,32.8,30.75,32.15,382856\n';
+  const close = Date.parse('2026-12-31T13:30:00+08:00') / 1000;
+  const setup = () => {
+    let published = false; const paths: string[] = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input); paths.push(url);
+      if (!url.includes('/tw/1618.TW')) return new Response('', { status: 404 });
+      const rows = published ? full : head;
+      return new Response(url.includes('.json') ? JSON.stringify(archiveIndexFixture('1618.TW', { 2026: rows })) : rows);
+    }) as typeof fetch;
+    let now = close * 1000;
+    const archive = new KlineArchive({ fetcher, cache: false, now: () => now });
+    const live = (at: number) => { now = at * 1000; return { symbol: '1618.TW', retrievedAt: at, bars: [{ time: Date.parse('2026-12-31T09:00:00+08:00') / 1000,
+      open: 30.75, high: 32.8, low: 30.75, close: 32.15, volume: 382000 }],
+      quote: { symbol: '1618.TW', price: 32.15, change: 1.2, changePercent: 3.88, asOf: close + 12 } }; };
+    return { archive, live, paths, publish: () => { published = true; } };
+  };
+  const reloads = (paths: string[]) => paths.filter(path => path.includes('archive-reload') && path.includes('.json')).length;
+
+  it('rereads the index in the evening and replaces the provisional candle', async () => {
+    const { archive, live, paths, publish } = setup();
+    const current = (await archive.getDaily('1618.TW'))!;
+    const afternoon = await mergeArchivedLive(current, live(close + 1800), '1D', archive);
+    expect(afternoon.archive?.lastDate).toBe('2026-12-30'); expect(afternoon.bars).toHaveLength(3);
+    expect(reloads(paths)).toBe(0); // nothing is published yet: no request
+    publish();
+    const evening = await mergeArchivedLive(afternoon, live(close + 6 * 3600), '1D', archive);
+    expect(evening.archive?.lastDate).toBe('2026-12-31');
+    expect(evening.bars).toHaveLength(3); expect(evening.bars.at(-1)).toMatchObject({ close: 32.15, volume: 382856 });
+    await mergeArchivedLive(evening, live(close + 6 * 3600 + 60), '1D', archive);
+    expect(reloads(paths)).toBe(1);
+  });
+  it('keeps the live candle and asks at most once in five minutes while the row is late', async () => {
+    const { archive, live, paths } = setup();
+    const current = (await archive.getDaily('1618.TW'))!;
+    for (const later of [0, 60, 120]) {
+      const merged = await mergeArchivedLive(current, live(close + 5 * 3600 + later), '1D', archive);
+      expect(merged.bars.at(-1)?.close).toBe(32.15); expect(merged.archive?.lastDate).toBe('2026-12-30');
+    }
+    expect(reloads(paths)).toBe(1);
+  });
+});
+
 describe('overseas index for a visitor without market access', () => {
   // 11/26 is a New York holiday, not a Tokyo one.
   const rows = 'Date,Open,High,Low,Close,Volume\n2026-11-25,100,102,99,101,\n2026-11-26,101,104,100,103,\n2026-11-27,103,106,102,105,\n';

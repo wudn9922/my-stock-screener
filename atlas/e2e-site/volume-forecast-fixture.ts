@@ -36,6 +36,21 @@ export async function mockTwForecast(page: Page, symbol: string, day: string, as
   return requests;
 }
 
+/** The same authorized shape for an index: market-wide money per five minutes, in TWD. */
+export async function mockIndexTurnover(page: Page, symbol: '^TWII'|'^TWOII', day: string, asOf: number, buckets: number,
+  perBar: number, historyPerBar: number) {
+  const rows = [...normalHistory('TW', day, historyPerBar), { date: day, buckets, volume: () => perBar }];
+  await page.route('**/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('volumeProfile') !== 'fugle-index-5m-v1' || params.get('symbol') !== symbol) return route.fallback();
+    return route.fulfill({ headers: { 'Cache-Control': 'private, no-store' }, json: {
+      version: 1, source: 'fugle-index-5m', metric: 'turnover', unit: 'TWD', symbol, date: day, asOf,
+      completedThrough: schedule('TW', day).open + buckets * 300,
+      bars: rows.flatMap(s => Array.from({ length: s.buckets }, (_, i) => ({ time: schedule('TW', s.date).open + i * 300, turnover: s.volume(i) }))),
+    } });
+  });
+}
+
 /** Yahoo-shaped US 5m fixture with an explicit, exchange-local session and bar START stamps. */
 export function usForecastBars(symbol: string, sessions: Series[]) {
   const raw = yahooChart(symbol, '5m');

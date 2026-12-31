@@ -50,7 +50,7 @@ import {
   overlayMis,
   TwseMisClient,
 } from "./twse-mis.ts";
-import { createFugleIntraday, REALTIME_REQUEST_BUDGET_MS } from "./fugle.ts";
+import { indexSymbol, createFugleIntraday, REALTIME_REQUEST_BUDGET_MS } from "./fugle.ts";
 import { reconcileTwFiveMinuteVolume } from "./tw-five-minute-volume.ts";
 import { listedFlowGrant, listedFlowResponse } from "./listed-flow.ts";
 import { createAnalystEps } from "./analyst-eps.ts";
@@ -94,6 +94,11 @@ function createGate() {
       ? { authorizeSecondary: (account: string, signal: AbortSignal) => mayUseFugleAsSecondary(database, adminId, account, signal) }
       : {}),
     now: () => Date.now(), fetcher: (url, init) => fetch(url, init), key: () => Deno.env.get("FUGLE_API_KEY"),
+    shared: async (args, signal) => {
+      const {data,error} = await database.rpc("atlas_fugle_index_cache", args).abortSignal(signal);
+      if (error) throw new Error("unavailable");
+      return data;
+    },
     claim: async (signal) => {
       const { data, error } = await database.rpc("atlas_claim_fugle_request", {}).abortSignal(signal);
       if (error) throw new Error("shared admission unavailable");
@@ -367,12 +372,14 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const credential = readAccountCredential(req.headers, req.headers.get(ATLAS_TOKEN_HEADER));
   const params = new URL(req.url).searchParams;
   const volumeProfile = params.has("volumeProfile");
+  const indexChart = params.get("twRealtime") === "fugle-v1" &&
+    indexSymbol((params.get("symbol") ?? "").trim().toUpperCase());
   const personal = params.has("listedFlow") && !volumeProfile;
   const grant = personal ? listedFlowGrant((name) => Deno.env.get(name)) : null;
   if (personal && !grant) return errorResponse(origin, 403, "denied", "此資料未開放");
   const analysts = params.has("analystEps") && !personal && !volumeProfile;
   const access = gate
-    ? await (personal || volumeProfile || analysts ? gate.freshGate() : gate).check(credential.token, credential.bearer)
+    ? await (personal || volumeProfile || analysts || indexChart ? gate.freshGate() : gate).check(credential.token, credential.bearer)
     : GATE_UNAVAILABLE;
   if (!access.ok) return gateResponse(origin, access);
 
@@ -456,6 +463,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
     );
   }
   const request = validation.value;
+  if (indexChart && gate) {
+    const allowed = await gate.volumeGrant(access.userId);
+    const cors = corsHeaders(origin, allowedOrigins);
+    if (allowed === "unavailable") return Response.json({status:"unavailable"}, {status:503,
+      headers:{...cors,"Cache-Control":"private, no-store"}});
+    return gate.realtime.indexFeed(request.symbol, request.interval, allowed === "allowed", cors, async () => {
+      const source = await fetchChart(request);
+      return source.ok ? source.payload : undefined;
+    });
+  }
   const chartDeadline = Date.now() + REALTIME_REQUEST_BUDGET_MS;
   const taiwan = request.interval === "1d"
     ? mis.get([request.symbol])
