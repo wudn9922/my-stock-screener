@@ -37,6 +37,17 @@ export function taiwanCloseDue(profile: MarketProfile, now: number, session?: Ca
   return now >= close ? close : null;
 }
 
+/** True only when the calendar proves the market is closed and no finished session is newer than
+ * the archived one. The price on screen is then the latest there is, quote feed or not. */
+export function archiveHasLatestClose(lastDate: string, profile: MarketProfile, now: number,
+  calendar: Pick<typeof marketCalendar, 'recentSessions' | 'sessionForDate'> = marketCalendar) {
+  const recent = calendar.recentSessions(profile.market, calendarDate(now, profile), 2, new Set())
+    .map(day => ({ day, session: calendar.sessionForDate(profile.market, day) }));
+  if (!recent.length || recent.some(({ session }) => session && session.open <= now && now < session.close)) return false;
+  const finished = recent.filter(({ session }) => session && session.close <= now).at(-1);
+  return !!finished && lastDate >= finished.day;
+}
+
 export function waitingForStockClose(quote: Pick<Quote, 'asOf' | 'dailyBucketTime'> | null, profile: MarketProfile, now: number, session?: CalendarSession | null) {
   const close = taiwanCloseDue(profile, now, session);
   return close !== null && !atTaiwanClose(quote, close);
