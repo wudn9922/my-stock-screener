@@ -285,21 +285,44 @@ for (const symbol of ['2330.TW', '6488.TWO', '^TWII', '^TWOII']) {
   });
 }
 
-test('MIS failure restores Yahoo labeling through the same minute feed', async ({ page }) => {
+test('MIS failure keeps the newest price, then labels it delayed until Yahoo catches up', async ({ page }) => {
   await page.clock.install({ time: new Date(MIS_NOW) });
   await mockSite(page);
-  let fail = false;
+  let fail = false, caughtUp = false;
   await page.route('https://edge.test/functions/v1/market-chart**', route => {
     const params = new URL(route.request().url()).searchParams;
     if (!params.has('quotes')) return route.fallback();
     const row = parseMisRow(misRows()[0], '^TWII', MIS_NOW)!;
     const raw = misYahoo('^TWII', true);
+    if (caughtUp) {
+      const result = raw.chart.result[0]!, q = result.indicators.quote[0]!;
+      Object.assign(result.meta, { regularMarketPrice: 42311.11, regularMarketTime: MIS_NOW / 1000 + 60 });
+      Object.assign(q, { open: [...q.open.slice(0, -1), 42400], high: [...q.high.slice(0, -1), 42500],
+        low: [...q.low.slice(0, -1), 42000], close: [...q.close.slice(0, -1), 42311.11], volume: [...q.volume.slice(0, -1), 0] });
+    }
     return route.fulfill({ json: { results: { '^TWII': fail ? raw : overlayMis(raw, row) }, errors: {} } });
   });
   await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
   await expect(page.getByTestId('live-time')).toContainText('即時報價');
+  const price = page.getByTestId('header-quote');
+  await expect(price).toContainText('42,306.23');
   fail = true;
+  const missed = page.waitForResponse(response => response.url().includes('quotes='));
   await page.clock.fastForward(61_000);
+  await missed;
+  // The delayed source is on the previous session here: the page must not step back to it.
+  await expect(page.getByTestId('live-time')).toContainText('即時報價');
+  await expect(price).toContainText('42,306.23');
+  for (let minute = 0; minute < 3; minute++) {
+    const next = page.waitForResponse(response => response.url().includes('quotes='));
+    await page.clock.fastForward(61_000);
+    await next;
+  }
+  await expect(page.getByTestId('live-time')).toContainText('延遲報價');
+  await expect(price).toContainText('42,306.23');
+  caughtUp = true;
+  await page.clock.fastForward(61_000);
+  await expect(price).toContainText('42,311.11');
   await expect(page.getByTestId('live-time')).toContainText('延遲報價');
   await expect(page.getByTestId('chart-data-state')).toHaveText('延遲');
   await openStockMenu(page);
