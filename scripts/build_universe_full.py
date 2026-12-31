@@ -825,12 +825,12 @@ class Run:
 
         if "US" in self.markets and self.listing.get("US"):
             names = sorted(self.listing["US"])
-            # Retained names are diagnostic only. Pool them in the last normal
-            # quote batch (at most one partial batch); never send to the archive.
+            # Pool at most 25 lookups with the normal snapshot (at most one
+            # extra batch). Advance a whole page, not one name, per UTC date.
             watch = getattr(self, "roster_watch", {})
-            offset = self.now.toordinal() % len(watch) if watch else 0
+            offset = (25 * self.now.toordinal()) % len(watch) if watch else 0
             rotating = sorted(watch)
-            extra = (rotating[offset:] + rotating[:offset])[:min(25, (-len(names)) % QUOTE_BATCH or 25)]
+            extra = (rotating[offset:] + rotating[:offset])[:25]
             retrieved = self.quote_bars(names + extra, "Yahoo 美股報價")
             bars = {key: bar for key, bar in retrieved.items() if key in self.listing["US"]}
             self.quote_extra = {symbol: bar for symbol, bar in bars.items()}

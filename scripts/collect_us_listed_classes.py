@@ -20,31 +20,38 @@ def download(name):
     return raw.decode("utf-8-sig")
 
 
-def refresh(path, today, read_directory, get):
+def refresh(path, today, read_directory, get, *, log=print):
     if not get:
+        log("SEC contact not configured; listing evidence skipped.")
         return False
     try:
         state = json.loads(path.read_text()) if path.is_file() else {"version": 1}
         if not isinstance(state, dict) or state.get("version") != 1:
+            log("Invalid evidence cache; leaving prior receipts unchanged.")
             return False
         # A short/truncated response must not erase a previous proof.
         raw = tuple(read_directory(n) for n in ("nasdaqlisted.txt", "otherlisted.txt"))
         if not all(src._current_directory(r, today) and len(src.parse_pipe_table(r)) >= 1_000 for r in raw):
+            log("Directory incomplete or out of date; retaining prior receipts.")
             return False
         before = json.dumps(state, sort_keys=True)
         candidates = src.listed_class_candidates(*raw, today)
         if not candidates:
+            log("No current eligible directory classes; retaining prior receipts.")
             return False
-        eq.resolve(candidates, today, state, get)
+        eq.resolve(candidates, today, state, get, log=log)
         after = json.dumps(state, sort_keys=True)
-        if before == after:
+        if before == after or not any(isinstance(r, dict) and r.get("checked")
+                                        for r in (state.get("classes") or {}).values()):
+            log("No completed change to listing evidence; retaining prior receipts.")
             return False
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(after + "\n")
         tmp.replace(path)
         return True
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        log(f"Listing inputs unavailable ({type(exc).__name__}); retaining prior receipts.")
         return False
 
 

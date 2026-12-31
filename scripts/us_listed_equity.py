@@ -343,7 +343,7 @@ def class_title(html, receipt, symbol, exchange, kind, *, primary_html=""):
     return None
 
 
-def resolve(candidates, today, state, get, *, seconds=MAX_SECONDS, monotonic=time.monotonic):
+def resolve(candidates, today, state, get, *, seconds=MAX_SECONDS, monotonic=time.monotonic, log=None):
     """Bound the whole evidence lookup. Same-day repeated runs don't re-fetch known results."""
     deadline = monotonic() + seconds
     cache = state.setdefault("classes", {}) if isinstance(state, dict) else None
@@ -396,8 +396,11 @@ def resolve(candidates, today, state, get, *, seconds=MAX_SECONDS, monotonic=tim
                                                 primary_html=body.decode("utf-8", errors="replace"))
                         receipt = {**receipt, "title": title} if title else None
                 cache[s] = {"security": [name, ex, kind], "checked": today, "proof": receipt}
-    except (OSError, ValueError, KeyError, TypeError):
-        pass  # never substitute another source or retry a refusal
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        # Log only the class/status: an HTTP exception string may contain a URL.
+        if log:
+            reason = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
+            log(f"SEC listing evidence stopped ({reason}); retaining unexpired receipts.")
     for s, r in cache.items():
         proof = r.get("proof")
         if (isinstance(proof, dict) and proof.get("title") and proof.get("form") in ("20-F", "10-K", "10-Q")

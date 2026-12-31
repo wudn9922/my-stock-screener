@@ -2,7 +2,7 @@
 
 python -m scripts.audit_us_roster --archive /path/to/read-only/kline-archive \
   --report /path/to/generated/docs/report/universe.json --nasdaq nasdaqlisted.txt \
-  --other otherlisted.txt --day YYYY-MM-DD [--lists-cache /path/to/lists.json]
+  --other otherlisted.txt --day YYYY-MM-DD [--lists-cache /path/to/us-listed-classes.json]
 
 Inputs stay untouched; latest directory candidates without SEC proof stay unconfirmed.
 """
@@ -84,7 +84,8 @@ def main():
     parser.add_argument("--issuer-screen", type=Path)
     parser.add_argument("--day", required=True)
     a = parser.parse_args()
-    state = json.loads(a.lists_cache.read_text()).get("SECListedClasses", {}) if a.lists_cache else None
+    data = json.loads(a.lists_cache.read_text()) if a.lists_cache else {}
+    state = data.get("SECListedClasses", data)  # accept raw receipts and historical nested replay bundles
     screen = json.loads(a.issuer_screen.read_text()) if a.issuer_screen else None
     rows = classify(a.archive, json.loads(a.report.read_text()), a.nasdaq.read_text(), a.other.read_text(), a.day, state, screen)
     out = csv.writer(sys.stdout, delimiter="\t")

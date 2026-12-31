@@ -126,26 +126,32 @@ jobs:
       - name: Restore prior US listing-class receipts
         id: restore_listed_classes
         if: steps.publish_quotes.outcome == 'success' && needs.delivery-slot.outputs.cron == '41 22 * * 1-5'
-        continue-on-error: true
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/us-listed-classes.json
+          fail-on-cache-miss: false
           key: us-listed-classes-v1-read-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: us-listed-classes-v1-proof-
       - name: Verify a bounded batch of listed US security classes
         id: listed_classes
         if: steps.restore_listed_classes.outcome == 'success'
-        continue-on-error: true
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: |
           started=$(stat -c %W "$GITHUB_WORKSPACE" || echo 0)
           if (( started > 0 && started <= EPOCHSECONDS && EPOCHSECONDS - started < 307 )); then
-            timeout -k 3s 50s python -m scripts.collect_us_listed_classes --output "$GITHUB_OUTPUT"
+            rc=0
+            timeout -k 3s 50s python -m scripts.collect_us_listed_classes --output "$GITHUB_OUTPUT" || rc=$?
+            case "$rc" in
+              0) ;;
+              124|137) echo "Listing evidence timed out; keeping prior receipts." ;;
+              *) exit "$rc" ;;
+            esac
+          else
+            echo "Not enough time for listing evidence; keeping prior receipts."
           fi
       - name: Save updated proof cache only
         if: steps.listed_classes.outputs.changed == 'true'
-        continue-on-error: true
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/us-listed-classes.json

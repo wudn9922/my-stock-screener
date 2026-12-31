@@ -208,6 +208,22 @@ class ListedEquityTest(TestCase):
                 self.fail("no SEC call for truncated, old, or missing directories")
             self.assertFalse(collector.refresh(path,TODAY,lambda _:nasdaq,deny))
             self.assertEqual(path.read_text(),'{"version":1,"classes":{}}')
+            # Follow an ordinary completed SEC verification through the saved
+            # private receipt into the read-only universe consumer.
+            nas = nasdaq.replace(FOOT, "PAD|Ordinary Common Stock|Q|N|N|100|N|N\n"*1001+FOOT)
+            oth = other.replace(FOOT, "PAD|Ordinary Common Stock|N|PAD|N|100|N|PAD\n"*1001+FOOT)
+            fetch = lambda name: nas if name.startswith("nasdaq") else oth  # noqa: E731
+            def get(url,*_):
+                if url == eq.MAPPING:
+                    return json.dumps({"fields":["cik","ticker","exchange"],"data":[[1287750,"ARCC","Nasdaq"]]}).encode()
+                if "submissions" in url:
+                    return json.dumps(sub()).encode()
+                return cover("10-Q",("ARCC",COMMON,"NASDAQ")).encode()
+            self.assertTrue(collector.refresh(path,TODAY,fetch,get))
+            self.assertFalse(collector.refresh(path,TODAY,fetch,deny))
+            with patch.object(eq,"CACHE",str(path)):
+                self.assertIn("ARCC",build.Run.load_us_classes(type("Job", (), {"today":TODAY})(),
+                    directory.listed_class_candidates(nas,oth,TODAY)))
             # Test the actual machine-readable exchange for OXSQ: D is still
             # listed. Roster membership alone never certifies a price or a bar.
             for status,want in (("D",True),("E",True),("H",False)):
