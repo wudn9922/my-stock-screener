@@ -167,7 +167,7 @@ def valuation_counts(universe, quotes, asof):
     if not reviews or not {"symbol", "asOf", "close", "marketCap"} <= set(fields):
         return
     for row in market.get("rows") or []:
-        item = dict(zip(fields, row))
+        item = dict(zip(fields, row, strict=False))
         s = item.get("symbol")
         q, obs = quotes.get(s), reviews.get(s)
         if not q or q.get("currency") != "USD" or q.get("priceDate") != asof or item.get("asOf") != asof:

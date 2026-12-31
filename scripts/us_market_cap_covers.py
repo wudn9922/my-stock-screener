@@ -272,8 +272,12 @@ def actions_from_facts(slot, facts, sym_events, today):
 
 
 def scan(report, store, today, read, limit, save, bulk=None, original=None):
-    progress = json.loads((report / "fundamentals/us-market-progress.json").read_text()).get("tickerMap", {})
-    data = json.loads((report / "universe.json").read_text())
+    progress_path, universe_path = report / "fundamentals/us-market-progress.json", report / "universe.json"
+    if not progress_path.is_file() or not universe_path.is_file():
+        print("現有美股名單或申報代號對照尚未還原；保留既有市值證據。")
+        return 0, 0
+    progress = json.loads(progress_path.read_text()).get("tickerMap", {})
+    data = json.loads(universe_path.read_text())
     us, fields = data["markets"]["US"], data["fields"]
     symbols = {r[fields.index("symbol")]: r for r in us["rows"]}
     issuers = defaultdict(set)
@@ -295,7 +299,7 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None):
     for cik, tickers in issuers.items():
         from scripts import statement_crosscheck as checks
         suspects, local_events = set(), []
-        def observe(s, doc, suspects=suspects):
+        def observe(s, doc, suspects=suspects, local_events=local_events):
             local_events.extend((doc.get("split") or {}).get("events") or [])
             row = symbols[s]
             cap, px = (row[fields.index(k)] for k in ("marketCap", "close"))
