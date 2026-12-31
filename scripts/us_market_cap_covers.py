@@ -1,7 +1,7 @@
 """SEC cover tables: bind dei shares to a named listed security and an actual instant, not weighted EPS shares.
 
 Run with --apply only to save a checkpoint. Without --network the command is offline. A supplied directory holds
-{accession}/R1.htm, unmodified SEC originals. Production reuses the SEC contact/throttle and at most 8 requests
+{accession}/R1.htm, unmodified SEC originals. Production reuses the SEC contact/throttle and at most 24 requests
 per existing financials run; no request is made for an accession already reviewed.
 """
 from __future__ import annotations
@@ -27,7 +27,7 @@ from atlas.scripts.sec_edgar_throttle import ArchivesThrottle, configured_agent
 from scripts import us_market_cap_basis as basis
 from scripts import us_market_cap_inline as inline
 
-TOTAL = re.compile(r"^Entity Common Stock, Shares Outstanding(?: \(in shares\))?$", re.IGNORECASE)
+TOTAL = re.compile(r"^Entity Common (?:Stock|Shares), Shares Outstanding(?: \(in shares\))?$", re.IGNORECASE)
 SIZE = 2_000_000
 FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A"}
 EXCLUDED = re.compile(r"depositary|preferred|preference|warrant|note due|debenture|units? representing|interest in|rights to", re.IGNORECASE)
@@ -96,6 +96,10 @@ def cover_rows(rows, filing, tickers):
         name = " ".join(row[0].split())
         if name.startswith(("- Definition", "Definition ")):
             break
+        if all(filed_date(" ".join(v.split())) for v in row):
+            # SEC's usual two-line heading: the title spans both lines, so this line starts one column late.
+            periods = {i: filed_date(" ".join(v.split())) for i, v in enumerate(row, 1)}
+            continue
         vals = [(i, " ".join(v.split())) for i, v in enumerate(row[1:], 1) if v.strip()]
         if "shares in " in name.lower() and not TOTAL.fullmatch(name):
             unit = re.search(r"shares in (thousands|millions|billions)\b", name, re.IGNORECASE)
@@ -378,12 +382,16 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None, dire
         if not files:
             continue
         slot = store["issuers"].get(cik, {})
+        # A lone class that already agrees with its statements has nothing to prove. Reading it anyway would
+        # spend months of requests and grow the report every page downloads.
+        if not suspects and len(tickers) == 1 and not slot.get("current"):
+            continue
         seen = slot.get("seen", {})
         for f in files:
             if f["accession"] in seen or (basis.day(today) - basis.day(f["filed"])).days > basis.COVER_MAX_AGE:
                 continue
             candidates.append((not suspects and len(tickers) == 1, f != files[0], -cap, f["accession"], cik, f))
-    attempted = accepted = 0
+    attempted = accepted = failures = 0
     for _, _, _, acc, cik, f in sorted(candidates):
         if attempted >= limit:
             break
@@ -396,10 +404,18 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None, dire
             if e.code == 404:
                 attempted += 1
                 result = b""
+            elif e.code in (403, 429):
+                break  # refused: no new source/identity, retain all receipts
             else:
-                break  # 403/429, server errors: no new source/identity, retain all receipts
+                failures += 1
+                if failures >= 2:
+                    break
+                continue
         except (OSError, ValueError):
-            break
+            failures += 1  # one slow filing must not end every night's run at the same place
+            if failures >= 2:
+                break
+            continue
         table = CoverTable()
         table.feed(result.decode("utf-8", errors="replace"))
         obs, reason = cover_rows(table.rows, f, issuers[cik])
@@ -437,6 +453,8 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None, dire
             slot["current"] = recs[0]
             if len(recs) > 1:
                 slot["prior"] = recs[1]
+            # Only about the newest date: last quarter's contradiction must not outlive the next cover.
+            slot.pop("conflict", None)
             if any(x["date"] == recs[0]["date"] and x["classes"] != recs[0]["classes"] for x in recs[1:]):
                 slot["conflict"] = True
         if slot.get("current"):
@@ -476,9 +494,8 @@ def main():
         def read(f):
             with opener(Request(basis.source(f["cik"], f["accession"])), timeout=10) as response:
                 body = response.read(SIZE + 1)
-                if len(body) > SIZE:
-                    raise ValueError("oversize cover")
-                return body
+                # An oversize page is reviewed as unreadable; raising would stop every later run at it.
+                return body if len(body) <= SIZE else b""
     else:
         def read(f):
             path = a.covers / f["accession"] / "R1.htm"

@@ -122,6 +122,20 @@ class SecMarketCapEvidenceTest(unittest.TestCase):
         assert c.cover_rows([*rows, ["Entity Common Stock, Shares Outstanding", "", "5,000,000"]], meta, {"BIO", "BIO-B"})[0] is None
 
 
+    def test_sec_two_line_heading_puts_the_dates_one_column_late(self):
+        """R1.htm of Williams 0000107263-26-000063: the title cell spans both heading lines."""
+        html="""<table><tr><th rowspan="2">Cover - shares</th><th>9 Months Ended</th><th></th></tr>
+          <tr><th>Sep. 30, 2026</th><th>Oct. 29, 2026</th></tr>
+          <tr><td>Document Type</td><td>10-Q</td><td></td></tr>
+          <tr><td>Entity Central Index Key</td><td>0000107263</td><td></td></tr>
+          <tr><td>Title of 12(b) Security</td><td>Common Stock, $1.00 par value</td><td></td></tr>
+          <tr><td>Trading Symbol</td><td>WMB</td><td></td></tr>
+          <tr><td>Entity Common Stock, Shares Outstanding</td><td></td><td>1,250,202,516</td></tr></table>"""
+        table=c.CoverTable()
+        table.feed(html)
+        obs, reason = c.cover_rows(table.rows, {"cik":"107263","accession":"0000107263-26-000063","filed":"2026-11-02"}, {"WMB"})
+        assert reason is None and obs["date"] == "2026-10-29" and obs["classes"] == {"WMB": 1250202516} and obs["complete"]
+
     def test_valuation_binds_own_close_currency_and_date_without_generating_eps(self):
         q = {"A": (30, 300, ASOF)}
         receipt = run(q, observation({"A": 10}))["A"]
@@ -191,7 +205,9 @@ class SecMarketCapEvidenceTest(unittest.TestCase):
             (path/"universe.json").write_text(json.dumps({"fields":["symbol","marketCap","close"],"markets":{"US":{"rows":[["FIRST",200,2],["SECOND",50,1]]}}}))
             for i,symbol in enumerate(("FIRST","SECOND"),1):
                 filing={"cik":str(i),"accession":f"{i:010d}-26-000001","filed":"2026-12-20","form":"10-Q"}
-                (path/"financials"/(symbol+".json")).write_text(json.dumps({"quarterly":{"epsFiling":[filing]}}))
+                # Implied shares are far from the statement's: this is what earns a request.
+                (path/"financials"/(symbol+".json")).write_text(json.dumps({"currency":"USD","quarterly":{
+                    "end":["2026-09-30"],"values":{"dilutedShares":[10]},"epsFiling":[filing]}}))
             for code in (403,429):
                 calls=[]
                 def deny(f, code=code, calls=calls):
@@ -200,6 +216,23 @@ class SecMarketCapEvidenceTest(unittest.TestCase):
                 working=deepcopy(original)
                 assert c.scan(path, working, ASOF, deny, 8, block) == (0, 0)
                 assert len(calls) == 1 and working == original
+            tried=[]
+            def slow(f):
+                tried.append(f["cik"])
+                if f["cik"] == "1":
+                    raise TimeoutError
+                return b""  # unreadable page: reviewed, never retried
+            working=deepcopy(original)
+            c.scan(path, working, ASOF, slow, 8, lambda _: None)
+            assert tried == ["1", "2"] and set(working["issuers"]) == {"999", "2"}
+            c.scan(path, working, ASOF, slow, 8, lambda _: None)
+            assert tried == ["1", "2", "1"]
+            # A lone class that agrees with its statements has nothing to prove.
+            agreed={"currency":"USD","quarterly":{"end":["2026-09-30"],"values":{"dilutedShares":[100]},"epsFiling":[
+                {"cik":"1","accession":"0000000001-26-000001","filed":"2026-12-20","form":"10-Q"}]}}
+            (path/"financials/FIRST.json").write_text(json.dumps(agreed))
+            c.scan(path, working, ASOF, slow, 8, lambda _: None)
+            assert tried == ["1", "2", "1"]
 
     def test_ticker_change_reuses_current_sec_directory_not_previous_company(self):
         old = {"USED": "0000012208", "LIVE": "4"}
