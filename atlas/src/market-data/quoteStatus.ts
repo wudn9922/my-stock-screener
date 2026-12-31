@@ -6,7 +6,8 @@ import { formatLiveTime, inRegularSession } from './LiveQuotes';
 import type { Quote } from './MarketDataProvider';
 import { ARCHIVE_SOURCE } from './KlineArchive';
 
-type QuoteStatusInput = Partial<Pick<Quote, 'asOf' | 'dataState' | 'retrievedAt' | 'indexObservation' | 'source'>> | null | undefined;
+/** `closeSettled`: the official daily row proves this earlier trade is the closing price (no auction trade). */
+type QuoteStatusInput = Partial<Pick<Quote, 'asOf' | 'dataState' | 'retrievedAt' | 'indexObservation' | 'source'>> & { closeSettled?: boolean } | null | undefined;
 const MISSING_TRADE = '已收盤 · 最後成交 —';
 
 type SessionQuoteLabel = { text: string; badge: '即時' | '延遲' | '收盤價' | '參考價' };
@@ -83,7 +84,7 @@ export function quoteStatus(symbol: string, quote: QuoteStatusInput, receivedAt?
   const time = trade && Number.isFinite(trade) && trade * 1000 <= nowMs + 300_000
     ? new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(trade * 1000).replace(/[,\s]+/g, ' ')
     : '—';
-  if (time !== '—' && trade && quote?.dataState === 'delayed' && getMarketProfile(symbol).market === 'TW') {
+  if (time !== '—' && trade && quote?.dataState === 'delayed' && !quote.closeSettled && getMarketProfile(symbol).market === 'TW') {
     const profile = getMarketProfile(symbol), date = sessionDate(trade, profile);
     if (trade < marketDateTime(date, profile.sessionCloseMinutes, profile)) return `已收盤 · 尚待收盤價（最近報價 ${time} 台北）`;
   }

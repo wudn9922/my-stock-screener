@@ -152,6 +152,8 @@ export interface MarketDataProvider {
     signal?: AbortSignal,
   ): Promise<BarResult>;
   getQuote(symbol: string, signal?: AbortSignal): Promise<Quote>;
+  /** Discard displayed private capabilities immediately on an index grant refusal. */
+  onTwIndexDenied?(listener: () => void): () => void;
   /** Volume-only, existing Fugle grant; never cached in shared chart storage or used for prices. */
   getTwVolumeEvidence?(symbol: string, signal: AbortSignal): Promise<import('./volumeForecastFeed').TwForecastPacket>;
   /** Entitlement check only, never a vendor volume/quote request. */
