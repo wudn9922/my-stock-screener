@@ -1,8 +1,8 @@
 """Regressions for SEC cover vs. weighted EPS shares. All examples stay offline."""
-from copy import deepcopy
 import json
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from urllib.error import HTTPError
 
@@ -94,14 +94,16 @@ class SecMarketCapEvidenceTest(unittest.TestCase):
                   '<p>Holders may exchange their LLC Units and an equal number of shares of Class B common stock '
                   'for shares of Class A common stock on a one-for-one basis.</p>')
         for bad in (clause.replace("one-for-one", "three-for-two"), clause.replace("Class B", "Class C"),
-                    clause.replace("0000012208", "9999999999"), clause.replace("may exchange", "formerly exchanged")):
+                    clause.replace("0000012208", "9999999999"), clause.replace("may exchange", "formerly exchanged"),
+                        clause + "<p>LLC units are exchanged for Class A at a four-to-five conversion ratio.</p>",
+                        clause + "<p>Units can be exchanged for Class A or Class B depending on the holder.</p>"):
             saved = deepcopy(obs)
             c.corroborate_exchange(saved, bad)
             assert run(q, saved)["RRR"]["status"] == "unconfirmed"
         c.corroborate_exchange(obs, clause)
         result = run(q, obs)["RRR"]
         assert result["status"] == "verified-fully-exchanged" and result["listedShares"] == 60
-        assert result["marketCap"] == q["RRR"][1]
+        assert result["marketCap"] == q["RRR"][1] and result["exchangeUrl"].endswith(ACC + ".txt")
 
 
     def test_cover_table_real_style_member_dates_title_and_cofiler_guard(self):

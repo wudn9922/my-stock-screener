@@ -121,10 +121,11 @@ def reconcile(securities, store, tickers):
                                     "prior": prior["url"]}
                     continue
             if (not slot.get("conflict") and len(classes) == 1 and symbols == {s} and not obs.get("ads")
-                    and obs.get("unlisted") and close_to(current, obs.get("exchangeEquivalent"))
+                    and obs.get("unlisted") and official_url({**obs, "url": obs.get("exchangeUrl")})
+                    and obs["exchangeUrl"].endswith(".txt") and close_to(current, obs.get("exchangeEquivalent"))
                     and obs["exchangeEquivalent"] == filed + sum(obs["unlisted"].values())):
                 decisions[s] = {**base, "status": "verified-fully-exchanged", "marketCap": cap, "classCap": cap,
-                                "shares": obs["exchangeEquivalent"], "listedShares": filed}
+                                "shares": obs["exchangeEquivalent"], "listedShares": filed, "exchangeUrl": obs["exchangeUrl"]}
                 continue
             if slot.get("conflict") or not close_to(current, filed):
                 decisions[s] = {**base, "status": "unconfirmed", "reason": "conflicting-sources",

@@ -181,9 +181,18 @@ def corroborate_exchange(obs, body):
     paragraphs = (re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", p))).strip()
                   for p in re.split(r"</(?:p|div|tr)>", body, flags=re.IGNORECASE))
     clauses = []
+    number_word = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|[0-9]+(?:\.[0-9]+)?)"
+    ratios = re.compile(rf"\b({number_word})[- ](?:for|to)[- ]({number_word})\b|\b(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)\b", re.IGNORECASE)
     for p in paragraphs:
         if len(p) > 2800 or re.search(r"initial(?:ly)?|prior to|formerly|would be|propos|warrants?|as if", p, re.IGNORECASE):
             continue
+        if re.search(r"exchang|redeem", p, re.IGNORECASE) and re.search(r"\bunits?\b", p, re.IGNORECASE):
+            if re.search(r"class A (?:common (?:shares?|stock) )?(?:or|and/or) (?:class )?B\b", p, re.IGNORECASE):
+                return  # destination/consideration depends on the holder (e.g. OWL)
+            for match in ratios.finditer(p):
+                a, b = (match[1] or match[3]).lower(), (match[2] or match[4]).lower()
+                if a not in {"one", "1"} or b not in {"one", "1"}:
+                    return  # competing terms (e.g. CVNA's four-to-five LLC conversion)
         clauses.extend(cl for cl in re.split(r"(?<=[.!?])\s+", p) if re.search(r"exchang|redeem", cl, re.IGNORECASE)
                        and re.search(r"one[- ](?:for|to)[- ]one|1[-:]1", cl, re.IGNORECASE)
                        and re.search(r"(?:equivalent|equal|corresponding) number|one (?:corresponding )?share", cl, re.IGNORECASE)
@@ -194,6 +203,7 @@ def corroborate_exchange(obs, body):
         if (not cls or not any(re.search(r"\bclass\s+" + re.escape(cls[1]) + r"\b", c, re.IGNORECASE) for c in clauses)):
             return
     obs["exchangeEquivalent"] = next(iter(obs["classes"].values())) + sum(obs["unlisted"].values())
+    obs["exchangeUrl"] = inline.primary_url(obs["cik"], obs["accession"])
 
 
 def pick(report, symbols, clock, observe=None):
