@@ -169,7 +169,11 @@ def get_tw_tickers(*, day=None, market_updates=None, report_dir=REPORT_DIR):
         else:
             print(f"⚠️ TPEx 名單取得失敗（{type(exc).__name__}），沒有可核對的近期上櫃名單")
     for ticker, name in otc.items():
-        register_tw_stock_name(ticker, name)
+        try:
+            register_tw_stock_name(ticker, name)
+        except (TypeError, ValueError) as exc:
+            # The verified symbol is usable even if its display name is not.
+            record_skip("tpex-list-name", ticker, exc)
         tickers.append(ticker)
 
     tickers = sorted(set(tickers))

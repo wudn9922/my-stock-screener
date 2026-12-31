@@ -125,6 +125,24 @@ class DailyRecoveryTest(unittest.TestCase):
             self.assertNotIn("marketUpdates", final)
             self.assertEqual(stage.call_args.args[0], DAY)
 
+    def test_official_or_saved_symbols_survive_an_unusable_display_name(self):
+        twse = Mock(status_code=200, text="證券代號,證券名稱\n2330,台積電")
+        entries = {"6104.TWO": "甲", "6488.TWO": "乙"}
+        for origin in ("live", "saved"):
+            doc = [{"SecuritiesCompanyCode": s[:4], "CompanyName": n} for s, n in entries.items()]
+            tpex = Mock(status_code=200, **{"json.return_value": doc if origin == "live" else []})
+            def register(sym, name):
+                if name == "乙":
+                    raise ValueError("unusable display name")
+            with self.subTest(origin=origin), patch.object(ticker_lists.requests, "get", side_effect=[twse, tpex]), (
+                patch.object(ticker_lists, "saved_tpex_roster", return_value=(entries, OLD))
+            ) as fallback, patch.object(ticker_lists, "register_tw_stock_name", register), (
+                patch.object(ticker_lists, "record_skip")
+            ) as note:
+                self.assertEqual(ticker_lists.get_tw_tickers(day=DAY), ["2330.TW", *entries])
+                self.assertEqual(fallback.call_count, int(origin == "saved"))
+                self.assertEqual(note.call_args.args[:2], ("tpex-list-name", "6488.TWO"))
+
     def guard_cli(self, state, *, attempted=False):
         def fetch(path):
             path = urlsplit(path)
