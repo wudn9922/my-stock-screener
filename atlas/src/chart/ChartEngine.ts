@@ -481,6 +481,7 @@ export class ChartEngine {
     if (this.turnover === view) return;
     this.turnover = view;
     this.redrawTraded();
+    this.syncVolumePane(this.indicatorInstances);
   }
   private shownDrawings(drawings: readonly Drawing[]) {
     const visible = drawings.filter(d => drawingVisible(d, this.symbol, this.timeframe));
@@ -842,7 +843,9 @@ export class ChartEngine {
     this.placeDailyVolume(visibleVolume && this.timeframe === '1D'
       && (this.symbol.endsWith('.TWO') || this.indicators.candlesOnlyScale
         // An index without any volume (such as ^VIX) gets no empty pane.
-        || (this.compactScale() && (!isPublishedIndex(this.symbol) || this.bars.some(bar => bar.volume > 0)))
+        // Taiwan's market money can still be loading; the source's own volume already says the pane is needed.
+        || (this.compactScale() && (!isPublishedIndex(this.symbol)
+          || [this.bars, this.tradedResult?.bars ?? []].some(bars => bars.some(bar => bar.volume > 0))))
         || this.mapper?.calendar === 'continuous-utc'));
   }
   private placeDailyVolume(separate: boolean) {
