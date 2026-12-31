@@ -198,6 +198,37 @@ describe('LiveQuoteFeed', () => {
     stop();
   });
 
+  it.each(['^TWII', '2382.TW'])('a missed exchange answer never moves %s back to the delayed price', async (ticker) => {
+    const at = (clock: string) => Date.parse(`2026-12-28T${clock}+08:00`) / 1000, open = at('09:00:00');
+    const { feed, urls, advance, setResponse } = setup(true, at('11:12:10') * 1000);
+    let answer = { live: true, time: '11:12:00', price: 295, high: 299 };
+    setResponse(() => {
+      const data = yahooPayload(ticker, [open - 4 * DAY, open], [296, answer.price]);
+      const row = data.chart.result[0]!;
+      Object.assign(row.meta, { currency: 'TWD', exchangeTimezoneName: 'Asia/Taipei', regularMarketTime: at(answer.time),
+        ...(answer.live ? { atlasLiveSource: 'twse-mis', chartPreviousClose: 296 } : {}) });
+      row.indicators.quote[0]!.high[1] = answer.high;
+      return Response.json({ results: { [ticker]: data }, errors: {} });
+    });
+    const seen: (string | undefined)[] = [];
+    const stop = feed.subscribe(ticker, value => seen.push(`${value.quote?.price} ${value.quote?.dataState} ${value.bars.at(-1)?.high}`));
+    await advance(300);
+    answer = { live: false, time: '10:54:20', price: 290, high: 291 };
+    await advance(LIVE_INTERVAL_MS);
+    expect(feed.latest(ticker)?.quote?.asOf).toBe(at('11:12:00'));
+    for (let i = 0; i < 3; i++) await advance(LIVE_INTERVAL_MS);
+    // Still the newest known print, but no longer called live.
+    expect(seen).toEqual(['295 live 299', '295 live 299', '295 live 299', '295 delayed 299', '295 delayed 299']);
+    answer = { live: false, time: '11:13:00', price: 297, high: 299 };
+    await advance(LIVE_INTERVAL_MS);
+    expect(seen.at(-1)).toBe('297 delayed 299');
+    answer = { live: true, time: '11:18:00', price: 298, high: 299 };
+    await advance(LIVE_INTERVAL_MS);
+    expect(seen.at(-1)).toBe('298 live 299');
+    expect(urls).toHaveLength(7);
+    stop();
+  });
+
   it('fetches new subscribers at once in one batch, then once a minute in session', async () => {
     const { feed, urls, advance } = setup();
     const seen: number[] = [];

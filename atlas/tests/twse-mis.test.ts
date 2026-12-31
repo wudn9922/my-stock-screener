@@ -171,6 +171,23 @@ describe('TWSE MIS per-instance batching, caching and fallback', () => {
     expect(await client.get(['^TWII'])).toEqual(new Map());
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+  it('keeps the last answered row through missed requests for three minutes, with its own exchange time', async () => {
+    let now = MIS_NOW, down = false;
+    const fetcher = vi.fn(async () => { if (down) throw new TypeError('offline'); return response(); });
+    const client = new TwseMisClient({ fetcher, now: () => now });
+    const seen = (await client.get(['^TWII'])).get('^TWII')!;
+    down = true;
+    for (const later of [60_000, 120_000, 179_000]) {
+      now = MIS_NOW + later;
+      expect((await client.get(['^TWII'])).get('^TWII')).toEqual(seen);
+    }
+    now = MIS_NOW + 180_000 + 15_000;
+    expect(await client.get(['^TWII'])).toEqual(new Map());
+    down = false;
+    now += 15_000;
+    fetcher.mockImplementationOnce(async () => Response.json({ msgArray: [] }));
+    expect(await client.get(['^TWII'])).toEqual(new Map());
+  });
   it('has a bounded timeout, with no network beyond the injected fake', async () => {
     const fetcher: typeof fetch = async (_url, init) => new Promise((_resolve, reject) => {
       init!.signal!.addEventListener('abort', () => reject(new DOMException('timeout', 'AbortError')), { once: true });
