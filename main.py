@@ -44,6 +44,7 @@ from report_universe import build_report_universe, write_report_universe, write_
 from custom_groups import process_group_for_data_dict
 from scripts.report_run_status import reset_status, record_failure
 from scripts.report_line_delivery import intended_day, stage_daily
+from report_line_messages import stock_count_message
 
 
 def report_day():
@@ -135,13 +136,21 @@ def main():
         scan_us(today_str, supabase_user_id, user_configs, db_index_configs, group_metadata, now=datetime.now(timezone.utc))
         return
 
+    retry_market = os.environ.get("ATLAS_DAILY_RETRY_MARKET")
+    if retry_market:
+        from scripts.daily_market_recovery import recover
+        recover(retry_market, os.environ["ATLAS_LINE_SLOT"], supabase_user_id,
+                user_configs, db_index_configs, group_metadata)
+        return
+
     # 台股全市場
     # -----------------------------------------------------------------
     print(
         "📊 開始掃描台股全市場"
     )
 
-    tw_tickers = get_tw_tickers()
+    market_updates = {}
+    tw_tickers = get_tw_tickers(day=today_str, market_updates=market_updates)
 
     # 先下載並更新所有台股 CSV（不設成交股數門檻）；tw_all 清單要等 RS 百分位算好後
     # 才篩選與排序（見下方「選股篩選器」），所以這裡只取回日 K，不另外下載任何資料
@@ -407,22 +416,7 @@ def main():
     # 依需求：動態自訂群組不加入 LINE 統計，
     # 避免未來新增大量群組後訊息過長。
     # -----------------------------------------------------------------
-    def stock_count(group_key):
-        return len(data_dict.get(group_key, []))
-
-    line_message_stocks = (
-        f"🎯 {today_str} 量化日報\n"
-        "🇹🇼 符合檔數："
-        f"全市場 {stock_count('tw_all')}"
-        f"｜權值 {stock_count('tw_g1')}"
-        f"｜熱門 {stock_count('tw_g2')}\n"
-        "🇺🇸 符合檔數："
-        f"標普 500 成分股潛伏 {stock_count('us_all')}"
-        f"｜權值 {stock_count('us_g1')}"
-        f"｜低本益 {stock_count('us_g2')}"
-        f"｜績效 {stock_count('us_g3')}"
-        f"｜熱門 {stock_count('us_g4')}"
-    )
+    line_message_stocks = stock_count_message(today_str, lambda key: len(data_dict.get(key, [])))
 
     # 股票、大盤（週一再加類股）合併成一則 LINE 訊息，
     # 在下方類股區塊結束後一次送出
@@ -611,6 +605,8 @@ def main():
             unmatched_by_group=unmatched_by_group
         )
 
+        if market_updates:
+            report_payload["marketUpdates"] = market_updates
         write_report_json(report_payload, source_user_id=supabase_user_id, allow_partial=True)
 
     except Exception as exc:
