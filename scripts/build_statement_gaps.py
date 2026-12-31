@@ -67,6 +67,7 @@ MISSING_FILES = {
     "asset-backed": "申報屬資產證券化主體，不能當作現行公司財報",
     "bdc-no-pair": "投資總收入與營運淨資產變動尚未核對",
     "registration-unverified": "註冊申報的公司、期間或財報數字尚未核實",
+    "successor-unverified": "公司合併或承繼前後的財報無法分開，不採用舊公司數字",
     "interim-unverified": "已查外國公司臨時申報，尚未核實單季合併財報",
     "fetch-error": "讀取 SEC 資料未完成，留待下次再查",
     "pending": "尚待查核這家公司的原始申報",

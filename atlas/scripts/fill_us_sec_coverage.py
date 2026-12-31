@@ -446,9 +446,11 @@ def check_listing(key, cik, listing, client, now, splits, read_original=None):
         if str(facts.get("cik")).zfill(10) != cik:
             return None, "issuer-unverified", None
         is_bdc = bool(cover_acc or first.bdc(submissions))
-        if is_bdc or not accepted:
+        boundary = first.identity_boundary(submissions)
+        if is_bdc or not accepted or boundary:
             document = first.build(key, cik, submissions, original_facts, now, is_bdc, cover_acc, read_original)
-            reason = "bdc-no-pair" if is_bdc else "registration-unverified" if registration else "interim-unverified"
+            reason = ("bdc-no-pair" if is_bdc else "successor-unverified" if boundary
+                      else "registration-unverified" if registration else "interim-unverified")
             return document, "written" if document is not None else reason, None
         document, reason = seed(key, cik, facts, now, splits)
         if document is None and reason in {"short-history", "us-gaap-no-usable-facts", "ifrs-no-usable-facts", "no-us-gaap"}:
@@ -458,6 +460,8 @@ def check_listing(key, cik, listing, client, now, splits, read_original=None):
             return document, "written", None
     else:
         reason = "no-facts"
+    if first.identity_boundary(submissions):
+        return None, "successor-unverified", None  # A generic receipt must not import the shell's history.
     return None, reason, receipt(cik, facts, submissions, listing, now.date())
 
 

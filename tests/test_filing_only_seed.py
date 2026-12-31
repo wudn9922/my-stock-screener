@@ -408,6 +408,46 @@ class SeedTests(unittest.TestCase):
         self.assertEqual(first.recordset(sub)[acc]["reportDate"], "2014-12-31")
         self.assertEqual(first.recordset(sub)[acc]["filingDate"], "")
 
+    def test_post_merger_issuer_cannot_borrow_a_same_cik_shell_quarter_or_yahoo_receipt(
+        self,
+    ):
+        self.sample()
+        recent = self.doc["filings"]["recent"]
+        recent.update(items=[""])
+        for key, val in (
+            ("form", "8-K"),
+            ("accessionNumber", "0000123456-26-000002"),
+            ("filingDate", "2026-07-30"),
+            ("reportDate", "2026-07-29"),
+            ("items", "2.01,5.06"),
+        ):
+            recent[key].append(val)
+        client = FakeSec({"EXAM": (self.cik, self.doc, self.facts)})
+
+        def run():
+            return coverage.check_listing(
+                "EXAM",
+                self.cik,
+                {"name": "Example Corp.", "bars": 252},
+                client,
+                self.now,
+                None,
+            )
+
+        self.assertEqual(
+            run(), (None, "successor-unverified", None)
+        )  # old shell quarter
+        recent["filingDate"][1] = "2026-05-01"
+        self.assertEqual(
+            run(), (None, "successor-unverified", None)
+        )  # straddles closing
+        recent["filingDate"][1] = "2026-03-15"
+        self.assertEqual(run()[0]["quarterly"]["end"], ["2026-06-30"])
+        recent["items"][1] = (
+            "2.01"  # routine acquisition is not in itself a shell transition
+        )
+        self.assertFalse(first.identity_boundary(self.doc))
+
     def test_existing_bounded_rotation_writes_once_then_retains_identical_file(self):
         self.sample(bdc=True)
         with TemporaryDirectory() as td:

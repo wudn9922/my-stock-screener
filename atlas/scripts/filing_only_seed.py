@@ -139,6 +139,25 @@ def listed_bdc_cover(cik, key, sub, cover, today):
     return acc
 
 
+def identity_boundary(sub):
+    """A successor may retain the SPAC CIK: its own first period must *start* after the transaction.
+    Use the filed date as a conservative upper bound if the actual closing day is unavailable.
+    An ordinary acquisition alone is not a shell transition.
+    """
+    days = []
+    for row in recordset(sub).values():
+        form = row["form"].removesuffix("/A")
+        items = {item.strip() for item in row["items"].split(",")}
+        if form == "8-K12B" or (
+            form == "8-K"
+            and ("5.06" in items or "2.01" in items and sub.get("formerNames"))
+        ):
+            if not fin.parse_day(row["filingDate"]):
+                return "9999-12-31"
+            days.append(row["filingDate"])
+    return max(days, default="")
+
+
 def registration_proven(sub, facts, acc, read_original=None):
     if sub.get("formerNames") or any(
         "2.01" in {v.strip() for v in r["items"].split(",")}
@@ -191,6 +210,7 @@ def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None, read_original=No
     if key not in {fin.financials_key(s) for s in sub.get("tickers") or []}:
         return None
     docs = recordset(sub)
+    boundary = identity_boundary(sub)
     election_records = [r for r in docs.values() if r["form"] in {"N-54A", "N-54C"}]
     reg_ok = {}
     roles = BDC if is_bdc else {"revenue": REVENUE, "netIncome": INCOME}
@@ -238,6 +258,7 @@ def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None, read_original=No
                             or not end
                             or not filed
                             or not start < end <= filed <= today
+                            or start.isoformat() <= boundary
                             or value is None
                             or p.get("segment")
                             or p.get("dimensions")
