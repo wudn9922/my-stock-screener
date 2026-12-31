@@ -737,8 +737,8 @@ test("the incident's archived coverage row surfaces both markets and its actual 
   await expect(row.locator("summary")).toContainText("延遲");
   await expect(row.locator("summary")).toContainText("查核時間");
   await row.locator("summary").click();
-  await expect(row).toContainText("台股 41 檔（已知最久 12 個交易日）");
-  await expect(row).toContainText("美股 387 檔（已知最久 13 個交易日）");
+  await expect(row).toContainText("台股 41 檔（自首次記錄暫停起，已知最久 12 個交易日）");
+  await expect(row).toContainText("美股 387 檔（自首次記錄暫停起，已知最久 13 個交易日）");
   await expect(row).not.toContainText(/資料日 未提供|應更新至無法判定|落後 未知 個交易日/);
   await expect(page.locator(".data-status-summary")).toContainText("1 項延遲");
 });
