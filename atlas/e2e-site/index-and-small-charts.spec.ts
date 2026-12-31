@@ -3,6 +3,7 @@ import { test } from '../e2e-support/test';
 import { touchSequence } from '../e2e-support/candle-touch';
 import { indexCharts } from '../e2e-support/index-chart-fixture';
 import { settleLayout } from './layout';
+import { mockForecastCalendar, mockIndexTurnover } from './volume-forecast-fixture';
 import { archives } from './archive-fixture';
 import { buildReport, dailyBars, mockSite } from './mocks';
 
@@ -234,3 +235,33 @@ test('TPEx intraday controls require a grant and a historical chart disappears o
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   expect(chartReads).toBe(1);
 });
+
+for (const [at, buckets, text] of [['2026-10-08T02:32:00Z', 18, '估全日 4,994億 · 較昨 +15.6%'], ['2026-10-08T05:40:00Z', 54, '成交 5,400億 · 較昨 +25.0%']] as const) {
+  test(`an authorized index says its market-wide money in one line: ${text.slice(0, 3)}`, async ({ page, isMobile }, info) => {
+    if (isMobile) await page.setViewportSize({ width: 360, height: 780 });
+    await page.clock.install({ time: new Date(at) });
+    await indexCharts(page);
+    await mockForecastCalendar(page);
+    await mockIndexTurnover(page, '^TWII', '2026-10-08', Date.parse(at) / 1000, buckets, 10e9, 8e9);
+    await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
+    const chip = page.getByTestId('stock-volume-forecast');
+    await expect(chip).toContainText(text);
+    // It replaces the note about the daily source, rather than standing beside it.
+    await expect(page.getByTestId('index-volume-missing')).toHaveCount(0);
+    await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+    await settleLayout(page);
+    const label = chip.locator('.stock-volume-chip-label');
+    expect((await label.boundingBox())!.height).toBeLessThanOrEqual(26);
+    await page.screenshot({ path: info.outputPath('turnover.png') });
+    await chip.click();
+    const tip = page.getByRole('tooltip');
+    await expect(tip).toContainText('基準日全日成交金額');
+    await expect(tip).toContainText('4,320億元');
+    await expect(tip).toContainText('（台北）');
+    await expect(tip).not.toContainText(/張|股|紐約|總量/);
+    await page.screenshot({ path: info.outputPath('turnover-open.png') });
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+    await expect(chip).toContainText(text);
+  });
+}
