@@ -9,6 +9,8 @@ import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } 
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
 import { isStorageScopeChange } from '../market-data/CachedMarketDataProvider';
+import { accessState } from '../auth/access';
+import { STATIC_SERIES_TIMEFRAMES } from '../market-data/StaticSeriesProvider';
 import { getStorageContextKey } from '../auth/storage';
 import { chartRefreshFeedback } from './chartRefreshFeedback';
 import { indexUnit } from '../market-data/foreignIndex';
@@ -269,7 +271,10 @@ export function App({
   const visibleChart = useRef(false);
   visibleChart.current = active && view === 'chart';
   const intradayClock = useRef<{ key: string; lastAttempt: number } | null>(null);
-  const chartContext = `${symbol}:${tf}:${providerId}`;
+  const accountEpoch = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot).epoch;
+  const indexScope = providerId === 'market' && isTurnoverIndex(symbol) ? ':' + accountEpoch : '';
+  const privateTpex = providerId === 'market' && symbol === '^TWOII';
+  const chartContext = `${symbol}:${tf}:${providerId}` + indexScope;
   const parameters = useStockParameters(symbolReady && providerId !== 'demo' && !symbol.startsWith('^'));
   const savedListStore = watchlistStore();
   const { document: savedLists } = useSyncExternalStore(savedListStore.subscribe, savedListStore.getSnapshot);
@@ -359,7 +364,7 @@ export function App({
       if (abort.signal.aborted || !engine.current) return;
       const prior = currentSeries ? liveState.current.result?.bars.at(-1) : undefined;
       const feedback = chartRefreshFeedback(symbol, tf, prior, refreshed);
-      const privateIndex = isTurnoverIndex(symbol) && liveState.current.result?.realtime?.kind === 'fugle';
+      const privateIndex = isTurnoverIndex(symbol) && liveState.current.result?.realtime?.kind.startsWith('fugle');
       if (!feedback.display && !(privateIndex && refreshed.realtime?.kind !== 'fugle')) {
         setNotice(feedback.text);
         return;
@@ -385,7 +390,7 @@ export function App({
         }
       }
     } catch (error) {
-      if (!abort.signal.aborted && isTurnoverIndex(symbol) && liveState.current.result?.realtime?.kind === 'fugle') {
+      if (!abort.signal.aborted && isTurnoverIndex(symbol) && liveState.current.result?.realtime?.kind.startsWith('fugle')) {
         setReloadToken(n => n + 1);
         return;
       }
@@ -439,8 +444,12 @@ export function App({
     reportSymbols.find((entry) => entry.symbol === symbol)?.name,
     companies[symbol],
   ].find((name) => !!name && name !== symbol);
-  const timeframeKey = `${providerId}:${symbol}`;
-  const availableTimeframes = symbolTimeframes?.key === timeframeKey ? symbolTimeframes.values : providers[providerId].supportedTimeframes;
+  const timeframeKey = `${providerId}:${symbol}` + indexScope;
+  const resolvedFrames = symbolTimeframes?.key === timeframeKey ? symbolTimeframes.values : null;
+  const availableTimeframes: readonly Timeframe[] = resolvedFrames ??
+    (privateTpex ? STATIC_SERIES_TIMEFRAMES : providers[providerId].supportedTimeframes);
+  // Saved intraday preferences must pass the same grant check as the picker.
+  const tpexAccess = !privateTpex || availableTimeframes.includes(tf) ? 'ready' : resolvedFrames ? 'denied' : 'pending';
   const [, setDirectoryLoads] = useState(0);
   const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const catalogSettled = catalogStatus === 'ready';
@@ -470,17 +479,37 @@ export function App({
     if (!symbolReady) return;
     const abort = new AbortController();
     const provider: MarketDataProvider = providers[providerId];
-    setSymbolTimeframes(null);
-    if (provider.getSymbolTimeframes) {
-      void provider.getSymbolTimeframes(symbol, abort.signal).then((values) => {
-        if (!abort.signal.aborted) setSymbolTimeframes({ key: timeframeKey, values });
-      }).catch(() => {
-        // The chart's provider error explains unavailable symbols; never invent intervals.
-        if (!abort.signal.aborted) setSymbolTimeframes({ key: timeframeKey, values: [] });
-      });
+    let revision = 0;
+    const publish = (values: readonly Timeframe[]) => {
+      if (!abort.signal.aborted) setSymbolTimeframes({ key:timeframeKey, values });
+    };
+    const check = async () => {
+      if (!provider.getSymbolTimeframes || (privateTpex && (!active || document.hidden))) return;
+      const request = ++revision;
+      const values = await provider.getSymbolTimeframes(symbol, abort.signal)
+        .catch(() => privateTpex ? STATIC_SERIES_TIMEFRAMES : []);
+      if (request === revision) publish(values);
+    };
+    const denied = privateTpex ? provider.onTwIndexDenied?.(() => {
+      revision++;
+      publish(STATIC_SERIES_TIMEFRAMES);
+    }) : undefined;
+    void check();
+    // No reusable positive grants. Recheck while open, including outside session,
+    // on return to the tab, and on account changes. Refusals invalidate in-flight reads.
+    const timer = privateTpex && active ? setInterval(check,60_000) : undefined;
+    if (privateTpex) {
+      window.addEventListener('focus',check);
+      document.addEventListener('visibilitychange',check);
     }
-    return () => abort.abort();
-  }, [symbolReady, symbol, providerId, timeframeKey, reloadToken]);
+    return () => {
+      abort.abort();
+      denied?.();
+      clearInterval(timer);
+      window.removeEventListener('focus',check);
+      document.removeEventListener('visibilitychange',check);
+    };
+  }, [symbolReady, symbol, providerId, timeframeKey, reloadToken, privateTpex, active]);
   const storedTab = state.app.workspace.rightTab;
   const right = state.app.workspace.rightOpen,
     rightTab: DockTab = watchlistDock ? 'watchlist' : storedTab === 'financials' ? 'indicators' : storedTab;
@@ -597,7 +626,8 @@ export function App({
     );
     setDividends(null);
     const provider: MarketDataProvider = providers[providerId];
-    if (!supportsTimeframe(provider, tf)) {
+    if (tpexAccess === 'pending') return () => abort.abort();
+    if (tpexAccess === 'denied' || !supportsTimeframe(provider, tf)) {
       store.updateSymbol(symbol, (s) => ({
         ...s,
         preferences: { ...s.preferences, timeframe: '1D' },
@@ -703,7 +733,7 @@ export function App({
       abort.abort();
       chart.flushView();
     };
-  }, [symbolReady, symbol, tf, providerId, reloadToken, loadHistory, chartContext]);
+  }, [symbolReady, symbol, tf, providerId, reloadToken, loadHistory, chartContext, tpexAccess]);
   const hasSeries = !!currentSeries;
   useEffect(() => {
     const chart = engine.current;
@@ -857,6 +887,10 @@ export function App({
       // 'unavailable' intentionally does not distinguish access loss from source failure.
       // Never retain the previous private bars/backtest across a downgrade, even with a drawing active.
       const leavingPrivateBars = current.realtime?.kind === 'fugle' && next.realtime?.kind === 'yahoo';
+      if (current.realtime?.kind !== next.realtime?.kind &&
+          (current.realtime?.kind === 'fugle-history' || next.realtime?.kind === 'fugle-history')) {
+        setLoadedSeries({ context: chartContext, result: next });
+      }
       if (leavingPrivateBars) {
         chart.controller?.cancel();
         setTool('select'); setSelected(null);
@@ -937,7 +971,7 @@ export function App({
       try {
         next = await readWorkspaceBars(provider, symbol, tf, abort.signal, visibleChart.current, true);
       } catch (error) {
-        if (live && isTurnoverIndex(symbol) && liveState.current.result?.realtime?.kind === 'fugle') {
+        if (live && isTurnoverIndex(symbol) && liveState.current.result?.realtime?.kind.startsWith('fugle')) {
           // A failed grant refresh cannot leave a previous private chart on screen.
           setReloadToken(n => n + 1);
         }
@@ -993,13 +1027,14 @@ export function App({
       projectedCandle.current = null;
     }
   }, [taiwanHeadline, chartContext, result, currentSeries]);
-  const chosenQuote = twStockQuote ? newestStockQuote(entryQuote?.quote, fallbackQuote, closeDue) : entryQuote?.quote ?? fallbackQuote;
+  const historyOnly = !!currentSeries && result?.realtime?.kind === 'fugle-history';
+  const chosenQuote = historyOnly ? barQuote : twStockQuote ? newestStockQuote(entryQuote?.quote, fallbackQuote, closeDue) : entryQuote?.quote ?? fallbackQuote;
   const witnessedAuction = taiwanHeadline && result?.bars.at(-1)?.time && result.bars.at(-1)!.volume > 0
     ? { asOf: result.bars.at(-1)!.time } : null;
   const staleStockClose = closeDue !== null && witnessedAuction?.asOf !== closeDue && !atTaiwanClose(chosenQuote, closeDue);
   const pendingStockClose = staleStockClose && !entryQuote && (quoteAccess.status === 'pending' || quoteAccess.status === 'ready')
     && (!chosenQuote || calendarDate(chosenQuote.asOf, market) !== calendarDate(nowForQuote / 1000, market));
-  const showTaiwanQuoteLoading = loadingTaiwanQuote && !taiwanHeadline;
+  const showTaiwanQuoteLoading = !historyOnly && loadingTaiwanQuote && !taiwanHeadline;
   const regularOpen = inRegularSession(market, nowForQuote, 0);
   const closedUsDaily = active && stockView === 'chart' && providerId === 'market' && !asset && !regularOpen && currentSeries && result
     ? usDailyClose(symbol, tf, result, chosenQuote, nowForQuote / 1000) : null;
@@ -1640,13 +1675,17 @@ export function App({
     ? displayedTaiwanQuote.badge : null;
   const closedQuoteLabel = !asset && !regularOpen && providerId !== 'demo'
     ? (staleStockClose || quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
-  const dataStateLabel = closedQuoteLabel ?? referenceBadge ?? (providerId === 'demo' ? '模擬'
+  const dataStateLabel = historyOnly ? '歷史' : closedQuoteLabel ?? referenceBadge ?? (providerId === 'demo' ? '模擬'
     : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲');
-  const compactQuoteState = closedQuoteLabel ?? referenceBadge ?? (taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
+  const compactQuoteState = historyOnly ? '歷史' : closedQuoteLabel ?? referenceBadge ?? (taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
     : headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel);
   const compactQuoteBadge = pendingStockClose ? <span role="status" data-testid="stock-close-pending">收盤資料更新中…</span>
     : showTaiwanQuoteLoading ? '報價載入中…'
     : <><span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{compactQuoteState}</span>{compactQuoteState.endsWith('價') ? '' : '報價'}</>;
+  const chartSourceNote = historyOnly ? result.source
+    : currentSeries && result?.realtime?.kind === 'fugle'
+      ? privateTpex ? '今日 K 棒使用富果即時行情，先前交易日使用富果歷史行情。' : '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。'
+      : regularOpen ? staticHostingText : staticHostingText.replaceAll('延遲行情', '行情').replaceAll('延遲報價', '報價');
   const chartStatus = (idle: boolean) => (
     <div className={`chart-status ${idle ? 'chart-status-idle' : 'ws-more-status'}`}>
       <span aria-hidden="true" />
@@ -1784,7 +1823,7 @@ export function App({
                 <StockStatsMenu inline label="行情資料說明" testId="source-info-toggle" trigger="資料說明">
                   {(sourceOpen) => <div className="source-details">
                     {sourceInfo}
-                    {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : regularOpen ? staticHostingText : staticHostingText.replaceAll('延遲行情', '行情').replaceAll('延遲報價', '報價')}</p>}
+                    {STATIC_HOSTING && <p className="static-hosting-note">{chartSourceNote}</p>}
                     {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
                     {currentSeries && <div className="events-source">{eventsStatus}</div>}
                     {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active={open && sourceOpen} />}
@@ -1996,7 +2035,7 @@ export function App({
           <StockStatsMenu label="行情資料說明" testId="source-info-toggle" trigger={<Info size={16} />}>
             {open => <div className="source-details">
               {sourceInfo}
-              {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : regularOpen ? staticHostingText : staticHostingText.replaceAll('延遲行情', '行情').replaceAll('延遲報價', '報價')}</p>}
+              {STATIC_HOSTING && <p className="static-hosting-note">{chartSourceNote}</p>}
               {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
               {currentSeries && <div className="events-source">{eventsStatus}</div>}
               {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active={open} />}

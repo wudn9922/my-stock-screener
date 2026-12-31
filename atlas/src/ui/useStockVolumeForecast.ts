@@ -61,6 +61,9 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
   useEffect(()=>{
     if (!active) { setPacket(undefined); setExtra(undefined); return; }
     const abort = new AbortController();
+    const stopGrant = index && provider.onTwIndexDenied?.(() => {
+      setPacket({key, value:null});
+    });
     let attempted = false, finalRead = false, finalVerified = false, finalRetry = false;
     let lastGrantCheck = -Infinity, retryGrantAt = 0, grantWasDenied = false;
     const stop = watchIntradayRefresh({lastAttempt:-Infinity},60_000,async()=>{
@@ -69,7 +72,7 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
       if (abort.signal.aborted || document.hidden || getStorageContextKey() !== context) return;
       setClock({at,key});
       if (!tw || !twReady || !provider.getTwVolumeEvidence || at < retryGrantAt) return;
-      if (Date.now() < deniedUntil(provider, account)) { grantWasDenied = true; return; }
+      if (!index && Date.now() < deniedUntil(provider, account)) { grantWasDenied = true; return; }
       const s = marketCalendar.sessionForDate('TW',day);
       // Known holidays never poll. With no calendar we cannot confirm a trading day.
       if (!s || sessionDate(at,getMarketProfile(symbol)) !== day) return;
@@ -97,7 +100,7 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
         if (abort.signal.aborted || getStorageContextKey() !== context) return;
         const denied = err instanceof VolumeAccessUnavailable && err.confirmed;
         if (denied && account) {
-          coolDownDeniedAccount(provider, account, Date.now());
+          if (!index) coolDownDeniedAccount(provider, account, Date.now());
           grantWasDenied = true;
         } else if (!readQuote) {
           retryGrantAt = Math.ceil((Date.now() + GRANT_INTERVAL_MS) / 1000);
@@ -105,7 +108,7 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
         setPacket({ key, value:null, reason: denied ? err.message : index ? '無法驗證富果指數成交金額。' : '無法驗證富果整股分時資料，不以 Yahoo 或日 K 代算。' });
       }
     });
-    return ()=>{stop();abort.abort();};
+    return ()=>{if (stopGrant) stopGrant(); stop();abort.abort();};
   },[key,active,account,context,day,index,provider,symbol,tw,twReady]);
 
   const us = useMemo(()=>!tw && active && ready ? yahooVolumeEvidence(bars,symbol) : null,[tw,active,ready,bars,symbol]);

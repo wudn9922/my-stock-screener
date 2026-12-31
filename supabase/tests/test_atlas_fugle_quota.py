@@ -124,6 +124,9 @@ class IndexCacheTests(_PostgresFixture):
         super().setUpClass()
         cls.run_sql(SQL.read_text())
 
+    def setUp(self):
+        self.run_sql(f"update {TABLE} set expires='-infinity', lease=null, receipt=null")
+
     def read(self, kind, extra=""):
         query = f"{RPC}('IX0001','{kind}',{DAY}{extra})"
         return json.loads(self.run_sql("set role service_role; " + query).splitlines()[-1])
@@ -132,6 +135,40 @@ class IndexCacheTests(_PostgresFixture):
         for role in ("anon", "authenticated"):
             for query in (f"select * from {TABLE}", f"{RPC}('IX0001','live',{DAY})"):
                 self.assertIn("permission denied", self.run_sql(f"set role {role}; {query}", success=False))
+
+    def test_history_timeout_rate_limit_and_worker_death(self):
+        where = "instrument='IX0001' and channel='history'"
+        for failure in ("timeout", "rate-limit", "abandoned"):
+            with self.subTest(failure=failure):
+                self.run_sql(f"update {TABLE} set expires='-infinity' where {where}")
+                lease = self.read("history")["lease"]
+                if failure != "abandoned":
+                    self.assertTrue(self.read("history", f""",'{lease}','{{"reason":"{failure}"}}'"""))
+                self.assertEqual(self.run_sql(
+                    f"select expires between clock_timestamp()+interval '595 seconds' "
+                    f"and clock_timestamp()+interval '600 seconds' from {TABLE} where {where}"
+                ), "t")
+                self.run_sql(f"update {TABLE} set expires=clock_timestamp()+interval '5 seconds' where {where}")
+                expected = "timeout" if failure == "abandoned" else failure
+                self.assertEqual(self.read("history"), {"receipt": {"reason": expected}})
+                self.assertFalse(self.read("history", f""",'{lease}','{{"value":true}}'"""))
+                self.run_sql(f"update {TABLE} set expires='-infinity' where {where}")
+                start = Barrier(6)
+
+                def retry(_, start=start):
+                    start.wait()
+                    return self.read("history")
+
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    replies = list(pool.map(retry, range(6)))
+                tokens = [r["lease"] for r in replies if "lease" in r]
+                self.assertEqual(len(tokens), 1)
+                self.assertFalse(self.read("history", f""",'{lease}','{{"value":false}}'"""))
+                self.assertTrue(self.read("history", f""",'{tokens[0]}','{{"value":true}}'"""))
+                self.assertEqual(self.read("history"), {"receipt": {"value": True}})
+                self.assertEqual(self.run_sql(
+                    f"select expires = ({DAY}+1)::timestamp at time zone 'Asia/Taipei' from {TABLE} where {where}"
+                ), "t")
 
     def test_single_lease_per_channel_and_no_replay(self):
         for kind in ("live", "history"):
@@ -154,6 +191,9 @@ class IndexCacheTests(_PostgresFixture):
             expiry = f"({DAY}+1)::timestamp at time zone 'Asia/Taipei'"
             if kind == "live":
                 expiry = f"least({expiry},clock_timestamp()+interval '60 seconds')"
+            else:
+                # History failure cooldown spans midnight if the failure is near midnight.
+                expiry = "clock_timestamp()+interval '10 minutes'"
             where = f"instrument='IX0001' and channel='{kind}'"
             self.assertEqual(self.run_sql(f"select expires <= {expiry} from {TABLE} where {where}"), "t")
             self.run_sql(f"update {TABLE} set expires='-infinity' where {where}")

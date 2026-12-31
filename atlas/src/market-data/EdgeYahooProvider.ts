@@ -219,22 +219,46 @@ export class EdgeYahooProvider implements MarketDataProvider {
     };
   }
 
-  /** Deliberately bypass recent/inFlight, HTTP cache and IndexedDB. Re-authorize every read,
-   * including a previous refusal: grants can be revoked or added without a token change. */
+  private indexDenial?: { account:string; until:number };
+  private readonly indexListeners = new Set<() => void>();
+  onTwIndexDenied(listener: () => void) {
+    this.indexListeners.add(listener);
+    return () => { this.indexListeners.delete(listener); };
+  }
+  private deniedIndex() {
+    const denial = this.indexDenial;
+    return !!denial && denial.account === this.access.accountScope() && this.now() < denial.until;
+  }
+  private denyIndex(token:string) {
+    const account = this.access.accountScope();
+    if (!account || token !== this.access.token() || this.deniedIndex()) return;
+    this.indexDenial = { account, until:this.now()+180_000 };
+    for (const listener of this.indexListeners) listener();
+  }
+
+  /** No positive grant or private chart cache. Only confirmed index refusals back off. */
   async getTwChartBars(symbol: string, tf: Timeframe, signal: AbortSignal): Promise<BarResult> {
     const normalized = normalizeSymbol(symbol);
     if (!(supportsTwRealtime(normalized, tf) || supportsTwIndexRealtime(normalized, tf)) || !isYahooTimeframe(tf)) throw new Error('即時台股不支援此商品或週期');
     this.assertConfigured();
     const token = await this.access.authorize();
     signal.throwIfAborted();
-    const entry = await this.download(normalized, tf, signal, false, true).catch(error => {
+    const index = isTurnoverIndex(normalized);
+    const denied = index && this.deniedIndex();
+    if (denied && normalized === '^TWOII') throw new VolumeAccessUnavailable(true);
+    const entry = await this.download(normalized, tf, signal, false, !denied).catch(error => {
       signal.throwIfAborted();
+      if (denied) throw error;
+      if (index && error instanceof VolumeAccessUnavailable && error.confirmed) this.denyIndex(token);
       if (normalized !== '^TWII' || token !== this.access.token() || isMarketLoginRequired(error) || isMarketQuotaError(error)) throw error;
       // Keep public delayed prices available without caching a private read or reusing its quantities.
       return this.download(normalized, tf, signal);
     });
     signal.throwIfAborted();
     if (token !== this.access.token()) throw new DOMException('Account changed', 'AbortError');
+    const source = realtimeMeta(entry.raw)?.atlasRealtime;
+    if (index && this.deniedIndex() && (source === 'fugle' || source === 'fugle-history'))
+      throw new VolumeAccessUnavailable(true);
     return this.validated(normalized, () => annotateRealtime(
       normalizeYahooResponse(entry.raw, entry.retrievedAt, tf, normalized), entry.raw, normalized, tf));
   }
@@ -243,6 +267,8 @@ export class EdgeYahooProvider implements MarketDataProvider {
   private async volumePayload(url: string, signal: AbortSignal, profileSymbol?: string) {
     this.assertConfigured();
     const token = await this.access.authorize();
+    const index = !!profileSymbol && isTurnoverIndex(profileSymbol);
+    if (index && this.deniedIndex()) throw new VolumeAccessUnavailable(true);
     const assertScope = () => {
       signal.throwIfAborted();
       if (token !== this.access.token()) throw new DOMException('Account changed','AbortError');
@@ -256,14 +282,19 @@ export class EdgeYahooProvider implements MarketDataProvider {
       // gateway/origin denial or a stale account response must not activate the legacy ratio.
       const body: unknown = profileSymbol && await response.json().catch(() => null);
       assertScope();
-      throw new VolumeAccessUnavailable(!!body && typeof body === 'object' && 'status' in body && body.status === 'unavailable');
+      const confirmed = !!body && typeof body === 'object' && 'status' in body && body.status === 'unavailable';
+      if (confirmed && index) this.denyIndex(token);
+      throw new VolumeAccessUnavailable(confirmed);
     }
     if (!response.ok) throw new Error('量能來源暫不可用。');
     const payload: unknown = await response.json();
     assertScope();
     if (profileSymbol && payload && typeof payload === 'object' && 'version' in payload && payload.version === 1
-      && 'symbol' in payload && payload.symbol === profileSymbol && 'authorized' in payload && payload.authorized === false)
+      && 'symbol' in payload && payload.symbol === profileSymbol && 'authorized' in payload && payload.authorized === false) {
+      if (index) this.denyIndex(token);
       throw new VolumeAccessUnavailable(true);
+    }
+    if (index && this.deniedIndex()) throw new VolumeAccessUnavailable(true);
     return payload;
   }
 
@@ -537,6 +568,10 @@ export class EdgeYahooProvider implements MarketDataProvider {
           throw new MarketDataUnavailableError(`${symbol} 行情服務暫時無法使用（HTTP 404）`);
         }
         if (response.status === 400) throw new Error(`${symbol} 不是行情代理接受的代號或週期`);
+        if (response.status === 403 && realtime && isTurnoverIndex(symbol)) {
+          const body = await response.json().catch(() => null);
+          throw new VolumeAccessUnavailable(body?.status === 'unavailable');
+        }
         if (response.status === 403) throw new Error('行情代理拒絕此網站來源，請檢查 Edge Function 的允許來源設定');
         throw new MarketDataUnavailableError(`${symbol} 行情服務暫時無法使用（HTTP ${response.status}）`);
       }
@@ -547,7 +582,8 @@ export class EdgeYahooProvider implements MarketDataProvider {
         if (signal.aborted && !timedOut) throw abortError(signal);
         throw new MarketDataUnavailableError(`${symbol} 行情來源回傳無效 JSON`, { cause: error });
       }
-      if (!realtime && realtimeMeta(raw)?.atlasRealtime === 'fugle')
+      const provenance = realtimeMeta(raw)?.atlasRealtime;
+      if (!realtime && (provenance === 'fugle' || provenance === 'fugle-history'))
         throw new MarketDataUnavailableError('行情來源回傳了未要求的即時資料');
       const fetchedAtMs = this.now();
       return { raw: alignIndexCurrency(raw, symbol), retrievedAt: fetchedAtMs / 1000, fetchedAtMs };

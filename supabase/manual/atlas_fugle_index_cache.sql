@@ -26,26 +26,40 @@ declare
   slot atlas_private.fugle_index_cache%rowtype;
   at_time timestamptz;
   next_day timestamptz;
+  abandoned boolean;
 begin
   select * into strict slot from atlas_private.fugle_index_cache c
   where c.instrument=$1 and c.channel=$2 for update;
   at_time := clock_timestamp();
   if trading_day is distinct from (at_time at time zone 'Asia/Taipei')::date then return null; end if;
   next_day := (trading_day+1)::timestamp at time zone 'Asia/Taipei';
+  -- History reserves ten minutes even on process death. Only the first
+  -- twelve seconds allow publication (Edge has an eleven-second budget).
+  abandoned := $2='history' and slot.lease is not null
+    and at_time >= slot.expires - interval '10 minutes' + interval '12 seconds';
   if token is not null then
-    if token is distinct from slot.lease or slot.expires <= at_time or payload is null then
+    if abandoned or token is distinct from slot.lease or slot.expires <= at_time or payload is null then
       return 'false'::jsonb;
     end if;
     update atlas_private.fugle_index_cache c set lease=null, receipt=payload,
-      expires=case when $2='ticker' and not (payload ? 'reason') then next_day
+      expires=case when $2 in ('ticker','history') and not (payload ? 'reason') then next_day
+                   when $2='history' then at_time+interval '10 minutes'
                    else slot.expires end
     where c.instrument=$1 and c.channel=$2;
     return 'true'::jsonb;
   end if;
-  if slot.expires > at_time then return jsonb_build_object('receipt', slot.receipt); end if;
+  if slot.expires > at_time then
+    -- A dead worker never publishes. Stop polling after the 11-second Edge
+    -- budget, but keep the reservation until the retry interval has elapsed.
+    if abandoned then
+      return '{"receipt":{"reason":"timeout"}}'::jsonb;
+    end if;
+    return jsonb_build_object('receipt', slot.receipt);
+  end if;
   slot.lease := gen_random_uuid();
   update atlas_private.fugle_index_cache c set receipt=null, lease=slot.lease,
-    expires=case when $2 in ('live','ticker') then least(at_time+interval '60 seconds',next_day) else next_day end
+    expires=case when $2='history' then at_time+interval '10 minutes'
+                 else least(at_time+interval '60 seconds',next_day) end
     where c.instrument=$1 and c.channel=$2;
   return jsonb_build_object('lease',slot.lease);
 end;

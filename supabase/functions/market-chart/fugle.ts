@@ -214,7 +214,11 @@ export function createFugleIntraday(deps: Deps) {
         const r = await deps.fetcher("https://api.fugle.tw/marketdata/v1.0/stock/" + path, {
           headers: { "X-API-KEY": key }, signal, redirect: "error",
         });
-        if (!r.ok) { await r.body?.cancel(); reject(r.status === 429 ? "rate-limit" : "unavailable"); }
+        if (!r.ok) {
+          await r.body?.cancel();
+          if (r.status === 404 && /^intraday\/(ticker|quote|candles)\/IX0043(?:\?|$)/.test(path)) reject("outside-session");
+          reject(r.status === 429 ? "rate-limit" : "unavailable");
+        }
         return await r.json();
       } catch (error) {
         if (error instanceof Rejected) throw error;

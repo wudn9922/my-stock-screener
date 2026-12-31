@@ -39,7 +39,8 @@ function refuse(code: Reason): never {
 }
 function reason(e: unknown): Reason {
   if (e instanceof Refusal) return e.code;
-  if (e instanceof Error && (e.message === "timeout" || e.message === "rate-limit")) return e.message;
+  if (e instanceof Error && (e.message === "timeout" || e.message === "rate-limit" || e.message === "outside-session"))
+    return e.message;
   return "unavailable";
 }
 const dict = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Dict) : undefined);
@@ -62,7 +63,19 @@ function identity(raw: unknown, symbol: IndexSymbol, day?: Day) {
     (r.tradingCurrency !== undefined && r.tradingCurrency !== "TWD")
   )
     refuse("identity");
-  if (day && r.date !== day.date) refuse("wrong-date");
+  if (day && r.date !== day.date) {
+    // The index ticker can still refer to the last session on a holiday.
+    if (
+      symbol === "^TWOII" &&
+      typeof r.date === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(r.date) &&
+      r.date < day.date &&
+      Number.isFinite(Date.parse(r.date)) &&
+      dateOf(session(r.date).open) === r.date
+    )
+      refuse("outside-session");
+    refuse("wrong-date");
+  }
   return r;
 }
 function candle(raw: unknown): Candle {
@@ -86,6 +99,7 @@ function rows(raw: unknown, symbol: IndexSymbol, day?: Day) {
     r.adjusted === true
   )
     refuse("identity");
+  if (day && symbol === "^TWOII" && Array.isArray(r.data) && !r.data.length) refuse("outside-session");
   if (!Array.isArray(r.data) || !r.data.length || r.data.length > (day ? 55 : 45 * 55)) refuse("incomplete-coverage");
   return r.data.map(candle);
 }
@@ -111,12 +125,12 @@ function canonical(input: Candle[], day: Day) {
   return bars;
 }
 function current(raw: unknown, quote: unknown, symbol: IndexSymbol, day: Day, now: number): Series {
+  const input = rows(raw, symbol, day);
   const q = identity(quote, symbol, day),
     total = dict(q.total);
   if (q.market !== specs[symbol].market || q.isTrial === true || dict(q.tradingHalt)?.isHalted === true)
     refuse("identity");
-  const input = rows(raw, symbol, day),
-    last = input.at(-1)!;
+  const last = input.at(-1)!;
   if (last.time > now || dateOf(last.time) !== day.date) refuse("wrong-date");
   const bars = canonical(input, day);
   if (!total || !positive(total.time)) refuse("incomplete-coverage");
@@ -183,7 +197,7 @@ function history(raw: unknown, symbol: IndexSymbol, from: string, to: string) {
     if (group.at(-1)!.time !== w.close || group.length < 54 || !group.at(-1)!.turnover) continue;
     bars.push(...canonical(group, w));
   }
-  if (bars.length < 15 * 54) refuse("incomplete-coverage");
+  if (!bars.length) refuse("incomplete-coverage");
   return bars;
 }
 
@@ -277,6 +291,8 @@ function cache(deps: Deps) {
       return value;
     };
     entry.value = work().catch((error) => {
+      // A failed owner gets a bounded negative cache. A follower never extends the SQL lease.
+      if (kind === "history") entry.until = Math.min(entry.until, deps.now() + 600_000);
       if (kind === "ticker") entry.until = Math.min(entry.until, now + 60000);
       throw error;
     });
@@ -301,7 +317,41 @@ function safeCode(code: unknown): Reason {
   }
 }
 
-function chart(series: Series, interval: string, prior: Candle[], yahoo?: unknown) {
+type ClosePair = { time: number; close: number };
+function median(values: number[]) {
+  const sorted = [...values].sort((a, b) => a - b),
+    half = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2;
+}
+// Compare completed closes only. Boundary prints can move an individual close
+// (and the open/high/low) without changing the price scale or session alignment.
+function verifyCloses(pairs: ClosePair[], today: Map<number, Candle>, step: number, through: number) {
+  if (!pairs.length) return;
+  const error = (price: number, ref: number) => Math.abs(price - ref) / ref;
+  const errors = pairs.map(({ time, close }) => error(close, today.get(time)!.close));
+  if (median(errors) > 0.0002 || errors.filter((e) => e <= 0.0003).length < Math.ceil((pairs.length * 2) / 3))
+    refuse("cross-check");
+
+  // Even a quiet trend can hide a one-slot shift inside a level tolerance.
+  // Require repeated, material improvement on the same completed pairs. Flat
+  // prices cannot distinguish a shift, so ties never count as evidence.
+  for (const offset of [-step, step]) {
+    const same: number[] = [],
+      shifted: number[] = [];
+    let wins = 0;
+    for (const [i, { time, close }] of pairs.entries()) {
+      const next = today.get(time + offset);
+      if (!next || next.time + step > through) continue;
+      const alt = error(close, next.close);
+      same.push(errors[i]);
+      shifted.push(alt);
+      if (errors[i] > 2 * alt && errors[i] * next.close >= 0.01) wins++;
+    }
+    if (wins >= 2 && wins >= same.length * 0.75 && median(shifted) * 2 < median(same)) refuse("cross-check");
+  }
+}
+
+function chart(series: Series, interval: string, prior: Candle[], yahoo?: unknown, historical = false) {
   const { symbol, date, asOf, completedThrough } = series,
     w = session(date);
   const step = Number(interval.slice(0, -1)) * 60;
@@ -318,7 +368,7 @@ function chart(series: Series, interval: string, prior: Candle[], yahoo?: unknow
     for (const k of prices) columns[k].push(b[k] as number | null);
     columns.volume.push(null); // this chart's volume column is reserved for shares
   }
-  let overlaps = 0;
+  const pairs: ClosePair[] = [];
   if (yahoo !== undefined) {
     const results = dict(dict(yahoo)?.chart)?.result;
     const r = Array.isArray(results) && results.length === 1 ? dict(results[0]) : undefined;
@@ -351,18 +401,16 @@ function chart(series: Series, interval: string, prior: Candle[], yahoo?: unknow
       if (t > asOf || t < w.open || t >= w.close || (t - w.open) % step) continue;
       if (regular && (regular.start !== w.open || regular.end !== w.close)) refuse("wrong-date");
       if (Math.min(t + step, w.close) > Math.min(covered, completedThrough ?? 0)) continue;
-      const other = today.get(t);
-      if (!other) refuse("incomplete-coverage");
-      // Index levels have no stock tick. One basis point (at least one displayed hundredth)
-      // absorbs precision/print-boundary noise, not a different index or price scale.
-      for (const k of prices) {
-        const p = row[k];
-        if (typeof p !== "number" || !Number.isFinite(p) || Math.abs(p - other[k]) > Math.max(0.01, other[k] * 0.0001))
-          refuse("cross-check");
-      }
-      overlaps++;
+      if (!today.has(t)) refuse("incomplete-coverage");
+      const price = row.close;
+      if (typeof price !== "number" || !Number.isFinite(price) || price <= 0) refuse("cross-check");
+      pairs.push({ time: t, close: price });
     }
+    // A null print is not evidence of a shifted clock. Check the grid itself.
+    if (pairs.length && !times.includes(w.open)) refuse("grid");
+    verifyCloses(pairs, today, step, completedThrough ?? 0);
   }
+  const overlaps = pairs.length;
   for (const b of aggregated) add(b.time, b);
   const last = aggregated.at(-1)!;
   return {
@@ -377,7 +425,8 @@ function chart(series: Series, interval: string, prior: Candle[], yahoo?: unknow
             instrumentType: "INDEX",
             dataGranularity: interval,
             currentTradingPeriod: { regular: { start: w.open, end: w.close } },
-            atlasRealtime: "fugle",
+            atlasRealtime: historical ? "fugle-history" : "fugle",
+            ...(historical ? { atlasLastTradingDate: date } : {}),
             atlasRealtimeVerified: overlaps > 0,
             atlasRealtimeCheck: { verified: overlaps > 0, overlapBars: overlaps },
             atlasRealtimeObservedAt: asOf,
@@ -417,30 +466,12 @@ export function createIndexFeed(deps: Deps) {
         day = session(dateOf(now / 1000)),
         id = specs[symbol].id;
       const deadline = now + 11000;
-      if (now / 1000 < day.open || [0, 6].includes(new Date(day.open * 1000).getUTCDay())) refuse("outside-session");
+      const outside = now / 1000 < day.open || [0, 6].includes(new Date(day.open * 1000).getUTCDay());
+      const canShowHistory = symbol === "^TWOII" && interval !== null;
+      if (outside && !canShowHistory) refuse("outside-session");
       const key = deps.key();
       if (!key) refuse("missing-key");
       const get = (path: string) => deps.get(path, key, deadline);
-      const live = await read(symbol, day, "live", deadline, async () => {
-        await read(symbol, day, "ticker", deadline, async () => {
-          const ticker = identity(await get("intraday/ticker/" + id), symbol, day);
-          if (ticker.securityStatus !== undefined && ticker.securityStatus !== "NORMAL") refuse("identity");
-          // If hours are supplied, never normalize a short session onto the regular grid.
-          if (
-            (ticker.openTime !== undefined &&
-              !["0900", "09:00", "090000", "09:00:00"].includes(String(ticker.openTime))) ||
-            (ticker.closeTime !== undefined &&
-              !["1330", "13:30", "133000", "13:30:00"].includes(String(ticker.closeTime)))
-          )
-            refuse("grid");
-          return true as const;
-        });
-        const [raw, quote] = await Promise.all([
-          get("intraday/candles/" + id + "?timeframe=5&sort=asc"),
-          get("intraday/quote/" + id),
-        ]);
-        return current(raw, quote, symbol, day, Math.floor(deps.now() / 1000));
-      });
       const prior = () =>
         read(symbol, day, "history", deadline, async () => {
           const from = dateOf(day.open - 45 * 86400),
@@ -454,6 +485,48 @@ export function createIndexFeed(deps: Deps) {
           });
           return history(await get("historical/candles/" + id + "?" + params), symbol, from, to);
         });
+      const historicalChart = async () => {
+        const bars = await prior();
+        const date = dateOf(bars.at(-1)!.time);
+        const close = session(date).close;
+        if (date >= day.date || dateOf(deps.now() / 1000) !== day.date) refuse("wrong-date");
+        return json(
+          chart(
+            { ...money, symbol, date, bars, asOf: close, completedThrough: close },
+            interval!,
+            [],
+            undefined,
+            true,
+          ),
+        );
+      };
+      if (outside) return await historicalChart();
+      let live: Series;
+      try {
+        live = await read(symbol, day, "live", deadline, async () => {
+          await read(symbol, day, "ticker", deadline, async () => {
+            const ticker = identity(await get("intraday/ticker/" + id), symbol, day);
+            if (ticker.securityStatus !== undefined && ticker.securityStatus !== "NORMAL") refuse("identity");
+            // If hours are supplied, never normalize a short session onto the regular grid.
+            if (
+              (ticker.openTime !== undefined &&
+                !["0900", "09:00", "090000", "09:00:00"].includes(String(ticker.openTime))) ||
+              (ticker.closeTime !== undefined &&
+                !["1330", "13:30", "133000", "13:30:00"].includes(String(ticker.closeTime)))
+            )
+              refuse("grid");
+            return true as const;
+          });
+          const [raw, quote] = await Promise.all([
+            get("intraday/candles/" + id + "?timeframe=5&sort=asc"),
+            get("intraday/quote/" + id),
+          ]);
+          return current(raw, quote, symbol, day, Math.floor(deps.now() / 1000));
+        });
+      } catch (e) {
+        if (canShowHistory && reason(e) === "outside-session") return await historicalChart();
+        throw e;
+      }
       let result;
       if (interval) {
         // TPEx does not have a Yahoo intraday chart. An unavailable lookback must not
@@ -463,6 +536,8 @@ export function createIndexFeed(deps: Deps) {
         result = chart(live, interval, older, source);
       } else {
         const historical = await prior();
+        // A verified session may be charted without enough days for an estimate.
+        if (historical.length < 15 * 54) refuse("incomplete-coverage");
         const completed = live.bars.filter((b) => b.time + 300 <= (live.completedThrough ?? 0));
         checkScale(historical, completed);
         result = {

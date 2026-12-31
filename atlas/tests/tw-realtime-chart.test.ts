@@ -23,6 +23,7 @@ const real = { atlasRealtime: 'fugle', atlasRealtimeVerified: true, atlasRealtim
 function edge(getMeta: () => Record<string,unknown>) {
   const access = new MarketProxyAccess(staticTokenSource('fixture'));
   const fetcher = vi.fn<typeof fetch>(async (url) => new Response(JSON.stringify(
+    String(url).includes('accessOnly=1') ? {version:1,authorized:true,symbol:getMeta().symbol} :
     String(url).includes('series/index.json') ? { version: 1, symbols: [] } : payload(getMeta()),
   )));
   const options = { fetcher, access, now: () => now };
@@ -108,5 +109,74 @@ describe('private Taiwan intraday chart capability', () => {
     expect(sameTimeVolume({...result,volumeConflictDates:['2026-12-08']},code,now/1000)).toMatchObject({status:'unavailable',reason:expect.stringContaining('同場累計不符')});
     const noUnit=edge(()=>({...real,atlasRealtimeVolumeComparable:true,atlasRealtimeVolumeUnit:'lots'}));
     expect(sameTimeVolume(await noUnit.edge.getTwChartBars(code,'5m',signal()),code,now/1000).status).toBe('unavailable');
+  });
+});
+
+describe('index grant scope and cooldown',()=>{
+  it('hides TPEx intraday until authorized and shares only denials across index routes for this account',async()=>{
+    let clock=now, allowed=false, probes=0, privateCharts=0, publicCharts=0;
+    const access=new MarketProxyAccess(staticTokenSource('account-a'));
+    const fetcher:typeof fetch=async (input,init)=>{
+      const params=new URL(String(input)).searchParams;
+      if(params.has('accessOnly')) probes++;
+      else if(params.has('twRealtime')) privateCharts++;
+      else { publicCharts++; return Response.json(payload({symbol:'^TWII',instrumentType:'INDEX'})); }
+      expect(init?.cache).toBe('no-store');
+      if(!allowed) return Response.json({status:'unavailable'},{status:403});
+      if(params.has('accessOnly')) return Response.json({version:1,authorized:true,symbol:'^TWOII'});
+      return Response.json(payload({...real,symbol:params.get('symbol'),instrumentType:'INDEX'}));
+    };
+    const p=createScreenerMarketProvider({proxyUrl:'https://offline.test/',fetcher,now:()=>clock,access,cache:false,archive:false});
+    const frames=()=>p.getSymbolTimeframes!('^TWOII');
+    const chart=()=>readWorkspaceBars(p,'^TWII','5m',signal(),true);
+    const denied=vi.fn(), stop=p.onTwIndexDenied!(denied);
+    expect(await frames()).toEqual(['1D','1W','1M']);
+    expect(await frames()).toEqual(['1D','1W','1M']);
+    expect((await chart()).realtime?.kind).toBe('yahoo');
+    expect([probes,privateCharts,publicCharts]).toEqual([1,0,1]);
+    allowed=true;
+    access.useTokenSource(staticTokenSource('account-b'));
+    expect(await frames()).toContain('5m');
+    expect((await chart()).realtime?.kind).toBe('fugle');
+    allowed=false;
+    expect((await chart()).realtime?.kind).toBe('yahoo');
+    expect(denied).toHaveBeenCalledTimes(2);
+    clock+=60_000;
+    expect((await chart()).realtime?.kind).toBe('yahoo');
+    expect(await frames()).toEqual(['1D','1W','1M']);
+    expect([probes,privateCharts,publicCharts]).toEqual([2,2,3]);
+    allowed=true;
+    clock+=120_000;
+    expect(await frames()).toContain('5m');
+    expect((await chart()).realtime?.kind).toBe('fugle');
+    expect([probes,privateCharts]).toEqual([3,3]);
+    stop();
+  });
+  it('cannot reuse a positive capability after revocation or a failed recheck',async()=>{
+    let code=200;
+    const p=createScreenerMarketProvider({proxyUrl:'https://offline.test/',access:new MarketProxyAccess(staticTokenSource('test')),
+      fetcher:async()=>Response.json(code===200?{version:1,symbol:'^TWOII',authorized:true}:{status:'unavailable'},{status:code})});
+    const frames=()=>p.getSymbolTimeframes!('^TWOII');
+    expect(await frames()).toContain('1H');
+    code=503;
+    expect(await frames()).toEqual(['1D','1W','1M']);
+    code=200;
+    expect(await frames()).toContain('1H');
+    code=403;
+    expect(await frames()).toEqual(['1D','1W','1M']);
+    await expect(readWorkspaceBars(p,'^TWOII','5m',signal(),true)).rejects.toMatchObject({confirmed:true});
+  });
+  it('keeps TWII delayed outside the session without caching a permission denial',async()=>{
+    let calls=0;
+    const e=new EdgeYahooProvider('https://offline.test/',{now:()=>now,access:new MarketProxyAccess(staticTokenSource('test')),
+      fetcher:async input=>{
+        if(String(input).includes('twRealtime')) {
+          calls++;
+          return Response.json({status:'unavailable',reason:'outside-session'},{status:503});
+        }
+        return Response.json(payload({symbol:'^TWII',instrumentType:'INDEX'}));
+      }});
+    for(let i=0;i<2;i++) expect((await e.getTwChartBars('^TWII','5m',signal())).realtime?.kind).toBe('yahoo');
+    expect(calls).toBe(2);
   });
 });

@@ -11,7 +11,6 @@ import {
   type Timeframe,
 } from './MarketDataProvider';
 import { StaticSeriesProvider, defaultReportBase } from './StaticSeriesProvider';
-import { isTurnoverIndex } from './volumeForecastFeed';
 import { supportsTwIndexRealtime } from './twRealtime';
 import { usableBarResult } from './KlineIntegrity';
 import { WorldAssetProvider } from './WorldAssetProvider';
@@ -102,9 +101,19 @@ export function createScreenerMarketProvider(options: ScreenerMarketProviderOpti
   // Not a cache miss in the public namespace: the private capability never enters it, not even on fallback.
   const timeframes = publicProvider.getSymbolTimeframes?.bind(publicProvider);
   // The public static TPEx source remains daily-only. The private workspace also has native intraday reads.
-  publicProvider.getSymbolTimeframes = (symbol, signal) => isTurnoverIndex(symbol)
-    ? Promise.resolve(router.supportedTimeframes)
-    : timeframes?.(symbol,signal) ?? Promise.resolve(publicProvider.supportedTimeframes);
+  publicProvider.onTwIndexDenied = listener => router.live.onTwIndexDenied(listener);
+  publicProvider.getSymbolTimeframes = async (symbol, signal) => {
+    if (symbol === '^TWII') return router.supportedTimeframes;
+    if (symbol !== '^TWOII') return timeframes?.(symbol,signal) ?? publicProvider.supportedTimeframes;
+    try {
+      await publicProvider.verifyTwVolumeAccess!(symbol,signal ?? new AbortController().signal);
+      signal?.throwIfAborted();
+      return router.supportedTimeframes;
+    } catch {
+      signal?.throwIfAborted();
+      return router.series.getSymbolTimeframes();
+    }
+  };
   publicProvider.getTwChartBars = async (symbol, tf, signal) => {
     const context = getStorageContextKey();
     if (!supportsTwIndexRealtime(symbol,tf) && await router.route(symbol, signal) !== router.live) return publicProvider.getBars(symbol, tf, undefined, signal);

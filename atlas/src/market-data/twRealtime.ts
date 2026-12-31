@@ -23,6 +23,18 @@ export function annotateRealtime(result: BarResult, raw: unknown, symbol: string
   const meta = realtimeMeta(raw);
   const code = meta?.atlasRealtime;
   let state: RealtimeStatus;
+  if (code === 'fugle-history') {
+    const market = getMarketProfile(symbol), last = result.bars.at(-1)?.time;
+    if (symbol !== '^TWOII' || !last || !result.asOf || !isTaiwanNativeInterval(market,timeframe) ||
+        !isTaiwanIntervalStamp(last,timeframe,market) || meta?.atlasLastTradingDate !== sessionDate(last,market) ||
+        sessionDate(last,market) >= sessionDate(result.asOf,market) || result.bars.some(b=>!b.volumeUnknown))
+      throw new Error('指數歷史分 K 未通過驗證');
+    state = {kind:'fugle-history',date:sessionDate(last,market)};
+    const source = twRealtimeLabel(state);
+    const asOf = Date.parse(state.date+'T13:30:00+08:00')/1000;
+    return {...result,asOf,source,realtime:state,dataState:'delayed',delayed:true,
+      quote:result.quote && {...result.quote,asOf,source,dataState:'delayed'}};
+  }
   if (code === 'fugle') {
     const market = getMarketProfile(symbol), last = result.bars.at(-1)?.time, forming = meta?.atlasRealtimeFormingAt;
     if (!last || !result.asOf || !isTaiwanNativeInterval(market, timeframe) || !isTaiwanIntervalStamp(last, timeframe, market)
