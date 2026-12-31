@@ -1336,24 +1336,47 @@ class Run:
         fresh = observed(frame)
         review = symbol in getattr(self, "tail_reviews", ())
         split_retry = False
+        witness = entry.get("archiveRejectedClose")
+
+        def safe_tail(packet, accepted):
+            proof, tail = us_revision.checked_safe_tail(
+                symbol, retained, packet, self.now, accepted=accepted, rejected_close=witness
+            )
+            receipt = proof["receipt"]
+            self.log(f"US archive safe tail {symbol}: {receipt['closeMatch']}; "
+                     f"{receipt['changedDays']}/{receipt['comparedDays']} retained sessions differ, "
+                     f"preserved; appending {receipt['appendFrom']}..{receipt['appendThrough']}")
+            return proof, tail
+
         if review and not pending:
             packet = frame.attrs.get(us_revision.ATTR)
             accepted = list(fresh.values())
             try:
                 if us_equity:
-                    witness = entry.get("archiveRejectedClose")
-                    if witness and not us_revision.policy.rejected_close_resolved(witness, archived, packet):
-                        raise ValueError("close-mismatch")
-                    proof, tail = us_revision.checked_candidate(
-                        symbol, retained, packet, self.now, accepted=accepted,
-                        version=(us_revision.GAP_PROOF if us_revision.interior_dates(retained, self.now)
-                                 else us_revision.RECENT_PROOF))
-                    if revision_detail(entry) == "close-mismatch":
-                        us_revision.policy.check_legacy_closes(archived, packet)
+                    gap = bool(us_revision.interior_dates(retained, self.now))
+                    try:
+                        if witness and not us_revision.policy.rejected_close_resolved(witness, archived, packet):
+                            raise ValueError("close-mismatch")
+                        proof, tail = us_revision.checked_candidate(
+                            symbol, retained, packet, self.now, accepted=accepted,
+                            version=us_revision.GAP_PROOF if gap else us_revision.RECENT_PROOF)
+                        if revision_detail(entry) == "close-mismatch":
+                            us_revision.policy.check_legacy_closes(archived, packet)
+                    except ValueError as exc:
+                        if gap or str(exc) not in ("close-mismatch", "ohl-outside-tolerance"):
+                            raise
+                        try:
+                            proof, tail = safe_tail(packet, accepted)
+                        except (ArithmeticError, KeyError, TypeError, ValueError) as rejected:
+                            # A failed append-only proof never enters the split
+                            # rewrite or another more permissive recovery lane.
+                            raise AdjustmentHold("us-source-revision", f"US source revision held: {rejected}") from rejected
                 else:
                     tail = recovery.taiwan_tail(symbol, retained, packet, accepted, self.now, closed)
                     proof = None
                 return uc.frame_from_rows(sorted(retained + tail)), proof
+            except AdjustmentHold:
+                raise
             except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
                 if not us_equity:
                     reason = "incomplete-history" if not fresh or max(fresh) <= max(archived) else "inconsistent-history"
@@ -1459,10 +1482,18 @@ class Run:
         if minor_source or exact_recheck:
             version = us_revision.EXACT_PROOF if exact_recheck else us_revision.MINOR_PROOF
             accepted = archive.frame_rows(frame)
+            def check(packet):
+                try:
+                    return us_revision.checked_candidate(
+                        symbol, retained, packet, self.now, accepted=accepted, version=version
+                    )
+                except us_revision.policy.CloseMismatch:
+                    if not (recovering_revision or symbol in getattr(self, "stale_us", {})):
+                        raise
+                    return safe_tail(packet, accepted)
+
             try:
-                proof, tail = us_revision.checked_candidate(
-                    symbol, retained, frame.attrs.get(us_revision.ATTR), self.now, accepted=accepted, version=version
-                )
+                proof, tail = check(frame.attrs.get(us_revision.ATTR))
             except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
                 retry_packet = frame.attrs.get(us_revision.REFETCH_ATTR)
                 # The ordinary integrity check repairs only the latest session. A
@@ -1474,12 +1505,12 @@ class Run:
                         and exc.detail.get("date") == accepted[-1][0]):
                     raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
                 try:
-                    proof, tail = us_revision.checked_candidate(
-                        symbol, retained, retry_packet, self.now, accepted=accepted, version=version
-                    )
+                    proof, tail = check(retry_packet)
                 except (ArithmeticError, KeyError, TypeError, ValueError):
                     raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
                 self.log(f"US archive source revision proven by complete Yahoo refetch {symbol}: {accepted[-1][0]}")
+            if proof["version"] == us_revision.SAFE_TAIL_PROOF:
+                return uc.frame_from_rows(retained + tail), proof
             if review:
                 try:
                     us_revision.check_transition(retained, tail)

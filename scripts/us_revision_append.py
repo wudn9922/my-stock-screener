@@ -1,15 +1,20 @@
 """Compare Yahoo daily quote bars on their canonical archive grid; never rewrite overlaps."""
 from collections import Counter
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
 import math
+from struct import pack, unpack
 
 from scripts.universe_sources import US_SYMBOL
 
 FIELDS = ("open", "high", "low", "close", "volume")
 KIND = "us-source-minor-revision-v1"
 UNITS = {**dict.fromkeys(FIELDS[:4], "USD"), "volume": "shares"}
+CENT = Decimal(".01")
+# The existing overlap policy already treats a relative move beyond 0.5% as
+# possible repricing. Half a cent alone would not protect low-priced stocks.
+CENT_ROUND_LIMIT = Decimal(".005")
 
 
 def _day(value):
@@ -141,6 +146,16 @@ def close_disagrees(base, source, *, recent):
     return diff > tick and not rounded
 
 
+def is_cent_rounding(base, source, raw_close):
+    """Prove the exact cent value (or its Yahoo float32 encoding), not just proximity."""
+    return (
+        source > 0 and source != base
+        and source == base.quantize(CENT, rounding=ROUND_HALF_UP)
+        and abs(source - base) <= base * CENT_ROUND_LIMIT
+        and float(raw_close) in (float(source), unpack(">f", pack(">f", float(source)))[0])
+    )
+
+
 def check_legacy_closes(archived, packet):
     """Without an exact old witness, do not ignore a conflict in the received overlap."""
     if not isinstance(packet, dict):
@@ -172,7 +187,8 @@ def rejected_close_resolved(witness, archived, packet):
         return False
 
 
-def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, exact_overlap=False, recent=False):
+def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions,
+                   exact_overlap=False, recent=False, safe_tail=False):
     """A final-rule preview receipt is returned only for complete, contiguous US evidence."""
     out = dict(symbol=symbol, status="hold", reason=None, changedDays=None, comparedDays=0,
                maxDifference=None, appendCount=0, receipt=None)
@@ -184,7 +200,10 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
     if not isinstance(symbol, str) or not US_SYMBOL.fullmatch(symbol):
         return hold("not-us-equity")
     try:
+        if safe_tail:
+            fresh = list(fresh)
         old, src = _canonical(archived, "archive"), _canonical(fresh, "source")
+        raw_closes = {r[0]: r[4] for r in fresh} if safe_tail else {}
         first, tip = min(old), max(old)
         if not isinstance(completed_sessions, (tuple, list)) or not completed_sessions:
             return hold("missing-session-evidence")
@@ -197,6 +216,7 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
         maxima = [Decimal(0)] * 5
         tick_witness, dollar_witness, counts = {}, {}, Counter()
         changed = 0
+        max_close_ratio = Decimal(0)
         close_bad = ohl_bad = False
         for d in common:
             a = list(map(Decimal, old[d][1:]))
@@ -205,9 +225,13 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
             changed += int(any(diffs))
             # Report the price grid for this archived day; never derive it from revised rows.
             close_tick = Decimal(".01") if a[3] >= 1 else Decimal(".0001")
-            # Some sub-dollar closes are republished on a three-decimal grid.
-            # Permit rounding only for append-only recent evidence, never corrections.
-            if close_disagrees(a[3], b[3], recent=recent) and not close_bad:
+            if safe_tail:
+                agrees = a[3] == b[3] or is_cent_rounding(a[3], b[3], raw_closes[d])
+                max_close_ratio = max(max_close_ratio, diffs[3] / a[3])
+            else:
+                # The pre-existing tick/three-decimal checks are unchanged.
+                agrees = not close_disagrees(a[3], b[3], recent=recent)
+            if not agrees and not close_bad:
                 out["closeWitness"] = {"date": d, "archive": str(a[3]), "yahoo": str(b[3])}
                 close_bad = True
             # Per-field tick floor: for p>=1, 1% already covers $.01. This is
@@ -239,7 +263,7 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
         if not isinstance(split_days, (list, tuple, set, frozenset)):
             return hold("missing-split-evidence")
         splits = {_day(d) for d in split_days}
-        if any(tip < d <= max(end, max(src)) for d in splits):
+        if any(d > tip if safe_tail else tip < d <= max(end, max(src)) for d in splits):
             return hold("split-in-range")
         if old.keys() - src.keys():
             return hold("source-missing-retained-session")
@@ -252,6 +276,15 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
         tail = [d for d in src if d > tip]
         if set(tail) != {d for d in expected if d > tip}:
             return hold("tail-session-gap")
+        if safe_tail:
+            # A split already present in retained history is not a new split:
+            # the two sides must still agree exactly, not merely after rounding.
+            preceding = dict(zip(common[1:], common[:-1], strict=True))
+            if any(first <= d <= tip and (
+                d not in preceding or d not in old or old[d][4] != src[d][4]
+                or old[preceding[d]][4] != src[preceding[d]][4]
+            ) for d in splits):
+                return hold("split-in-range")
         if close_bad:
             return hold("close-mismatch")
         if recent and ohl_bad:
@@ -265,6 +298,9 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
         if exact_overlap:
             if changed:
                 return hold("retained-overlap-not-identical")
+        elif safe_tail:
+            if not any(counts[k] for k in FIELDS[:4]):
+                return hold("not-a-current-minor-revision")
         elif not (recent and not changed) and not minor_overlap(old, src):
             return hold("not-a-current-minor-revision")
         receipt = {k:out[k] for k in ("symbol", "changedDays", "comparedDays","changedByField",
@@ -272,6 +308,9 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
         receipt.update(ohlBeyondMinor=ohl_bad, kind=KIND, preservedFrom=first, preservedThrough=tip, appendFrom=tail[0],
                        appendThrough=tail[-1], appendCount=len(tail), archiveSha256=_hash(old.values()),
                        tailSha256=_hash([src[d] for d in tail]), units=UNITS.copy())
+        if safe_tail:
+            receipt.update(closeMatch="cent-rounded" if counts["close"] else "exact",
+                           maxRelativeCloseDifference=float(max_close_ratio))
         out.update(status="would-append", reason="source-minor-revision", appendCount=len(tail), receipt=receipt)
         return out
     except InvalidRevisionRow as exc:
