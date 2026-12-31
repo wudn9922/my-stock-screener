@@ -36,6 +36,7 @@ import { indexVolumeShort, inspectionCorner, inspectionDate, inspectionVolume, r
 import { CompactMaAxis, type MaBadge } from './CompactMaAxis';
 import { dividendFactorAt, restoreDividends } from './dividendView';
 import { restoredDrawing, tradedDrawing } from './dividendDrawings';
+import { turnoverNote, turnoverTimeframe, withIndexTurnover, type IndexTurnoverView } from './indexTurnoverView';
 import { CorporateEventRail, locateCorporateEvents, type ChartAction } from './CorporateEventRail';
 import { captureViewRange, DEFAULT_RIGHT_BARS, latestViewRange, listedTailRange, restoreViewRange, type ViewRange } from './ChartPreferences';
 import { applyChartDateRange, resolveChartDate, type DateJumpResult } from './ChartDateJump';
@@ -72,7 +73,7 @@ import { PinnedCrosshairTouch, type PinSpot } from './PinnedCrosshair';
 import { RightEdgeTicks } from './RightEdgeTicks';
 import { chartTimeZone, marketTimeOptions, taipeiChartLabel } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice, CrosshairTickMask } from './AxisAppearance';
-import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, formatVolumeAxis, marketVolumeUnit } from '../ui/format';
+import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, formatVolumeAxis, marketVolumeUnit, TURNOVER_UNIT } from '../ui/format';
 import { hasUnverifiedChartVolume } from './RutVolumePresentation';
 export interface InspectedPriceStudy { name: string; text: string; color: string }
 export interface ChartCallbacks {
@@ -149,6 +150,7 @@ export class ChartEngine {
   private dividendView = false;
   private anchorFactor: ((time: number) => number) | null = null;
   private shownById = new Map<string, { raw: Drawing; view: Drawing }>();
+  private turnover: IndexTurnoverView | null = null;
   private dividendDaily: readonly Bar[] = [];
   private tradedResult: BarResult | null = null;
   private maReturnMarks = new MaReturnMarks();
@@ -463,11 +465,22 @@ export class ChartEngine {
   /** What the candles show: the traded prices, or the same bars with later cash dividends taken out. */
   private displayed(result: BarResult): BarResult {
     this.anchorFactor = null;
+    const turnover = this.shownTurnover;
+    if (turnover) result = withIndexTurnover(result, turnover, this.timeframe);
     if (!this.dividendView) return result;
     const market = result.market ?? getMarketProfile(this.symbol);
     const bars = restoreDividends(result.bars, this.corporateActions, this.timeframe, market, this.dividendDaily);
     this.anchorFactor = dividendFactorAt(result.bars, this.corporateActions, this.timeframe, market, this.dividendDaily);
     return bars === result.bars ? result : { ...result, bars };
+  }
+  private get shownTurnover(): IndexTurnoverView | null {
+    return this.turnover?.symbol === this.symbol && turnoverTimeframe(this.timeframe) ? this.turnover : null;
+  }
+  /** Show an index's market money under its candles; null returns to the source's own volume. */
+  setIndexTurnover(view: IndexTurnoverView | null) {
+    if (this.turnover === view) return;
+    this.turnover = view;
+    this.redrawTraded();
   }
   private shownDrawings(drawings: readonly Drawing[]) {
     const visible = drawings.filter(d => drawingVisible(d, this.symbol, this.timeframe));
@@ -557,7 +570,7 @@ export class ChartEngine {
     this.syncTouchTracking();
     const volumeFormat = calendar === 'continuous-utc'
       ? { type: 'volume' as const, minMove: 0.00000001 }
-      : { type: 'custom' as const, minMove: 1, formatter: (value: number) => formatVolumeAxis(value, symbol, !!this.compactPhone?.matches) };
+      : { type: 'custom' as const, minMove: 1, formatter: (value: number) => formatVolumeAxis(value, this.shownTurnover ? TURNOVER_UNIT : symbol, !!this.compactPhone?.matches) };
     this.volume.applyOptions({ priceFormat: volumeFormat });
     this.volumeAverage.applyOptions({ priceFormat: volumeFormat });
     this.timeframe = timeframe;
@@ -770,6 +783,7 @@ export class ChartEngine {
     this.legacyVolumeAverageValues = new Map(average.map((point) => [point.time, point.value]));
   }
   private syncIndicators(instances: readonly IndicatorInstance[], bars: readonly Bar[], timeframe: Timeframe) {
+    this.indicators.volumeUnit = this.shownTurnover ? TURNOVER_UNIT : null;
     const display = hasUnverifiedChartVolume(this.symbol) ? instances.filter((i) => i.type !== 'Volume') : instances;
     this.indicators.sync(display, bars, timeframe, this.revision);
     this.syncMaAxis(display, bars);
@@ -1452,7 +1466,8 @@ export class ChartEngine {
     const bar = this.ohlcBar;
     // This readout is always about the latest session, not the crosshair day.
     this.legend.toggleAttribute('data-historical-candle', bar?.time !== this.bars.at(-1)?.time);
-    const taiwanWeighted = this.symbol === '^TWII';
+    const turnover = this.shownTurnover;
+    const taiwanWeighted = this.symbol === '^TWII' && !turnover;
     const reconstructed = taiwanWeighted && isReconstructedIntradayIndexVolume(bar);
     const auctionWithoutSize = !!bar && this.loadedResult?.sessionCloseObservations?.includes(bar.time) && bar.volume === 0;
     const volumeScope = this.loadedResult && chartVolumeScope(this.loadedResult, this.symbol, bar?.time);
@@ -1465,11 +1480,11 @@ export class ChartEngine {
     ) => {
       if (!target) return;
       const average = target.hasAttribute('data-volume-average');
-      const volumeSymbol = this.symbol;
+      const volumeSymbol = turnover ? TURNOVER_UNIT : this.symbol;
       const taiwanLots = format === 'volume' && marketVolumeUnit(volumeSymbol) === '張';
       const name = target.parentElement?.querySelector('[data-indicator-volume-label]');
       if (format === 'volume' && !average && name) {
-        const label = taiwanWeighted ? TWII_VOLUME_LABEL : '成交量';
+        const label = turnover ? '成交金額' : taiwanWeighted ? TWII_VOLUME_LABEL : '成交量';
         if (name.textContent !== label) name.textContent = label;
       }
       target.textContent = hidden
@@ -1488,14 +1503,17 @@ export class ChartEngine {
       const unknownTaiwanIndex = format === 'volume' && !hidden && !target.hasAttribute('data-volume-average') && !!bar
         && Object.hasOwn(TAIWAN_INDEX_EXCHANGES, this.symbol)
         && (bar.volumeUnknown || bar.volume === 0 || this.loadedResult?.missingVolumeAt?.includes(bar.time));
-      const incompleteOtcAverage = this.symbol === '^TWOII' && this.timeframe === '1D' && !hidden
+      const incompleteOtcAverage = (turnover || this.symbol === '^TWOII' && this.timeframe === '1D') && !hidden
         && !!bar && format === 'volume' && target.hasAttribute('data-volume-average') && value === null;
       if (unknownTaiwanIndex || incompleteOtcAverage) target.textContent = '—';
       else if (observation) target.textContent = '量未提供';
       setPhoneText(target, unknownTaiwanIndex || incompleteOtcAverage || observation ? null : short);
       const fullVolume = measured ? formatMarketVolume(value, volumeSymbol) : '';
       const exact = measured && taiwanLots && Math.abs(value) >= 1000 ? formatMarketVolumeDetail(value, volumeSymbol) : '';
-      const title = incompleteOtcAverage ? '近 20 個交易日沒有完整、同口徑的成交量，無法計算 MA20。'
+      const title = turnover && format === 'volume' && !hidden && bar
+        ? value !== null ? average ? `近 20 根的平均成交金額。${turnover.notice}` : turnoverNote(turnover, bar.time, this.timeframe, this.mapper?.market ?? getMarketProfile(this.symbol))
+          : average ? '近 20 根沒有完整的成交金額，無法計算 MA20。' : '交易所的成交金額還沒公布，或這段期間不在已發布的資料內（2021 年起）。'
+        : incompleteOtcAverage ? '近 20 個交易日沒有完整、同口徑的成交量，無法計算 MA20。'
         : measured && taiwanWeighted ? (reconstructed && !average ? `${INTRADAY_VOLUME_NOTE}。` : '') + TWII_SOURCE_VOLUME_NOTE
         : unknownTaiwanIndex ? '指數來源未提供這根 K 棒的成交量，並非零成交。'
         : observation ? '來源僅提供收盤價，未提供競價成交量；不代表零成交。'

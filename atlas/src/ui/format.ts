@@ -78,8 +78,12 @@ export function displayTicker(symbol: string): string {
   return symbol.replace(/\.(TW|TWO)$/i, '');
 }
 
+/** Pass this instead of a symbol when the bars hold money (an index's market turnover), not a quantity. */
+export const TURNOVER_UNIT = 'TWD';
+
 /** Quantity display only: report/provider values stay in shares for calculations. */
-export function marketVolumeUnit(symbolOrMarket: string): '張' | '股' | '口' | 'BTC' | '單位' {
+export function marketVolumeUnit(symbolOrMarket: string): '張' | '股' | '口' | 'BTC' | '單位' | '元' {
+  if (symbolOrMarket === TURNOVER_UNIT) return '元';
   const asset = worldAssetFor(symbolOrMarket);
   if (asset) return asset.id === 'btcusdt' ? 'BTC' : asset.kind === 'commodities' ? '口' : '單位';
   // Yahoo's archived Taiwan Weighted index volume is a source-specific
@@ -107,6 +111,7 @@ function volumeNumber(value: number, digits: number) {
 export function formatMarketVolume(shares: number | null | undefined, symbolOrMarket: string, digits = 3): string {
   if (shares == null || !Number.isFinite(shares)) return '—';
   const unit = marketVolumeUnit(symbolOrMarket);
+  if (unit === '元') return turnoverText(shares, 1e13) + unit;
   if (unit === '張' && Math.abs(shares) >= 1000) {
     return `${volumeNumber(shares / 1000, 0)} 張`;
   }
@@ -139,8 +144,15 @@ export function indexAxisCount(value: number): string {
   return compactAxisCount(Math.abs(value) < 10_000 ? value : Number(value.toPrecision(3)));
 }
 
+/** 5,501億 as the market is quoted; 兆 from `trillionsFrom` up, where 億 would need six digits. */
+function turnoverText(amount: number, trillionsFrom: number): string {
+  const trillions = Math.abs(amount) >= trillionsFrom, scaled = amount / (trillions ? 1e12 : 1e8);
+  return volumeNumber(scaled, trillions || Math.abs(scaled) < 100 ? 2 : 0) + (trillions ? '兆' : '億');
+}
+
 /** Volume axis ticks. Phones drop the unit and use 萬/億 so volume never widens the shared price axis. */
 export function formatVolumeAxis(shares: number, symbolOrMarket: string, compact: boolean): string {
+  if (symbolOrMarket === TURNOVER_UNIT) return shares === 0 ? '0' : turnoverText(shares, 1e12);
   const value = compact ? marketVolumeValue(shares, symbolOrMarket) : null;
   if (value === null) return formatMarketVolume(shares, symbolOrMarket);
   if (!isPublishedIndex(symbolOrMarket)) return compactAxisCount(value);
