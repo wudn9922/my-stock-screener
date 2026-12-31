@@ -2,7 +2,7 @@ import type { BarResult } from './MarketDataProvider';
 import { getMarketProfile, marketDateTime } from './MarketProfile';
 import { yahooOrigin } from './YahooSource';
 import type { VolumeEvidence } from './VolumeEstimator';
-import { isTwForecastSymbol } from '../../../supabase/functions/_shared/fugleVolumeEvidence';
+import { isTurnoverIndex, isTwForecastSymbol } from '../../../supabase/functions/_shared/fugleVolumeEvidence';
 
 export * from '../../../supabase/functions/_shared/fugleVolumeEvidence';
 
@@ -74,7 +74,7 @@ export function yahooVolumeReceipt(
 
 export function yahooVolumeEvidence(result: BarResult | null, symbol: string): VolumeEvidence | null {
   const proof = result?.nativeVolumeReceipt;
-  if (!result || result.cacheStatus === 'stale' || result.sourceStale || result.dataState === 'simulated' || result.realtime
+  if (isTurnoverIndex(symbol) || !result || result.cacheStatus === 'stale' || result.sourceStale || result.dataState === 'simulated' || result.realtime
     || result.session !== 'regular' || result.archive || !yahooOrigin(result.source)
     || result.yahooRegular5mIdentity?.symbol !== symbol || !proof || proof.symbol !== symbol
     || proof.feed !== 'yahoo-us-equity-native-5m' || result.market?.market !== 'US' || !Number.isFinite(result.asOf)
@@ -89,7 +89,7 @@ export function yahooVolumeEvidence(result: BarResult | null, symbol: string): V
 /** Only prepend older whole source dates; a short or missing current-day response is never
  * replaced by data from the lookback request. Only carry conflicts from dates actually prepended. */
 export function prependUsHistory(current: VolumeEvidence, older: VolumeEvidence | null): VolumeEvidence {
-  if (!older || older.symbol !== current.symbol || older.source !== 'yahoo-us-rth' || current.source !== older.source
+  if (!older || older.metric || current.metric || older.symbol !== current.symbol || older.source !== 'yahoo-us-rth' || current.source !== older.source
     || !current.bars.length || older.asOf > current.asOf + 86400) return current;
   const first = current.bars.reduce((n,b) => Math.min(n,b.time), Infinity);
   // US RTH always falls on the same UTC calendar day as its local trading day.

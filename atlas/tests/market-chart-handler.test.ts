@@ -131,7 +131,10 @@ function harness(options: { analystResponse?: (url: URL, init?: RequestInit) => 
     createClient: () => ({
       auth: { getUser: async () => ({ data:{ user:{id:'11111111-1111-1111-1111-111111111111',email:'fixture@example.test',email_confirmed_at:'2026-01-01'} },error:null }) },
       rpc: (name: string, args: Record<string, unknown>) => name === 'atlas_claim_fugle_request'
-        ? { abortSignal: () => Promise.resolve({ data: options.fugleAdmission, error: null }) } : quota.rpc(name, args),
+        ? { abortSignal: () => Promise.resolve({ data: options.fugleAdmission, error: null }) }
+        : name === 'atlas_fugle_index_cache'
+          ? { abortSignal: async () => ({data:args.token ? true : {lease:'test'},error:null}) }
+          : quota.rpc(name, args),
       from(name: string) {
         if (name === 'atlas_fugle_self_grant') {
           const filters = new Map<string, string>();
@@ -182,6 +185,47 @@ describe('private Taiwan realtime negotiation', () => {
       date:new Date(time*1000).toISOString(),open:100,high:100,low:100,close:100,volume:1,
     }))});
   };
+  it('checks fresh self grants for both private index routes even after warming the cache', async () => {
+    const secondary = {key:USER as string|null};
+    const now = open+610;
+    const h = harness({now:now*1000,secondary,fugleAdmission:true,
+      env:{FUGLE_API_KEY:'offline',FUGLE_SELF_ACCOUNT_GRANTS:'true'},fugleResponse:url=>{
+        const id={symbol:'IX0043',exchange:'TPEx',market:'OTC',type:'INDEX',date:'2026-12-08'};
+        if (url.pathname.includes('/ticker/')) return Response.json(id);
+        if (url.pathname.includes('/quote/')) return Response.json({...id,total:{time:now*1e6,tradeValue:3000000,tradeVolume:30000}});
+        const history=url.pathname.includes('/historical/');
+        const starts = history ? Array.from({length:25},(_,i)=>open-(25-i)*86400)
+          .filter(t=>![0,6].includes(new Date(t*1000).getUTCDay())) : [open];
+        return Response.json({...id,timeframe:'5',sort:'asc',data:starts.flatMap(t=>
+          Array.from({length:history?55:3},(_,i)=>({date:new Date((t+i*300)*1000).toISOString(),
+            open:200,high:200,low:200,close:200,volume:1000000})))});
+      }});
+    const chart = 'symbol=%5ETWOII&interval=5m&range=1mo&twRealtime=fugle-v1';
+    const profile = 'symbol=%5ETWOII&volumeProfile=fugle-index-5m-v1';
+    for (const path of [chart,profile]) {
+      expect((await h.request(path,null)).status).toBe(401);
+      expect((await h.request(path,'line-token-cloud-001')).status).toBe(403);
+    }
+    expect(h.calls.map(url=>url.href)).toEqual([lineIdToken.LINE_VERIFY_URL,lineIdToken.LINE_VERIFY_URL]);
+    const provider = new EdgeYahooProvider('https://offline.test/',{
+      access:new MarketProxyAccess(staticTokenSource('line-token-admin-001')),now:()=>now*1000,
+      fetcher:(input,init)=>h.request(new URL(String(input)).searchParams.toString(),null,init),
+    });
+    const signal=new AbortController().signal;
+    expect((await provider.getTwChartBars('^TWOII','5m',signal)).realtime).toMatchObject({kind:'fugle'});
+    expect((await provider.getTwVolumeEvidence('^TWOII',signal)).evidence).toMatchObject({metric:'turnover',unit:'TWD'});
+    for (const path of [chart,profile]) expect((await h.request(path)).status).toBe(200);
+    secondary.key=null;
+    for (const path of [chart,profile,profile+'&accessOnly=1']) {
+      const r=await h.request(path);
+      expect(r.status).toBe(403);
+      expect(r.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(await r.json()).toEqual({status:'unavailable'});
+    }
+    expect(h.calls.filter(u=>u.hostname==='api.fugle.tw')).toHaveLength(4);
+    expect(h.yahooSymbols()).toEqual([]);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
   it('keeps both linked and unlinked non-admin email accounts on Yahoo with no diagnostics', async () => {
     for (const lineId of [USER, null]) {
       const h = harness({ now:(open+601)*1000, chartResponse:()=>Response.json(raw), linkedLine:lineId,

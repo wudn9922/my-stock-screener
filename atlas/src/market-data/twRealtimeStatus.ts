@@ -8,9 +8,11 @@ const reasons = {
 } as const;
 
 export type RealtimeStatus = { kind: 'fugle'; formingAt: number | null; observedAt?: number; crossVerified: boolean; comparableShares: boolean }
+  | { kind: 'fugle-history'; date:string }
   | { kind: 'yahoo'; reason: keyof typeof reasons };
 
 export const twRealtimeLabel = (status: RealtimeStatus) => status.kind === 'fugle' ? (status.crossVerified ? '富果即時' : '富果即時（未交叉驗證）')
+  : status.kind === 'fugle-history' ? '富果歷史分 K · 最後交易日 ' + status.date
   : 'Yahoo 延遲約 20 分（' + reasons[status.reason] + '）';
 
 

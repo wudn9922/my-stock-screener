@@ -1,6 +1,6 @@
 import { getStorageContextKey } from '../auth/storage';
 import { CachedMarketDataProvider, type CachedMarketDataOptions } from './CachedMarketDataProvider';
-import { EdgeYahooProvider, defaultMarketProxyUrl } from './EdgeYahooProvider';
+import { EdgeYahooProvider, VolumeAccessUnavailable, defaultMarketProxyUrl } from './EdgeYahooProvider';
 import {
   normalizeSymbol,
   type BarResult,
@@ -11,6 +11,7 @@ import {
   type Timeframe,
 } from './MarketDataProvider';
 import { StaticSeriesProvider, defaultReportBase } from './StaticSeriesProvider';
+import { supportsTwIndexRealtime } from './twRealtime';
 import { usableBarResult } from './KlineIntegrity';
 import { WorldAssetProvider } from './WorldAssetProvider';
 import { worldAssetFor } from './worldAssets';
@@ -98,9 +99,26 @@ export function createScreenerMarketProvider(options: ScreenerMarketProviderOpti
   const publicProvider: MarketDataProvider = options.cache === false ? provider :
     new CachedMarketDataProvider(provider, options.cache === true || options.cache === undefined ? {} : options.cache);
   // Not a cache miss in the public namespace: the private capability never enters it, not even on fallback.
+  const timeframes = publicProvider.getSymbolTimeframes?.bind(publicProvider);
+  // The public static TPEx source remains daily-only. The private workspace also has native intraday reads.
+  publicProvider.onTwIndexDenied = listener => router.live.onTwIndexDenied(listener);
+  publicProvider.getSymbolTimeframes = async (symbol, signal) => {
+    if (symbol === '^TWII') return router.supportedTimeframes;
+    if (symbol !== '^TWOII') return timeframes?.(symbol,signal) ?? publicProvider.supportedTimeframes;
+    try {
+      await publicProvider.verifyTwVolumeAccess!(symbol,signal ?? new AbortController().signal);
+      signal?.throwIfAborted();
+      return router.supportedTimeframes;
+    } catch (error) {
+      signal?.throwIfAborted();
+      // Only an answered refusal is a daily-only account; a dropped connection proves nothing.
+      if (!(error instanceof VolumeAccessUnavailable && error.confirmed)) throw error;
+      return router.series.getSymbolTimeframes();
+    }
+  };
   publicProvider.getTwChartBars = async (symbol, tf, signal) => {
     const context = getStorageContextKey();
-    if (await router.route(symbol, signal) !== router.live) return publicProvider.getBars(symbol, tf, undefined, signal);
+    if (!supportsTwIndexRealtime(symbol,tf) && await router.route(symbol, signal) !== router.live) return publicProvider.getBars(symbol, tf, undefined, signal);
     const result = await router.live.getTwChartBars(symbol, tf, signal);
     if (context !== getStorageContextKey()) throw new DOMException('Account changed', 'AbortError');
     return usableBarResult(result, symbol, tf);

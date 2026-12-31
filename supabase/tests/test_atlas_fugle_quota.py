@@ -1,6 +1,7 @@
 """Offline PostgreSQL integration tests. Run directly with ATLAS_PG_BIN set."""
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 from threading import Barrier
 import unittest
@@ -109,6 +110,95 @@ class FugleSelfGrantTests(_PostgresFixture):
         self.assertEqual(self.run_sql(f"select secondary_key from {self.table}"), self.email_key)
         self.run_sql(f"set role service_role; delete from {self.table} where owner_key='{self.owner_key}'")
         self.assertEqual(self.run_sql(f"select count(*) from {self.table}"), "0")
+
+
+SQL = MIGRATION.with_name("atlas_fugle_index_cache.sql")
+TABLE = "atlas_private.fugle_index_cache"
+DAY = "(clock_timestamp() at time zone 'Asia/Taipei')::date"
+RPC = "select public.atlas_fugle_index_cache"
+
+
+class IndexCacheTests(_PostgresFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.run_sql(SQL.read_text())
+
+    def setUp(self):
+        self.run_sql(f"update {TABLE} set expires='-infinity', lease=null, receipt=null")
+
+    def read(self, kind, extra=""):
+        query = f"{RPC}('IX0001','{kind}',{DAY}{extra})"
+        return json.loads(self.run_sql("set role service_role; " + query).splitlines()[-1])
+
+    def test_browser_cannot_read_or_reserve(self):
+        for role in ("anon", "authenticated"):
+            for query in (f"select * from {TABLE}", f"{RPC}('IX0001','live',{DAY})"):
+                self.assertIn("permission denied", self.run_sql(f"set role {role}; {query}", success=False))
+
+    def test_history_timeout_rate_limit_and_worker_death(self):
+        where = "instrument='IX0001' and channel='history'"
+        for failure in ("timeout", "rate-limit", "abandoned"):
+            with self.subTest(failure=failure):
+                self.run_sql(f"update {TABLE} set expires='-infinity' where {where}")
+                lease = self.read("history")["lease"]
+                if failure != "abandoned":
+                    self.assertTrue(self.read("history", f""",'{lease}','{{"reason":"{failure}"}}'"""))
+                self.assertEqual(self.run_sql(
+                    f"select expires between clock_timestamp()+interval '595 seconds' "
+                    f"and clock_timestamp()+interval '600 seconds' from {TABLE} where {where}"
+                ), "t")
+                self.run_sql(f"update {TABLE} set expires=clock_timestamp()+interval '5 seconds' where {where}")
+                expected = "timeout" if failure == "abandoned" else failure
+                self.assertEqual(self.read("history"), {"receipt": {"reason": expected}})
+                self.assertFalse(self.read("history", f""",'{lease}','{{"value":true}}'"""))
+                self.run_sql(f"update {TABLE} set expires='-infinity' where {where}")
+                start = Barrier(6)
+
+                def retry(_, start=start):
+                    start.wait()
+                    return self.read("history")
+
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    replies = list(pool.map(retry, range(6)))
+                tokens = [r["lease"] for r in replies if "lease" in r]
+                self.assertEqual(len(tokens), 1)
+                self.assertFalse(self.read("history", f""",'{lease}','{{"value":false}}'"""))
+                self.assertTrue(self.read("history", f""",'{tokens[0]}','{{"value":true}}'"""))
+                self.assertEqual(self.read("history"), {"receipt": {"value": True}})
+                self.assertEqual(self.run_sql(
+                    f"select expires = ({DAY}+1)::timestamp at time zone 'Asia/Taipei' from {TABLE} where {where}"
+                ), "t")
+
+    def test_single_lease_per_channel_and_no_replay(self):
+        for kind in ("live", "history"):
+            start = Barrier(6)
+
+            def compete(_, start=start, kind=kind):
+                start.wait()
+                return self.read(kind)
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = list(pool.map(compete, range(6)))
+            tokens = [r["lease"] for r in results if "lease" in r]
+            self.assertEqual(len(tokens), 1)
+            self.assertEqual(results.count({"receipt": None}), 5)
+            commit = f""",'{tokens[0]}','{{"reason":"timeout"}}'"""
+            self.assertTrue(self.read(kind, commit))
+            self.assertFalse(self.read(kind, commit))
+            self.run_sql(SQL.read_text())
+            self.assertEqual(self.read(kind), {"receipt": {"reason": "timeout"}})
+            expiry = f"({DAY}+1)::timestamp at time zone 'Asia/Taipei'"
+            if kind == "live":
+                expiry = f"least({expiry},clock_timestamp()+interval '60 seconds')"
+            else:
+                # History failure cooldown spans midnight if the failure is near midnight.
+                expiry = "clock_timestamp()+interval '10 minutes'"
+            where = f"instrument='IX0001' and channel='{kind}'"
+            self.assertEqual(self.run_sql(f"select expires <= {expiry} from {TABLE} where {where}"), "t")
+            self.run_sql(f"update {TABLE} set expires='-infinity' where {where}")
+            self.assertIn("lease", self.read(kind))
+            self.assertFalse(self.read(kind, commit))
 
 
 if __name__ == "__main__":

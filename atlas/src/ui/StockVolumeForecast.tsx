@@ -91,6 +91,7 @@ function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast
 
 /** Shared, expanded research view; it does not subscribe to a second feed. */
 export function StockVolumeForecastPanel({ symbol, forecast }: ForecastProps) {
+  if (forecast?.metric === 'turnover') return null;
   return <section className="same-time-volume stock-volume-panel" aria-label="盤中收盤成交量">
     <h3>盤中收盤成交量</h3>
     {forecast ? <><p className="forecast-summary">{headline(forecast, symbol)}</p>
@@ -105,6 +106,7 @@ export function StockVolumeForecastChip({ symbol, forecast: f, dailyClose }: For
   const id = useId();
   const open = mode !== 'closed';
   useDismissOutside(open, () => [host.current], () => setMode('closed'));
+  if (f?.metric === 'turnover') return null;
   // Only replace an empty readout; verified RTH estimates, special sessions, ratios and actuals keep their own scope.
   const fallback = dailyClose && (!f || (f.status === 'unavailable' && f.currentCumVolume === null && !volumeComparison(f))) ? dailyClose : undefined;
   if (!f && !fallback) return null;

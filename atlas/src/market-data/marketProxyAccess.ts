@@ -117,6 +117,11 @@ export class MarketProxyAccess {
     this.notify();
   }
 
+  /** Memory-only negative-cache scope. Production uses the verified account, never a bearer credential. */
+  accountScope(): string | null {
+    return this.source === accountTokenSource ? currentIdentity()?.userId ?? null : this.token();
+  }
+
   /** The token for the next request, or null when signed out (or the function rejected this token). */
   token(): string | null {
     const token = this.source.token();
