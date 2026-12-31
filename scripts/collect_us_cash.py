@@ -39,7 +39,9 @@ def ingest(state, issuer, accession, raw, observed=None):
     rows = extract(raw, issuer, accession, observed)
     for r in rows:
         ex, reason = terms(r)
-        r["candidateEx"] = ex.isoformat() if ex else None
+        # Keep only a filing's own explicit date on unresolved terms. The
+        # candidate used internally for fail-closed handling is not a receipt.
+        r["candidateEx"] = (ex.isoformat() if ex else None) if not reason else r["directEx"]
         r["pendingReason"] = reason or "requires-kline-reference"
     state["receipts"].extend(rows)
     state["processed"].append(accession)

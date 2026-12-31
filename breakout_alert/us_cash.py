@@ -178,13 +178,21 @@ def kline_reference(symbol, frame, through=None):
     # A sliced historical frame can still be expressed in today's split units.
     last = max(through or max(closes), max(closes))
 
-    def lookup(ex):
+    def lookup(ex, *, requirements=()):
         prev = calendar().previous_session(ex.isoformat()).date()
         before = closes.get(prev)
         if not before or ex > last:
             return None, "missing-prior-close"
         if splits is None or ex in splits:
             return None, "unverified-split-basis"
+        for day, prior, reported in requirements:
+            try:
+                day = date.fromisoformat(day)
+                prior, reported = Decimal(prior), Decimal(reported)
+                if not day < ex or day not in splits or splits[day] * reported != prior:
+                    return None, "unverified-split-basis"
+            except (ArithmeticError, TypeError, ValueError):
+                return None, "unverified-split-basis"
         for day, ratio in splits.items():
             if ex < day:
                 if day > last or not calendar().is_session(day.isoformat()):
@@ -209,7 +217,11 @@ def decisions(events, reference):
         amount = sum(Decimal(e["amount"]) for e, _ in group)
         # A filing can announce both a regular and a supplemental dividend.
         # Evaluate the *combined* distribution against the exact prior session.
-        before, reason = reference(ex) if reference else (None, "missing-prior-close")
+        split_requirements = [
+            (e["splitEffective"], e.get("preSplitAmount"), e["amount"])
+            for e, _ in group if e.get("splitEffective")
+        ]
+        before, reason = reference(ex, requirements=split_requirements) if reference else (None, "missing-prior-close")
         if reason:
             yield ex, None, amount, reason
             continue

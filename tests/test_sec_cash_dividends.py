@@ -417,6 +417,124 @@ class FilingRegressions(unittest.TestCase):
         )
 
 
+class AnnouncementRecall(unittest.TestCase):
+    @staticmethod
+    def parse(symbol, text, at="20240416073534", exhibits=()):
+        issuer = next(r for r in pilot().values() if r["symbol"] == symbol)
+        accession = issuer["cik"] + ACC[10:]
+        raw = filing(text, acc=accession, at=at, exhibits=exhibits).replace(ISSUER["cik"].encode(), issuer["cik"].encode())
+        return extract(raw, issuer, accession)
+
+    def test_announced_future_payment_with_post_date_class_list(self):
+        # Alphabet 0001652044-24-000076, abbreviated EX-99.1.
+        text = (
+            "Alphabet announced a cash dividend of $0.20 per share that will be paid on September 16, 2024, "
+            "to stockholders of record as of September 9, 2024, on each of the company's Class A, Class B, and Class C shares."
+        )
+        (row,) = self.parse("GOOGL", text, "20240723160154")
+        self.assertEqual(
+            (row["amount"], row["record"], row["pay"], row["shareClass"], row["matched"]),
+            ("0.2", "2024-09-09", "2024-09-16", "A,B,C", True),
+        )
+        self.assertFalse(self.parse("GOOGL", text, "20240923080000"))
+        self.assertFalse(self.parse("GOOGL", text.replace("announced", "expects to announce"), "20240723160154"))
+        self.assertFalse(self.parse("GOOGL", text.replace("September 9, 2024", "a later date"), "20240723160154"))
+        (row,) = self.parse("GOOGL", text.replace("per share", "per ADS"), "20240723160154")
+        self.assertFalse(row["matched"])
+
+    def test_announced_amount_must_not_ignore_a_trailing_qualifier(self):
+        text = (
+            "The company announced a cash dividend of $0.20 per share that will be paid on September 16, 2024, "
+            "to stockholders of record as of September 9, 2024"
+        )
+        self.assertEqual(self.parse("MS", text + ".", "20240723160154")[0]["amount"], "0.2")
+        for tail in (
+            " on Series A Preferred Stock.",
+            ", subject to board approval.",
+            ", if the pending transaction closes.",
+            " at an annualized rate.",
+        ):
+            with self.subTest(tail=tail):
+                self.assertFalse(self.parse("MS", text + tail, "20240723160154"))
+
+    def test_may_date_does_not_make_payment_hypothetical(self):
+        # MS 0000895421-24-000315, EX-99.1; May is a month, not a modal.
+        text = (
+            "The Board declared a $0.85 quarterly dividend per share, payable May 15, 2024 to "
+            "common shareholders of record April 30, 2024."
+        )
+        (row,) = self.parse("MS", text)
+        self.assertEqual((row["amount"], row["record"], row["pay"], row["shareClass"]),
+                         ("0.85", "2024-04-30", "2024-05-15", "common"))
+        self.assertFalse(self.parse("MS", text.replace("declared", "may declare")))
+        self.assertFalse(self.parse("MS", text.replace("declared", "authorized").replace("$0.85", "up to $0.85")))
+
+    def test_mixed_common_preferred_tables_and_totals(self):
+        # GLAD 0001193125-24-257247, EX-99.1.
+        text = (
+            "Our Board of Directors declared the following distributions to common and preferred stockholders: "
+            "Record Date Payment Date Distribution per Common Share "
+            "October 22, 2024 October 31, 2024 $0.165 November 20, 2024 November 29, 2024 0.165 "
+            "December 20, 2024 December 31, 2024 0.165 Total for the Quarter $0.495 "
+            "Record Date Payment Date Distribution per Series A Preferred Stock October 24, 2024 November 4, 2024 $0.130208"
+        )
+        rows = self.parse("GLAD", text, "20241113162532")
+        self.assertEqual([(r["record"], r["amount"], r["shareClass"]) for r in rows], [
+            ("2024-10-22", "0.165", "common"), ("2024-11-20", "0.165", "common"), ("2024-12-20", "0.165", "common"),
+        ])
+        self.assertFalse(self.parse("GLAD", text.replace("declared the following", "may declare potential"), "20241113162532"))
+
+    def test_vroc_and_ordinary_dividend_keep_distinct_legs(self):
+        # COP 0001163165-24-000018, abbreviated EX-99.1.
+        text = (
+            "The company declared an ordinary dividend of $0.58 per share and a VROC of $0.20 per share, both payable "
+            "June 3, 2024, to stockholders of record on May 13, 2024."
+        )
+        rows = self.parse("COP", text, "20240502082024")
+        self.assertEqual([(r["kind"], r["amount"], r["record"], r["pay"]) for r in rows], [
+            ("regular", "0.58", "2024-05-13", "2024-06-03"), ("variable", "0.2", "2024-05-13", "2024-06-03"),
+        ])
+
+    def test_shared_yearless_regular_and_supplemental_dates_stay_unconfirmed(self):
+        # F 0000037996-24-000008 omits years and share class in its release.
+        text = (
+            "The company declared a regular dividend of 15 cents per share and a supplemental dividend of 18 cents per "
+            "share. The dividends are payable March 1 to shareholders of record on Feb. 16."
+        )
+        rows = self.parse("F", text, "20240206160843")
+        self.assertEqual([(r["kind"], r["amount"], r["matched"], r["record"], r["pay"]) for r in rows], [
+            ("regular", "0.15", False, None, None), ("supplemental", "0.18", False, None, None),
+        ])
+        self.assertTrue(all(terms(row)[0] is None for row in rows))
+
+    def test_explicit_postsplit_amount_needs_matching_split_record(self):
+        # NVDA 0001045810-24-000113: both figures are printed; never divide to make one.
+        text = (
+            "Trading is expected to commence on a split-adjusted basis at market open on June 10, 2024. "
+            "The company is increasing its quarterly cash dividend by 150% from $0.04 per share to $0.10 per share of "
+            "common stock. The increased dividend is equivalent to $0.01 per share on a post-split basis and will "
+            "be paid on June 28, 2024, to all shareholders of record on June 11, 2024."
+        )
+        (row,) = self.parse("NVDA", text, "20240522162129")
+        self.assertEqual((row["amount"], row["record"], row["pay"], row["splitEffective"], row["directEx"]),
+                         ("0.01", "2024-06-11", "2024-06-28", "2024-06-10", None))
+        self.assertFalse(self.parse("NVDA", text.replace("June 10, 2024", "June 12, 2024"), "20240522162129"))
+        frame = candles(("2024-06-10", "2024-06-11"), (25, 24), ())
+        state = dict(empty(), receipts=[row])
+        self.assertEqual(list(timeline(state, symbol_only="NVDA", frame=frame))[-1][-1], "unverified-split-basis")
+        frame.attrs["splitEvents"] = [("2024-06-10", 10, 1)]
+        self.assertEqual(list(timeline(state, symbol_only="NVDA", frame=frame))[-1][-1], "verified")
+
+    def test_conflicting_exhibits_keep_both_receipts_but_no_guessed_ex_date(self):
+        raw = filing(NOTICE, exhibits=[("EX-99.1", NOTICE.replace("$1.25", "$1.50"))])
+        state = empty()
+        ingest(state, ISSUER, ACC, raw)
+        self.assertEqual(len(state["receipts"]), 2)
+        for row in state["receipts"]:
+            self.assertEqual(row["pendingReason"], "conflicting-terms")
+            self.assertIsNone(row["candidateEx"])
+
+
 class DecisionRegression(unittest.TestCase):
     def test_prior_session_actual_close_and_later_splits(self):
         doc = decision_doc()

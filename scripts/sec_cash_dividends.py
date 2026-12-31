@@ -18,6 +18,15 @@ AMOUNT = re.compile(
     r"(?:outstanding )?(?:ordinary |common |Class [A-Z] (?:and Class [A-Z] )?)?(share|ADS)\b",
     re.I,
 )
+CASH_ANNOUNCEMENT = re.compile(
+    rf"announced (?:a |its )?(?:quarterly |regular )?cash dividend of {AMOUNT.pattern}"
+    rf"(?:,? (?:that|which))? will be paid (?:on )?{DATE},? to (?:stock|share)holders of record (?:as of |on )?{DATE}",
+    re.I,
+)
+ANNOUNCED_CLASSES = re.compile(
+    r",? on each of (?:the )?(?:company[’']s )?(?:Class [A-Z],? (?:and )?)+shares\b",
+    re.I,
+)
 RECORD = re.compile(
     rf"(?:of record|record date|transfer records|record holders)\b[^;•]{{0,110}}?({DATE})", re.I
 )
@@ -27,6 +36,7 @@ PAY = re.compile(
 EX = re.compile(rf"\bex[- ](?:dividend(?: date)?|date) (?:is |on |of |will be )?({DATE})", re.I)
 ACTION = re.compile(
     r"\b(?:declar(?:es?|ed|ation)|approved|raised|will pay|will be increased|"
+    r"announced(?= (?:a |its )?(?:quarterly |regular )?cash dividend of )|"
     r"correct(?:s|ed|ion)|amend(?:s|ed)|cancel(?:s|led|ed)|rescind(?:s|ed)|"
     r"postpon(?:es|ed)|delay(?:s|ed)|reschedul(?:es|ed))\b",
     re.I,
@@ -87,6 +97,8 @@ def unique(pattern, text):
 def kind(text):
     if re.search(r"\bspecial\b", text, re.I):
         return "special"
+    if re.search(r"\b(?:VROC|variable return of cash)\b", text, re.I):
+        return "variable"
     if re.search(r"\b(?:supplemental|extraordinary|extra)\b", text, re.I):
         return "supplemental"
     return "regular"
@@ -167,8 +179,15 @@ def tables(text, base, issuer, currency):
             continue
         if not header[1] and "common" not in context.lower():
             continue
+        # The class belongs to the table's own header, not the mixed-class
+        # introductory sentence. A preferred table cannot match either heading.
+        explicit_common = re.search(r"\b(?:Common Share|Common Stock) $", header[0], re.I)
         if EXCLUDED.search(context) and not header[0].lower().endswith(" common stock "):
-            continue
+            if not explicit_common or not re.search(
+                r"\bdeclared the following distributions to common and preferred stockholders: ", context, re.I
+            ):
+                continue
+            context = re.search(r"\bdeclared the following distributions .+", context, re.I)[0]
         left = rf"{DATE} ({DATE}) " if header[1] else rf"(?:{MONTH} \d{{4}} )?"
         row = re.compile(rf"{left}({DATE}) ({DATE}) \$? *({NUMBER})(?= |$)", re.I)
         pos = header.end()
@@ -224,7 +243,7 @@ def prose(text, base, issuer, currency):
         if (
             not DIV.search(span[:160])
             or TABLE.search(span)
-            or re.search(r"\b(?:may|could|would|expects? to|subject to approval)\b", span[:65], re.I)
+            or re.search(r"\b(?:may(?! \d)|could|would|expects? to|subject to approval)\b", span[:65], re.I)
         ):
             continue
         if re.search(
@@ -260,9 +279,39 @@ def prose(text, base, issuer, currency):
             continue
         if re.search(r"\b(?:was|were|has been) paid\b", span[:200], re.I):
             continue
+        if verb == "announced":
+            # Only a committed cash amount with both dates. The narrow verb
+            # alternative must not turn guidance or prior payments into a declaration.
+            declaration = CASH_ANNOUNCEMENT.match(span)
+            if not declaration:
+                continue
+            limit = declaration.end()
+            if own_class := ANNOUNCED_CLASSES.match(span, limit):
+                limit = own_class.end()
+            # A following qualifier can change the security or make the cash
+            # conditional. Recognize the complete sentence, not just its prefix.
+            tail = span[limit:].lstrip()
+            if tail and not re.match(r"^[.!?](?:\s|$)|^•", tail):
+                continue
+            span = span[:limit]
+            payable = PAY.search(span)
+            if not payable or not (paid_on := iso(payable[1])) or paid_on < base["accepted"][:10]:
+                continue
         # Bind each leg to its own dates. Base + supplemental can share a
         # single payable clause or have separate pairs of record/payment dates.
-        legs = re.split(r",? and (?=a [^,.]{0,40}supplemental (?:cash )?dividend)", span, flags=re.I)
+        # Explicitly shared record/pay dates for distinct legs, never treat an
+        # amount labeled VROC as an ordinary dividend. "Both payable" binds them.
+        variable = r"(?:VROC|variable return of cash(?: \(VROC\))?)"
+        shared_vroc = re.search(
+            rf"\b(?:ordinary|regular) dividend of {AMOUNT.pattern} and (?:an? )?{variable} of "
+            rf"{AMOUNT.pattern},? both payable ",
+            span,
+            re.I,
+        )
+        separator = r",? and (?=a [^,.]{0,40}supplemental (?:cash )?dividend)"
+        if shared_vroc:
+            separator += rf"| and (?=(?:an? )?{variable} of )"
+        legs = re.split(separator, span, flags=re.I)
         for leg in legs:
             dates = leg if RECORD.search(leg) or PAY.search(leg) else legs[-1]
             rec, pay = (
@@ -274,7 +323,7 @@ def prose(text, base, issuer, currency):
             if action == "declare" and not (
                 rec
                 or pay
-                or re.search(r"\bpayable\b", leg, re.I)
+                or re.search(r"\bpayable\b", dates, re.I)
                 or (
                     AMOUNT.search(leg[:120])
                     and re.search(r"\bcash dividend\b", leg[:100], re.I)
@@ -285,11 +334,14 @@ def prose(text, base, issuer, currency):
             limit = max([m.end() for m in (rec, pay) if m] or [min(245, len(dates))])
             if ex := EX.search(dates[: limit + 100]):
                 limit = max(limit, ex.end())
+            if verb == "announced":
+                # The immediate class list may follow both dates.
+                limit = len(span)
             fragment = dates[:limit] if dates == leg else leg + " and " + dates[:limit]
             if re.search(r"of record as of [A-Za-z]+ \d+, [A-Za-z]+ \d+,", fragment, re.I):
                 continue
             if EXCLUDED.search(fragment) or re.search(
-                r"\b(?:subject to (?:the )?(?:approval|closing)|contingent|in stock|in kind|instead of cash)\b",
+                r"\b(?:subject to (?:the )?(?:approval|closing)|contingent|in stock|in kind|instead of cash|up to)\b",
                 fragment,
                 re.I,
             ):
@@ -340,6 +392,32 @@ def prose(text, base, issuer, currency):
                 iso(ex[1]) if ex else None,
                 action,
                 label=leg[:limit],
+            )
+
+
+_SPLIT_CASH = re.compile(
+    rf"trading is expected to commence on a split-adjusted basis at market open on "
+    rf"(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday), )?(?P<effective>{DATE})\. "
+    rf"[\w .,&'’]{{1,100}} is increasing its quarterly cash dividend by {NUMBER}% "
+    rf"from \$ *{NUMBER} per share to \$ *(?P<pre>{NUMBER}) per share of common stock\. "
+    rf"The increased dividend is equivalent to \$ *(?P<amount>{NUMBER}) per share "
+    rf"on a post-split basis and will be paid on "
+    rf"(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday), )?(?P<pay>{DATE}),? to all shareholders of record on "
+    rf"(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday), )?(?P<record>{DATE})",
+    re.I,
+)
+
+
+def split_cash(text, base, issuer, currency):
+    if currency != "USD" or base["form"].endswith("/A"):
+        return
+    for m in _SPLIT_CASH.finditer(text):
+        effective, record, pay = (iso(m[k]) for k in ("effective", "record", "pay"))
+        if effective and record and pay and base["accepted"][:10] < effective < record <= pay:
+            yield dict(
+                event(base, issuer, m[0], m["amount"], currency, record, pay, label="common stock"),
+                splitEffective=effective,
+                preSplitAmount=m["pre"],
             )
 
 
@@ -428,22 +506,46 @@ def extract(body, issuer, accession, observed=None):
         rows = (
             foreign_ads(text, doc, issuer)
             if issuer["shareClass"] == "ADS"
-            else (*tables(text, doc, issuer, currency), *prose(text, doc, issuer, currency))
+            else (
+                *tables(text, doc, issuer, currency),
+                *prose(text, doc, issuer, currency),
+                *split_cash(text, doc, issuer, currency),
+            )
         )
         for row in rows:
             key = tuple(
                 row[k]
                 for k in ("record", "pay", "amount", "currency", "kind", "matched", "action", "directEx")
             )
-            results.setdefault(key, row)
+            if key not in results or row.get("splitEffective"):
+                results[key] = row
     # An undated summary repeated next to a full declaration is not another leg.
     complete = {(r["amount"], r["kind"]) for r in results.values() if r.get("record") or r.get("pay")}
     for k, r in list(results.items()):
-        if (
-            r.get("action") == "declare"
-            and not r["record"]
-            and not r["pay"]
-            and (r["amount"], r["kind"]) in complete
+        if r["action"] == "declare" and not (r["record"] or r["pay"] or r["directEx"]) and (
+            not r["amount"] or (r["amount"], r["kind"]) in complete
         ):
             del results[k]
+    # A complete, separately stated amount can replace a genuinely empty
+    # duplicate, not a conflicting amount or different set of dates.
+    complete_terms = {}
+    for r in results.values():
+        if r["action"] == "declare" and r["record"] and r["pay"] and r["matched"]:
+            identity = (r["record"], r["kind"])
+            if r["amount"]:
+                complete_terms.setdefault(identity, []).append(r)
+    for k, r in list(results.items()):
+        alternatives = complete_terms.get((r["record"], r["kind"]), ())
+        comparable = (r["pay"], r["currency"], r["directEx"])
+        if r["action"] != "declare" or not r["matched"] or not r["pay"] or not alternatives:
+            continue
+        if not r["amount"] and any(
+            comparable == (other["pay"], other["currency"], other["directEx"]) for other in alternatives
+        ):
+            del results[k]
+        elif any(
+            (r["amount"], *comparable) != (other["amount"], other["pay"], other["currency"], other["directEx"])
+            for other in alternatives
+        ):
+            r["problem"] = "conflicting-terms"
     return list(results.values())
