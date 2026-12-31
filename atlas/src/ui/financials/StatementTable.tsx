@@ -17,6 +17,7 @@ import {
   moneyScale,
   periodSourceText,
   q4DifferenceNote,
+  quarterSumGaps,
   unitText,
   type FinancialsView,
 } from './financialsView';
@@ -105,6 +106,7 @@ export function StatementTable({ history, view, gaps, epsBasis = 'restated', sta
   const order = series.end.map((_, index) => index).reverse();
   const quarterly = view.kind === 'quarterly';
   const rows = useMemo(() => statementRows(history, view.kind, statement, epsBasis), [history, view.kind, statement, epsBasis]);
+  const sumGaps = useMemo(() => quarterSumGaps(history), [history]);
   const blanks = useMemo(() => gapLines(gaps, rows, view), [gaps, rows, view]);
   const title = STATEMENT_TABS.find((tab) => tab.id === statement)!.label;
   const periodTitle = (index: number) => (quarterly ? view.labels[index]!.long.replace('FY20', 'FY') : view.labels[index]!.long);
@@ -216,6 +218,12 @@ export function StatementTable({ history, view, gaps, epsBasis = 'restated', sta
       {blanks.length > 0 && (
         <FinancialNote className="source-note fin-table-note fin-gap-note" label={`為什麼有空白（${blanks.length} 項）`}>
           {blanks.map(({ what, why }) => <p key={what + why}>{what}：{why}。</p>)}
+        </FinancialNote>
+      )}
+      {sumGaps.length > 0 && (
+        <FinancialNote className="source-note fin-table-note" label={`四季加總和全年不同（${sumGaps.length} 年）`}>
+          <p>全年採公司最新申報的數字。常見原因是公司後來重編、出售事業或改變列法，當年各季卻沒有重新公布；不代表少了一季。</p>
+          {sumGaps.map(({ year, text }) => <p key={year}>{year}：{text}。</p>)}
         </FinancialNote>
       )}
       <FinancialNote className="source-note fin-table-note" label="數字表說明"><p>

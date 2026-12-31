@@ -627,6 +627,37 @@ export function q4DifferenceNote(history: FinancialHistory, kind: PeriodKind): s
     ? '；標「可能不準」的，是和「淨利 ÷ 股數」的結果差距偏大，會最先換' : ''}。`;
 }
 
+/** Fiscal years whose four quarters do not add up to the year (over 1%), newest first: a line per year. */
+export function quarterSumGaps(history: FinancialHistory): { year: string; text: string }[] {
+  const { annual, quarterly } = history;
+  const rows = new Map<number, Map<number, number>>();
+  const repeated = new Set<number>();
+  quarterly.end.forEach((_end, index) => {
+    const fy = quarterly.fy[index] ?? null, fq = quarterly.fq[index] ?? null;
+    if (fy === null || fq === null) return;
+    const year = rows.get(fy) ?? new Map<number, number>();
+    if (year.has(fq)) repeated.add(fy);
+    rows.set(fy, year.set(fq, index));
+  });
+  const labels = periodLabels(history, 'annual');
+  return annual.end.flatMap((_end, index) => {
+    const fy = annual.fy[index] ?? null, quarters = fy === null ? undefined : rows.get(fy);
+    // A changed fiscal year end leaves two rows for one quarter or one year: nothing to compare.
+    if (fy === null || quarters?.size !== 4 || repeated.has(fy) || annual.fy.filter(other => other === fy).length > 1) return [];
+    const parts = ([['revenue', '營收'], ['netIncome', '淨利']] as const).flatMap(([field, name]) => {
+      const total = annual.values[field][index] ?? null;
+      const values = [...quarters.values()].map(at => quarterly.values[field][at] ?? null);
+      if (total === null || values.some(value => value === null)) return [];
+      const sum = values.reduce<number>((a, b) => a + b!, 0);
+      if (Math.abs(sum - total) <= Math.abs(total) * 0.01) return [];
+      const { divisor, unit } = Math.max(Math.abs(sum), Math.abs(total)) < 1e7 ? { divisor: 1e4, unit: '萬' } : moneyScale([sum, total]);
+      const digits = digitsFor([sum / divisor, total / divisor], 'money');
+      return [`${name}四季共 ${formatNumber(sum / divisor, digits)}${unit}、全年 ${formatNumber(total / divisor, digits)}${unit}`];
+    });
+    return parts.length ? [{ year: labels[index]!.long, text: parts.join('；') }] : [];
+  }).reverse();
+}
+
 /** Honest depth line for the page head: how much history there is now and that it grows each quarter. */
 export function depthText(history: FinancialHistory, kind: PeriodKind): string {
   const series = history[kind];
