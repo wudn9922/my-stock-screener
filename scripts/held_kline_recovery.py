@@ -10,6 +10,22 @@ ATTEMPT = "archiveTailReviewAt"
 SPLIT = "archiveSplitObservation"
 
 
+def quality_recheck(entry, session, quote):
+    """Only a completed snapshot newer than our last attempt; never clear retryAfter."""
+    from datetime import date
+    from scripts.market_holds import revision_detail
+
+    if (quote.get("date") != session or revision_detail(entry) not in
+            {"close-mismatch", "invalid-row", "history-gap", "legacy-ohl"}):
+        return False
+    try:
+        day = date.fromisoformat(session)
+        last = entry.get(ATTEMPT)
+        return not last or datetime.fromisoformat(last).astimezone(rev.NY).date() < day
+    except (TypeError, ValueError):
+        return False
+
+
 def taiwan_tail(symbol, retained, packet, accepted, now, closed):
     if not packet or packet["meta"]["symbol"] != symbol or any(
             d > retained[-1][0] for d in packet["splitDays"]):

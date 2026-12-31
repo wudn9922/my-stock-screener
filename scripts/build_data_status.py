@@ -1079,7 +1079,7 @@ def archive_hold_health(markets, held_inputs, now):
         stamps.append(stamp)
         details[code] = {"count": count, "maxKnownSessions": maximum, "unknownAgeCount": unknown,
                          "observedAt": stamp.isoformat()}
-        duration = (f"已知最久 {maximum} 個交易日" if maximum is not None else "天數未確認")
+        duration = (f"自首次記錄暫停起，已知最久 {maximum} 個交易日" if maximum is not None else "天數未確認")
         reasons.append(f"{label} {count} 檔" + (f"（{duration}" + (f"，另 {unknown} 檔起始時間不明" if unknown else "") + "）" if count else ""))
         if count >= 10 and maximum is not None and maximum > 5:
             status = "late"

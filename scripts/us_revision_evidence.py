@@ -25,6 +25,9 @@ PROOF_DIR = "us-revision-proofs"
 MINOR_PROOF = 1
 EXACT_PROOF = 2
 RECENT_PROOF = 3
+GAP_PROOF = 4
+GAP_WINDOW = 65  # ~one fiscal quarter; no old-year backfill by daily collection
+MAX_INTERIOR = 15
 ANCHORS = 5
 MAX_TAIL = 40
 
@@ -95,10 +98,19 @@ def completed(first, as_of):
     return [d for d, cutoff in _grid(int(first[:4]), as_of.date().isoformat()) if d >= first and cutoff <= as_of]
 
 
+def interior_dates(archive, now):
+    """Only dates strictly between retained rows, never infer a missing listing prefix."""
+    if len(archive) < ANCHORS * 2:
+        return []
+    window = archive[-GAP_WINDOW:]
+    known = {r[0] for r in window}
+    return [d for d in completed(window[0][0], now) if d < window[-1][0] and d not in known]
+
+
 def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=MINOR_PROOF):
     from scripts.kline_archive import normalize
 
-    if type(version) is not int or version not in (MINOR_PROOF, EXACT_PROOF, RECENT_PROOF):
+    if type(version) is not int or version not in (MINOR_PROOF, EXACT_PROOF, RECENT_PROOF, GAP_PROOF):
         raise ValueError("Unknown US source proof version")
 
     if as_of.tzinfo is None or not isinstance(packet, dict) or not archive:
@@ -111,8 +123,9 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
         "exchangeTimezoneName": "America/New_York",
     }:
         raise ValueError("source-identity-mismatch")
-    recent = version == RECENT_PROOF
-    overlap = archive[-ANCHORS:] if recent else archive
+    gap = version == GAP_PROOF
+    recent = gap or version == RECENT_PROOF
+    overlap = archive[-GAP_WINDOW:] if gap else archive[-ANCHORS:] if recent else archive
     if recent and len(overlap) < ANCHORS:
         raise ValueError("missing-session-evidence")
     first = overlap[0][0]
@@ -137,12 +150,43 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
         d == current_day and cutoff > as_of for d, cutoff in _grid(int(first[:4]), as_of.date().isoformat())
     )
     trimmed = [r for r in packet["rows"] if r[0] >= first and not (open_current and r[0] == current_day)]
+    missing, unconfirmed = [], []
+    if gap:
+        missing = interior_dates(archive, as_of)
+        if any(first <= policy._day(d) <= sessions[-1] for d in packet["splitDays"]):
+            raise ValueError("split-in-range")
+        if not missing or len(missing) > MAX_INTERIOR:
+            raise ValueError("unverified-interior-gap")
+        validated = policy._canonical(trimmed, "source")
+        # Both sides of every missing interval must already have five retained
+        # observations in this very packet. A fabricated/suspended zero bar or
+        # a discontinuity on either side cannot prove a trade.
+        if not all(overlap[ANCHORS - 1][0] < d < overlap[-ANCHORS][0] and d in validated
+                   for d in missing):
+            raise ValueError("unverified-interior-gap")
+        unconfirmed = [d for d in missing if int(validated[d][5]) == 0]
+        # Flat carry-forward prints provide no evidence of a trade. Do not
+        # store them or use their prices as bridge anchors. Non-flat zero
+        # volume is contradictory, so cannot authorize the remaining batch.
+        if any(len(set(validated[d][1:5])) != 1 for d in unconfirmed):
+            raise ValueError("unverified-interior-gap")
+        if list(validated) != sessions:
+            raise ValueError("tail-session-gap")
+        traded = [d for d in sessions if d not in unconfirmed]
+        for left, right in zip(traded[:-1], traded[1:], strict=True):
+            if any(left <= d <= right for d in missing):
+                check_transition([validated[left]], [validated[right]])
+        # Fill holes only for checking coverage. Non-hole observations remain
+        # actual archive rows and pass exactly the same close/OHL/split rules.
+        overlap = sorted([*overlap, *(validated[d] for d in missing)])
     result = policy.evaluate_final(
         symbol, overlap, trimmed, split_days=packet["splitDays"], completed_sessions=sessions,
         exact_overlap=version == EXACT_PROOF,
         recent=recent,
     )
     if result["status"] != "would-append":
+        if result["reason"] == "close-mismatch" and "closeWitness" in result:
+            raise policy.CloseMismatch(result["closeWitness"])
         detail = result.get("invalidRow")
         if detail:
             raise policy.InvalidRevisionRow(detail["scope"], detail["row"], detail.get("date"),
@@ -156,6 +200,12 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
         check_transition(archive, tail)
         result["receipt"].update(preservedFrom=archive[0][0], archiveSha256=policy._hash(archive),
                                  comparedFrom=first)
+    if gap:
+        verified_gaps = sorted(set(missing) - set(unconfirmed))
+        inserted = [normalize(r) for r in trimmed if r[0] in verified_gaps]
+        tail = inserted + tail
+        result["receipt"].update(gapDates=verified_gaps, unconfirmedGapDates=unconfirmed, comparedDays=len(overlap)-len(missing),
+                                 tailSha256=policy._hash(tail))
     proof = {
         "version": version,
         "symbol": symbol,
@@ -210,7 +260,7 @@ def make_record(proof):
         "fetchedAt": stamp,
         "revision": r,
         "proofSha256": object_id(proof),
-        **({"proofVersion": proof["version"]} if proof.get("version") in (EXACT_PROOF, RECENT_PROOF) else {}),
+        **({"proofVersion": proof["version"]} if proof.get("version") in (EXACT_PROOF, RECENT_PROOF, GAP_PROOF) else {}),
     }
     return {**obj, "loggedAt": stamp, "id": object_id(obj)}
 
@@ -229,11 +279,12 @@ def verify_record(record):
         or obj.get("date") != r.get("appendThrough")
         or r.get("kind") != policy.KIND
         or r.get("units") != policy.UNITS
-        or ("proofVersion" in obj and obj["proofVersion"] not in (EXACT_PROOF, RECENT_PROOF))
+        or ("proofVersion" in obj and obj["proofVersion"] not in (EXACT_PROOF, RECENT_PROOF, GAP_PROOF))
         or (obj.get("proofVersion") == EXACT_PROOF and r.get("changedDays") != 0)
     ):
         raise ValueError("Invalid US source revision receipt")
-    recent = obj.get("proofVersion") == RECENT_PROOF
+    gap = obj.get("proofVersion") == GAP_PROOF
+    recent = gap or obj.get("proofVersion") == RECENT_PROOF
     try:
         sku = r["symbol"]
         span = [
@@ -252,7 +303,13 @@ def verify_record(record):
             or r["appendCount"] < 1
             or not 0 <= r["changedDays"] <= r["comparedDays"]
             or r["maxTicksWitness"]["close"]["ticks"] > (5 if recent else 1)
-            or (recent and (r["comparedDays"] != ANCHORS or r["appendCount"] > MAX_TAIL
+            or (gap and (not isinstance(r.get("gapDates"), list) or not isinstance(r.get("unconfirmedGapDates"), list)
+                         or not 1 <= len(r["gapDates"]) + len(r["unconfirmedGapDates"]) <= MAX_INTERIOR
+                         or set(r["gapDates"]) & set(r["unconfirmedGapDates"])
+                         or r["gapDates"] != sorted(set(r["gapDates"]))
+                         or r["unconfirmedGapDates"] != sorted(set(r["unconfirmedGapDates"]))
+                         or not all(r["comparedFrom"] < policy._day(d) < r["preservedThrough"] for d in r["gapDates"] + r["unconfirmedGapDates"])))
+            or (recent and ((not ANCHORS * 2 <= r["comparedDays"] <= GAP_WINDOW if gap else r["comparedDays"] != ANCHORS) or r["appendCount"] > MAX_TAIL
                             or r["ohlBeyondMinor"] or not span[0] <= date.fromisoformat(r["comparedFrom"]) <= span[1]))
             # Receipts written before OHL-only revisions were admitted omit the flag.
             or type(r.get("ohlBeyondMinor", False)) is not bool
@@ -290,12 +347,18 @@ def verify_new_record(root, base, record):
     current = ka.symbol_rows(root, symbol)
     start, end = r["appendFrom"], r["appendThrough"]
     tail = [row for row in current if start <= row[0] <= end]
+    gaps = set(r.get("gapDates", ())) if record.get("proofVersion") == GAP_PROOF else set()
+    if gaps & {row[0] for row in prior}:
+        raise ValueError("Gap proof cannot replace existing rows")
+    inserted = [row for row in current if row[0] in gaps]
+    current = [row for row in current if row[0] not in gaps]
     if (
-        not prior
+        len(inserted) != len(gaps)
+        or not prior
         or prior[-1][0] != r["preservedThrough"]
         or current[: len(prior)] != prior
         or policy._hash(prior) != r["archiveSha256"]
-        or policy._hash(tail) != r["tailSha256"]
+        or policy._hash(inserted + tail) != r["tailSha256"]
         or len(tail) != r["appendCount"]
         or current[len(prior) : len(prior) + len(tail)] != tail
     ):

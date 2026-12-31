@@ -18,6 +18,13 @@ def _day(value):
     return value
 
 
+class CloseMismatch(ValueError):
+    """The exact violating row, not the largest change in another OHLC field."""
+    def __init__(self, witness):
+        super().__init__("close-mismatch")
+        self.witness = witness
+
+
 class InvalidRevisionRow(ValueError):
     """A row rejection with a value-free diagnostic; preserve the existing hold code."""
 
@@ -126,6 +133,24 @@ def minor_overlap(archived, fresh):
     return changed
 
 
+def rejected_close_resolved(witness, archived, packet):
+    """A shorter replay must never forget a known disputed date. Exact stored basis."""
+    if not isinstance(witness, dict) or not isinstance(witness.get("date"), str):
+        return False
+    day = witness["date"]
+    if day not in archived or not isinstance(packet, dict):
+        return False
+    try:
+        # Use only the named Yahoo transport, not a repaired/merged frame.
+        fresh = _canonical([r for r in packet["rows"] if isinstance(r, (list, tuple)) and r and r[0] == day],
+                           "source")
+        base = Decimal(archived[day][4])
+        return (base == Decimal(witness["archive"]) and
+                abs(Decimal(fresh[day][4]) - base) <= (Decimal(".01") if base >= 1 else Decimal(".0001")))
+    except (ArithmeticError, KeyError, TypeError, ValueError):
+        return False
+
+
 def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, exact_overlap=False, recent=False):
     """A final-rule preview receipt is returned only for complete, contiguous US evidence."""
     out = dict(symbol=symbol, status="hold", reason=None, changedDays=None, comparedDays=0,
@@ -163,7 +188,9 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
             # Permit rounding only for append-only recent evidence, never corrections.
             rounded = (recent and a[3] < 1 and b[3] % Decimal(".001") == 0
                        and diffs[3] <= min(Decimal(".0005"), a[3] * Decimal(".005")))
-            close_bad |= diffs[3] > close_tick and not rounded
+            if diffs[3] > close_tick and not rounded and not close_bad:
+                out["closeWitness"] = {"date": d, "archive": str(a[3]), "yahoo": str(b[3])}
+                close_bad = True
             # Per-field tick floor: for p>=1, 1% already covers $.01. This is
             # algebraically identical to the pre-existing max($.0001,p*1%) limit,
             # even when open/low < $1 on a date whose archived close is >= $1.
