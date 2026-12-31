@@ -5,7 +5,7 @@ import type { Valuation } from '../src/fundamentals/ValuationProvider';
 import { marketTimeOptions } from '../src/chart/MarketTimeLabels';
 import { TickMarkType, type UTCTimestamp } from 'lightweight-charts';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
-import { newestStockQuote, waitingForStockClose } from '../src/market-data/stockClosingQuote';
+import { archivedTaiwanClose, archiveHasLatestClose, newestStockQuote, waitingForStockClose } from '../src/market-data/stockClosingQuote';
 import { chartVolumeScope } from '../src/market-data/chartVolumeScope';
 import type { BarResult, Quote } from '../src/market-data/MarketDataProvider';
 
@@ -83,6 +83,39 @@ it('chooses the latest trade and holds the previous close on a verified post-clo
   expect(waitingForStockClose(proof(close + 60), tw, close + 100)).toBe(true);
   expect(newestStockQuote(proof(close + 60), proof(close), close)?.asOf).toBe(close);
   expect(waitingForStockClose(proof(close - 86400), tw, close + 100, null)).toBe(false);
+});
+
+it('accepts the closing auction at its matched second, not only at 13:30:00', () => {
+  // 2026-12-31: Yahoo stamped 2330 at 13:30:06 and no sampled stock later than 13:30:40.
+  for (const second of [1, 6, 40]) expect(waitingForStockClose(proof(close + second), tw, close + 3600)).toBe(false);
+  expect(waitingForStockClose(proof(close - 1), tw, close + 3600)).toBe(true);
+  expect(waitingForStockClose({ ...proof(close + 6), dailyBucketTime: true }, tw, close + 3600)).toBe(true);
+});
+
+it('settles a stock without an auction trade only on the official row of that session', () => {
+  const bar = { time: Date.parse(date + 'T00:00:00Z') / 1000, open: 250, high: 251, low: 246, close: 247, volume: 9000 };
+  const series = (lastDate: string, status: 'live' | 'split' = 'live', price = 247) => ({ archive: { lastDate, status }, bars: [{ ...bar, close: price }] });
+  const early = proof(close - 1380);
+  expect(archivedTaiwanClose(series(date), early, tw)).toBe(true);
+  expect(archivedTaiwanClose(series(day), early, tw)).toBe(false);
+  expect(archivedTaiwanClose(series(date, 'split'), early, tw)).toBe(false);
+  expect(archivedTaiwanClose(series(date, 'live', 247.5), early, tw)).toBe(false);
+  expect(archivedTaiwanClose(series(date), proof(close - 86400), tw)).toBe(false);
+  expect(archivedTaiwanClose({ bars: [bar] }, early, tw)).toBe(false);
+});
+
+it('needs no quote warning only when the archived row is the latest finished session', () => {
+  const at = (stamp: string) => Date.parse(stamp + '+08:00') / 1000;
+  const sessions = Object.fromEntries([day, date, '2026-12-16'].map(d => [d, { open: at(d + 'T09:00:00'), close: at(d + 'T13:30:00'), earlyClose: false }]));
+  const calendar = { recentSessions: (_: string, today: string, count: number) => Object.keys(sessions).filter(d => d <= today).slice(-count),
+    sessionForDate: (_: string, d: string) => sessions[d] ?? null } as unknown as Parameters<typeof archiveHasLatestClose>[3];
+  const latest = (lastDate: string, stamp: string) => archiveHasLatestClose(lastDate, tw, at(stamp), calendar);
+  expect(latest(date, `${date}T20:00:00`)).toBe(true);
+  expect(latest(date, '2026-12-16T08:30:00')).toBe(true); // before the next open
+  expect(latest(date, '2026-12-16T09:30:00')).toBe(false); // trading: a live quote is missing
+  expect(latest(date, '2026-12-16T14:00:00')).toBe(false); // a newer close exists
+  expect(latest(day, `${date}T20:00:00`)).toBe(false);
+  expect(archiveHasLatestClose(date, tw, at(`${date}T20:00:00`), { ...calendar!, recentSessions: () => [] })).toBe(false);
 });
 
 it('names regular-lot scope only for verified Fugle intraday, and never calls unverified US volumes consolidated', () => {

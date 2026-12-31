@@ -1,3 +1,5 @@
+import { createIndexFeed, type IndexCacheRpc } from "./fugle-index.ts";
+export { indexSymbol } from "./fugle-index.ts";
 import { createFugleVolumeProfile } from "./fugle-volume-profile.ts";
 
 // Licensed upstream, opt-in only. No payloads, keys or identities go to logs or errors.
@@ -187,7 +189,7 @@ export const REALTIME_REQUEST_BUDGET_MS = 12_000;
 const OPTIONAL_BUDGET_MS = 4000;
 const FORECAST_TICKER_MAX_AGE_MS = 120_000;
 type TickerReceipt = ReturnType<typeof lotInfo> & { observedAt: number };
-type Deps = { claim(signal: AbortSignal): Promise<boolean>; key(): string | undefined;
+type Deps = { shared?: IndexCacheRpc; claim(signal: AbortSignal): Promise<boolean>; key(): string | undefined;
   authorizeSecondary?(userId: string, signal: AbortSignal): Promise<boolean>;
   fetcher: typeof fetch; now: () => number };
 /** Isolate-local caches store validated market data, never identities, credentials, or raw responses. */
@@ -212,7 +214,11 @@ export function createFugleIntraday(deps: Deps) {
         const r = await deps.fetcher("https://api.fugle.tw/marketdata/v1.0/stock/" + path, {
           headers: { "X-API-KEY": key }, signal, redirect: "error",
         });
-        if (!r.ok) { await r.body?.cancel(); reject(r.status === 429 ? "rate-limit" : "unavailable"); }
+        if (!r.ok) {
+          await r.body?.cancel();
+          if (r.status === 404 && /^intraday\/(ticker|quote|candles)\/IX0043(?:\?|$)/.test(path)) reject("outside-session");
+          reject(r.status === 429 ? "rate-limit" : "unavailable");
+        }
         return await r.json();
       } catch (error) {
         if (error instanceof Rejected) throw error;
@@ -294,7 +300,8 @@ export function createFugleIntraday(deps: Deps) {
       return merge(raw, tf, kind, w, snap, access.isAdmin);
     } catch (e) { return annotate(raw, authorized && e instanceof Rejected ? e.reason : "unavailable", access.isAdmin && e instanceof Rejected ? e.check : undefined); }
   };
-  return Object.assign(overlay, { volumeProfile: createFugleVolumeProfile({
+  const indexFeed = createIndexFeed({now:deps.now,key:deps.key,shared:deps.shared,within,get});
+  const stockProfile = createFugleVolumeProfile({
     now: deps.now, key: deps.key,
     ticker: async (symbol, key, w, deadline) => {
       const receipt = await ticker(symbol, "stock", w, key, deadline, FORECAST_TICKER_MAX_AGE_MS);
@@ -303,5 +310,11 @@ export function createFugleIntraday(deps: Deps) {
     current: (symbol, key, w, deadline) => snapshot(symbol, 5, "stock", w, key, deadline),
     prior: (id, key, from, to, deadline) => get("historical/candles/" + id + "?" +
       new URLSearchParams({ timeframe: "5", fields: "volume", sort: "asc", from, to }), key, deadline),
-  }) });
+  });
+  return Object.assign(overlay, { indexFeed, volumeProfile(params:URLSearchParams, allowed:boolean, cors:Record<string,string>) {
+    if (params.get("volumeProfile") !== "fugle-index-5m-v1") return stockProfile(params,allowed,cors);
+    const access = params.get("accessOnly");
+    const valid = (access === null || access === "1") && [...params].length === (access === null ? 2 : 3);
+    return indexFeed(valid ? params.get("symbol") ?? "" : "",null,allowed,cors,undefined,access === "1");
+  } });
 }

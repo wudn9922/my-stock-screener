@@ -2,9 +2,23 @@ import { marketCalendar, type CalendarSession } from './MarketCalendar';
 import type { BarResult, Quote, Timeframe } from './MarketDataProvider';
 import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionDate, type MarketProfile } from './MarketProfile';
 
+/** Continuous trading stops at 13:25, so the only trade right after 13:30 is the closing auction. The
+ * exchange stamps it 13:30:00; Yahoo stamps when it was matched, up to 40 seconds later. */
+const CLOSING_PRINT_SECONDS = 60;
+
 /** A vendor daily-bucket stamp alone is not a closing print. */
 export function atTaiwanClose(quote: Pick<Quote, 'asOf' | 'dailyBucketTime'> | null | undefined, close: number) {
-  return quote?.asOf === close && !quote.dailyBucketTime;
+  return !!quote && quote.asOf >= close && quote.asOf < close + CLOSING_PRINT_SECONDS && !quote.dailyBucketTime;
+}
+
+/** A stock without a closing-auction trade closes at its last earlier trade. Only the official
+ * daily row of the same session, already in the archive, proves that price. */
+export function archivedTaiwanClose(series: Pick<BarResult, 'archive' | 'bars'> | null | undefined,
+  quote: Pick<Quote, 'asOf' | 'price' | 'dailyBucketTime'> | null | undefined, profile: MarketProfile) {
+  if (profile.market !== 'TW' || !quote) return false;
+  const day = calendarDate(quote.asOf, profile), bar = series?.bars.at(-1);
+  return !!series?.archive && series.archive.status !== 'split' && series.archive.lastDate === day && !!bar
+    && !quote.dailyBucketTime && Math.abs(quote.price - bar.close) < 0.005;
 }
 
 /** Prefer a certified auction even if a later packet carries an after-hours timestamp. */
@@ -21,6 +35,17 @@ export function taiwanCloseDue(profile: MarketProfile, now: number, session?: Ca
   if (!session && [0, 6].includes(new Date(day).getUTCDay())) return null;
   const close = session?.close ?? marketDateTime(day, profile.sessionCloseMinutes, profile);
   return now >= close ? close : null;
+}
+
+/** True only when the calendar proves the market is closed and no finished session is newer than
+ * the archived one. The price on screen is then the latest there is, quote feed or not. */
+export function archiveHasLatestClose(lastDate: string, profile: MarketProfile, now: number,
+  calendar: Pick<typeof marketCalendar, 'recentSessions' | 'sessionForDate'> = marketCalendar) {
+  const recent = calendar.recentSessions(profile.market, calendarDate(now, profile), 2, new Set())
+    .map(day => ({ day, session: calendar.sessionForDate(profile.market, day) }));
+  if (!recent.length || recent.some(({ session }) => session && session.open <= now && now < session.close)) return false;
+  const finished = recent.filter(({ session }) => session && session.close <= now).at(-1);
+  return !!finished && lastDate >= finished.day;
 }
 
 export function waitingForStockClose(quote: Pick<Quote, 'asOf' | 'dailyBucketTime'> | null, profile: MarketProfile, now: number, session?: CalendarSession | null) {
