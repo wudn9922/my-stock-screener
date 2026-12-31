@@ -49,6 +49,9 @@ describe('native stock volume readouts', () => {
     expect(chip({ status:'early_noise', timeKey:'09:05' })).toContain('早盤 15 分波動大');
     expect(chip({ lowDensityWarning:true })).toContain('量少僅供參考');
     expect(chip({})).not.toContain('量少僅供參考');
+    const late = chip({ lowDensityWarning:true, delayMinutes:7, timeKey:'12:40' });
+    expect(late).toContain('<small>量少，至 12:40</small>'); // one small line, not two, in the phone header
+    expect(late.match(/<small>/g)).toHaveLength(1);
     expect(panel({ status:'early_noise', infoBadge:'FOMC 利率決議' })).toContain('早盤波動大，僅供參考');
     expect(panel({ date:'2026-12-10', source:'yahoo-us-rth', infoBadge:'FOMC 利率決議' }, 'AAPL')).toContain('非回測 SIP');
   });

@@ -72,6 +72,25 @@ for (const [device, width, height] of sizes) test(`volume tab on ${device}`, asy
   await picture(page, info.outputPath(`stock-volume-layout-${device}.png`));
 });
 
+for (const width of [360, 375, 390]) test(`a thin stock's late estimate stays on two lines at ${width}px`, async ({ page }, info) => {
+  const now = new Date('2026-10-08T04:47:00Z');
+  await page.setViewportSize({ width, height: 812 });
+  await page.clock.install({ time: now });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await mockForecastCalendar(page);
+  await mockTwForecast(page, '2330.TW', '2026-10-08', now.getTime() / 1000, 44, 14_000, 5_000);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const chip = page.locator('.ws-stock-view-row').getByTestId('stock-volume-forecast');
+  await expect(chip).toContainText('量少，至 12:40');
+  await settleLayout(page);
+  await page.screenshot({ path: info.outputPath(`thin-estimate-${width}.png`), scale: 'css' });
+  const label = await box(chip.locator('.stock-volume-chip-label'));
+  expect(label.bottom - label.top).toBeLessThanOrEqual(26);
+  await chip.click();
+  await expect(page.getByRole('tooltip')).toContainText('平日成交量少或時段稀疏，估量僅供參考。');
+});
+
 for (const [device, width, height] of sizes) test(`financials tab on ${device}`, async ({ page }, info) => {
   await page.setViewportSize({ width, height });
   await mockSite(page);
