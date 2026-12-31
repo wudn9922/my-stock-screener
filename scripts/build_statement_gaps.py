@@ -71,6 +71,7 @@ MISSING_FILES = {
     "fetch-error": "讀取 SEC 資料未完成，留待下次再查",
     "pending": "尚待查核這家公司的原始申報",
     "bank-reports": "銀行曾向 FDIC 申報，SEC 財報尚未核實",
+    "bank-occ-reports": "銀行曾向美國貨幣監理署（OCC）申報，SEC 財報尚未核實",
 }
 TEXTS.update({"file-" + code: msg for code, msg in MISSING_FILES.items()})
 
@@ -80,7 +81,17 @@ TEXTS.update({"file-" + code: msg for code, msg in MISSING_FILES.items()})
 # Issuer filings: Bank OZK https://ir.ozk.com/static-files/658c7447-2668-48cd-94fb-fa8d00e1c485
 # TowneBank https://s201.q4cdn.com/520199522/files/doc_financials/2025/q4/TOWN-2025-12-31-10K-FINAL.pdf
 # Northeast Bank https://investor.northeastbank.com/static-files/c20982c7-1df0-4aaf-b4ab-34edc68f97f6
-BANK_REPORT_NAMES = {"NBN": "northeast bank", "TOWN": "towne bank", "OZK": "bank ozk"}
+# FRBA https://s206.q4cdn.com/450111087/files/doc_downloads/2026/11/FRBA-10Q-Q32026.pdf
+# HIFS https://www.hinghamsavings.com/assets/2026/11/Form-10-Q-Q32026.pdf
+# RCBC https://investors.rivercitybank.com/static-files/cf1ef54f-5c62-466d-9277-a8dafa63f078
+# SSBI https://www.summitstatebank.com/pdf/Form%2010Q%20June%202026%20FINAL.pdf
+# ASBH https://ir.asbhawaii.com/financials/securities-filings/ (OCC, *not* FDIC)
+BANK_REPORT_NAMES = {
+    "NBN": ("northeast bank", "bank-reports"), "TOWN": ("towne bank", "bank-reports"),
+    "OZK": ("bank ozk", "bank-reports"), "FRBA": ("first bank", "bank-reports"),
+    "HIFS": ("hingham institution for savings", "bank-reports"), "RCBC": ("river city bank", "bank-reports"),
+    "SSBI": ("summit state bank", "bank-reports"), "ASBH": ("american savings bank, n.a.", "bank-occ-reports"),
+}
 
 
 def missing_files(report, index):
@@ -99,8 +110,8 @@ def missing_files(report, index):
             continue
         reason = (coverage.get(key) or {}).get("outcome")
         if (reason in {"no-cik", "issuer-unverified"} and key in BANK_REPORT_NAMES
-                and str(entry.get("name") or "").strip().casefold() == BANK_REPORT_NAMES[key]):
-            reason = "bank-reports"
+                and str(entry.get("name") or "").strip().casefold() == BANK_REPORT_NAMES[key][0]):
+            reason = BANK_REPORT_NAMES[key][1]
         result[key] = "file-" + (reason if reason in MISSING_FILES else "pending")
     return result
 

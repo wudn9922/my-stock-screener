@@ -122,6 +122,40 @@ class SeedTests(unittest.TestCase):
                 },
             )
 
+    def test_fdic_and_occ_only_for_verified_ticker_and_issuer_when_no_sec_file(self):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "financials").mkdir()
+            (root / "universe.json").write_text(
+                json.dumps(
+                    {
+                        "fields": ["symbol", "name"],
+                        "markets": {
+                            "US": {
+                                "rows": [
+                                    ["ASBH", "American Savings Bank, N.A."],
+                                    ["HIFS", "Hingham Institution for Savings"],
+                                    ["FRBA", "Not the original bank"],
+                                    ["SSBI", "Summit State Bank"],
+                                ]
+                            }
+                        },
+                    }
+                )
+            )
+            (root / "financials/SSBI.json").write_text("{}")
+            ledger = {
+                key: {"outcome": "no-cik"} for key in ("ASBH", "HIFS", "FRBA", "SSBI")
+            }
+            self.assertEqual(
+                gaps.missing_files(root, {coverage.STATE: {"files": ledger}}),
+                {
+                    "ASBH": "file-bank-occ-reports",
+                    "HIFS": "file-bank-reports",
+                    "FRBA": "file-no-cik",
+                },
+            )
+
     def test_closed_fund_and_withdrawn_election_not_bdc(self):
         self.sample(bdc=True)
         self.doc["filings"]["recent"]["form"] = ["N-2"]
