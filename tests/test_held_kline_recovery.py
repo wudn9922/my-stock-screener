@@ -184,6 +184,16 @@ class HeldRecovery(_ArchiveCase):
             rev.checked_candidate("AAPL", old, source, NOW, version=rev.GAP_PROOF)
 
 
+    def test_legacy_mismatch_without_date_checks_received_overlap_beyond_five_anchors(self):
+        entry = self.job.entry("AAPL")
+        entry["failReason"] = "US source revision held: close-mismatch"
+        changed = list(self.old[0])
+        changed[4] = "100.25"
+        self.collect([changed, *self.old[1:], row(self.days[-1])])
+        self.assertTrue(entry["archiveAdjustmentBlocked"])
+        self.assertEqual(entry["archiveRejectedClose"]["date"], self.old[0][0])
+        self.assertEqual(self.publish()["added"], 0)
+
     def test_short_window_never_forgets_a_previously_disputed_close(self):
         previous = self.old[0]
         witness = {"date": previous[0], "archive": previous[4], "yahoo": "135"}

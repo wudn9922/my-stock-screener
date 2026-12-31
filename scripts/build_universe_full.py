@@ -53,7 +53,7 @@ import kline_integrity as kline  # noqa: E402
 import kline_instruments as instruments  # noqa: E402
 import market_sessions as sessions  # noqa: E402
 import kline_archive_hold_diagnostics as hold_diag  # noqa: E402
-from market_holds import AdjustmentHold, archive_blocks, retired_guard_recheck, US_REVISION_RECHECK  # noqa: E402
+from market_holds import AdjustmentHold, archive_blocks, revision_detail, retired_guard_recheck, US_REVISION_RECHECK  # noqa: E402
 
 TWSE_COMPANIES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
 TPEX_COMPANIES_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"
@@ -1316,6 +1316,8 @@ class Run:
                         symbol, retained, packet, self.now, accepted=accepted,
                         version=(us_revision.GAP_PROOF if us_revision.interior_dates(retained, self.now)
                                  else us_revision.RECENT_PROOF))
+                    if revision_detail(entry) == "close-mismatch":
+                        us_revision.policy.check_legacy_closes(archived, packet)
                 else:
                     tail = recovery.taiwan_tail(symbol, retained, packet, accepted, self.now, closed)
                     proof = None

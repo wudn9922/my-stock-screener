@@ -133,6 +133,25 @@ def minor_overlap(archived, fresh):
     return changed
 
 
+def close_disagrees(base, source, *, recent):
+    diff = abs(source - base)
+    tick = Decimal(".01") if base >= 1 else Decimal(".0001")
+    rounded = (recent and base < 1 and source % Decimal(".001") == 0
+               and diff <= min(Decimal(".0005"), base * Decimal(".005")))
+    return diff > tick and not rounded
+
+
+def check_legacy_closes(archived, packet):
+    """Without an exact old witness, do not ignore a conflict in the received overlap."""
+    if not isinstance(packet, dict):
+        raise ValueError("source-identity-mismatch")
+    rows = _canonical([r for r in packet["rows"] if isinstance(r, (list, tuple)) and r and r[0] in archived], "source")
+    for day, source in rows.items():
+        prior = archived[day][4]
+        if close_disagrees(Decimal(prior), Decimal(source[4]), recent=True):
+            raise CloseMismatch({"date": day, "archive": prior, "yahoo": source[4]})
+
+
 def rejected_close_resolved(witness, archived, packet):
     """A shorter replay must never forget a known disputed date. Exact stored basis."""
     if not isinstance(witness, dict) or not isinstance(witness.get("date"), str):
@@ -186,9 +205,7 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, e
             close_tick = Decimal(".01") if a[3] >= 1 else Decimal(".0001")
             # Some sub-dollar closes are republished on a three-decimal grid.
             # Permit rounding only for append-only recent evidence, never corrections.
-            rounded = (recent and a[3] < 1 and b[3] % Decimal(".001") == 0
-                       and diffs[3] <= min(Decimal(".0005"), a[3] * Decimal(".005")))
-            if diffs[3] > close_tick and not rounded and not close_bad:
+            if close_disagrees(a[3], b[3], recent=recent) and not close_bad:
                 out["closeWitness"] = {"date": d, "archive": str(a[3]), "yahoo": str(b[3])}
                 close_bad = True
             # Per-field tick floor: for p>=1, 1% already covers $.01. This is
