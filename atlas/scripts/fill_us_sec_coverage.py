@@ -506,7 +506,8 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
             return None
         covers_left -= 1
         try:
-            return client.get_html(filing.url(xml=True)).encode("utf-8")
+            blob = client.get_html(filing.url(xml=True)).encode("utf-8")
+            return blob
         except FetchError as err:
             if err.status == 404:
                 return None

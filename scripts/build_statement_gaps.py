@@ -66,13 +66,14 @@ MISSING_FILES = {
     "blank-check": "申報屬空殼公司，不能當作現行營運公司的歷史",
     "asset-backed": "申報屬資產證券化主體，不能當作現行公司財報",
     "bdc-no-pair": "投資總收入與營運淨資產變動尚未核對",
+    "bdc-preserved": "新舊投資公司財報口徑不同，保留舊值",
     "registration-unverified": "註冊申報的公司、期間或財報數字尚未核實",
-    "successor-unverified": "公司合併或承繼前後的財報無法分開，不採用舊公司數字",
+    "successor-unverified": "合併前後財報無法分開，不採用舊數字",
     "interim-unverified": "已查外國公司臨時申報，尚未核實單季合併財報",
     "fetch-error": "讀取 SEC 資料未完成，留待下次再查",
     "pending": "尚待查核這家公司的原始申報",
     "bank-reports": "銀行曾向 FDIC 申報，SEC 財報尚未核實",
-    "bank-occ-reports": "銀行曾向美國貨幣監理署（OCC）申報，SEC 財報尚未核實",
+    "bank-occ-reports": "銀行曾向美國貨幣監理署申報，財報未核實",
 }
 TEXTS.update({"file-" + code: msg for code, msg in MISSING_FILES.items()})
 
