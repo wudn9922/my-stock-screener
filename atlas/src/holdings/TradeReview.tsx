@@ -70,7 +70,7 @@ function MarketStats({ review, ready }: { review: MarketReview; ready: boolean }
           {entries.length > 0 && <><table><thead><tr><th scope="col">推測進場</th><th scope="col">筆數</th><th scope="col">勝率</th><th scope="col">期望值</th></tr></thead>
             <tbody>{entries.map((type) => <tr key={type}><th scope="row">{REVIEW_ENTRIES[type]}</th><td>{s[`${type}Trades`]}</td>
               <td>{plain(s[`${type}WinRate`], '%')}</td><td>{percent(s[`${type}Expectancy`])}</td></tr>)}</tbody></table>
-            <p className="holdings-muted">進場類型依進場日收盤推測：超過前 20 日高為突破，離 20 日均線 3% 內為均線附近；空單的突破指跌破 20 日低。</p></>}
+            <p className="holdings-muted">進場類型依進場日收盤推測：過前 20 日高（空單破低）為突破，離 20 日均線 3% 內為均線附近。</p></>}
         </>}
       </>}
     </>}

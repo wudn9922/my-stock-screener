@@ -103,7 +103,7 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
       dates.some(
         (date, i) =>
           part ===
-          new Date(date * 1000).toISOString().slice(0, 10) +
+          new Date(date * 1000).toISOString().slice(0, 10).replaceAll("-", "/") +
             " 除息 " +
             (i + 0.756).toFixed(2) +
             " TWD",
@@ -181,7 +181,7 @@ test("five years of frequent distributions stay readable on the weekly chart wit
   const rail = page.getByRole("group", { name: "除息與分割事件時間軸" });
   await expect(rail.getByRole("button").first()).toBeVisible();
   const sourceDay = (date: number) =>
-    new Date(date * 1000).toISOString().slice(0, 10);
+    new Date(date * 1000).toISOString().slice(0, 10).replaceAll("-", "/");
   const first = rail.getByRole("button", {
     name: new RegExp(sourceDay(dates[0]!)),
   });
@@ -231,7 +231,7 @@ test("compact NVDA dividend buttons open the full date and amount without clippi
     await page.setViewportSize({ width, height: 844 });
     await page.goto("./?page=chart&symbol=NVDA&tf=1D");
     const rail = page.getByRole("group", { name: "除息與分割事件時間軸" });
-    const button = rail.getByRole("button", { name: /2026-12-02 除息 0.25/ });
+    const button = rail.getByRole("button", { name: /2026\/12\/02 除息 0\.25/ });
     await expect(button).toBeVisible();
     await expect(rail.getByRole("button")).toHaveCount(3);
     const boxes = await rail.getByRole("button").evaluateAll(buttons => buttons.map(b => b.getBoundingClientRect().toJSON()));
@@ -239,7 +239,7 @@ test("compact NVDA dividend buttons open the full date and amount without clippi
     await button.click();
     const detail = rail.getByRole("status");
     await expect(detail).toBeVisible();
-    await expect(detail).toContainText("2026-12-02 除息 0.25");
+    await expect(detail).toContainText("2026/12/02 除息 0.25");
     expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
   }
 });
@@ -287,4 +287,44 @@ test("the dividend view restores candles and averages for viewing only, and draw
   await page.getByRole("button", { name: "水平線", exact: true }).filter({ visible: true }).first().click();
   await expect(page.getByTestId("dividend-view-tag")).toBeHidden();
   await expect(average).toHaveText(traded.average!);
+});
+
+test("batch45 Taiwan ex-date exposes cash and stock distribution in the same marker", async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route("https://edge.test/functions/v1/market-chart**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const symbol = params.get("symbol");
+    if (symbol !== "9933.TW" || params.has("quotes")) return route.fallback();
+    const raw = yahooChart(symbol, params.get("interval") || "1d");
+    const date = Date.parse("2026-09-08T01:00:00Z") / 1000;
+    Object.assign(raw.chart.result[0]!, { events: {
+      dividends: { [date]: { date, amount: 0.76, currency: "TWD" } },
+      splits: { [date]: { date, numerator: 10190764, denominator: 10000000 } },
+    } });
+    return route.fulfill({ json: raw });
+  });
+  await page.goto("./?page=chart&symbol=9933.TW&tf=1D");
+  const rail = page.getByRole("group", { name: "除息與分割事件時間軸" });
+  const marker = rail.getByRole("button", { name: /除息 0\.76.*除權 配股約 1\.9%/ });
+  await marker.click();
+  const detail = rail.getByRole("status");
+  await expect(detail).toHaveText("2026/09/08 除息 0.76 TWD；2026/09/08 除權 配股約 1.9%");
+});
+
+test("batch45 US stock splits remain splits with the unambiguous ratio", async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route("https://edge.test/functions/v1/market-chart**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("symbol") !== "NVDA" || params.has("quotes")) return route.fallback();
+    const raw = yahooChart("NVDA", params.get("interval") || "1d");
+    const date = Date.parse("2026-09-08T13:30:00Z") / 1000;
+    Object.assign(raw.chart.result[0]!, { events: { splits: { [date]: { date, numerator: 2, denominator: 1 } } } });
+    return route.fulfill({ json: raw });
+  });
+  await page.goto("./?page=chart&symbol=NVDA&tf=1D");
+  const rail = page.getByRole("group", { name: "除息與分割事件時間軸" });
+  await rail.getByRole("button", { name: "2026/09/08 分割 ×2", exact: true }).click();
+  await expect(rail.getByRole("status")).toHaveText("2026/09/08 分割 ×2");
 });

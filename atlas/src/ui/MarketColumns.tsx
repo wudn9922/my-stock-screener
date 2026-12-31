@@ -98,7 +98,7 @@ export function MetricCell({ item, column, shares = false, className, pe }: { it
   return (
     <span className={className ? `market-number ${className}` : 'market-number'}
       title={column === 'volume' && shares && value != null ? `${Math.trunc(value).toLocaleString('zh-TW')} 股` : undefined}>
-      {column === 'pe' ? ttmPeText(pe, true) : value == null
+      {column === 'pe' ? ttmPeText(pe, !/\.TWO?$/.test(item?.symbol ?? '')) : value == null
         ? '—'
         : column === 'volume'
           ? shares ? compactShareCount(value) : Math.trunc(value / 1000).toLocaleString('zh-TW')

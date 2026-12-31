@@ -6,10 +6,12 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from breakout_alert.cash_dividend_basis import SessionBook, basis_for
-from scripts.collect_tw_cash_evidence import collect, install_receipts, listed_universe, previous_market_session, public_receipt, save
+from scripts.collect_tw_cash_evidence import (
+    TPEX_DELAYS, collect, install_receipts, listed_universe, previous_market_session, public_receipt, read_source, save,
+)
 from scripts.scheduled_workflow_guard import clock_for, cron_for_slot, dispatch_slot
 from scripts.tw_cash_decision import TPEX_ANNOUNCEMENTS, TPEX_REFERENCE, TWSE_ANNOUNCEMENTS, TWSE_REFERENCE
 
@@ -48,6 +50,34 @@ class PublicCashReceiptTests(unittest.TestCase):
         self.assertFalse(listed.complete or otc.complete)
         self.assertEqual(notes, ["reference:HTTPError"])
         self.assertEqual(basis_for("1707.TW","TWSE",AT,[PREV,DAY],[listed]).pending, (DAY,))
+
+    def test_interrupted_tpex_read_is_repeated_but_a_refusal_and_other_hosts_are_not(self):
+        def run(url, *results):
+            queue, waits = list(results), []
+
+            def read(_url):
+                item = queue.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            try:
+                return read_source(url, read=read, wait=waits.append), waits
+            except (HTTPError, TimeoutError) as error:
+                return type(error), waits
+
+        def http(code):
+            return HTTPError(TPEX_REFERENCE, code, "", {}, None)
+
+        # The two failures of 2026-12-31, then an answer.
+        self.assertEqual(run(TPEX_ANNOUNCEMENTS, TimeoutError("read"), URLError(TimeoutError()), ["ok"]), (["ok"], [*TPEX_DELAYS]))
+        self.assertEqual(run(TPEX_REFERENCE, http(525), ["ok"]), (["ok"], [TPEX_DELAYS[0]]))
+        self.assertEqual(run(TPEX_REFERENCE, *[TimeoutError()]*3), (TimeoutError, [*TPEX_DELAYS]))
+        self.assertEqual(run(TPEX_REFERENCE, http(403)), (HTTPError, []))
+        self.assertEqual(run(TPEX_REFERENCE, http(429)), (HTTPError, []))
+        self.assertEqual(run(TWSE_REFERENCE, TimeoutError()), (TimeoutError, []))
+        # All reads of one morning finish well before the 09:00 open of the 08:43 step.
+        self.assertLess(2 * (3 * 20 + sum(TPEX_DELAYS)), 10 * 60)
 
     def test_listed_security_outside_our_symbol_format_does_not_void_the_market_sheet(self):
         # 2026-12-30: one unreadable row in the all-market sheet left every ex-dividend stock unconfirmed.

@@ -1,3 +1,4 @@
+import { foreignSteadyPill, foreignSteadyStatus } from '../report/foreignRanking';
 import { insiderClusterStatus, insiderConditionStatus } from '../report/insiderBuys';
 import { matchingPatterns, patternDetail } from '../report/chartPatterns';
 import { monthlyYoYs } from '../report/monthlyRevenue';
@@ -5,7 +6,7 @@ import type { GroupItem } from '../report/schema';
 import type { SavedWatchlist, WatchlistVisit } from './model';
 import { activeChips, applyFilters, formatAmount, qualityLabel, recentExcludedEps, epsAccelStatus, epsStreak, filterAvailability, gateTally, growthRecordFor, maDeviation, parseFilters, removeFilter, screenerMa, type FilterChip, type FilterContext, type FilterState } from '../pages/screenerFilters';
 import { screenerPeValue } from '../fundamentals/peFigures';
-import { formatMarketVolume, formatPercent } from '../ui/format';
+import { formatMarketVolume, formatPercent, formatRatio } from '../ui/format';
 
 export interface ChangeReason {
   title: string;
@@ -44,8 +45,10 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
   if (chip.id === 'rng') return `20 日區間寬度 ${number(metrics?.range20, '%')}`;
   if (chip.id === 'pe') {
     const figures = context.pe?.[item.symbol];
+    const value = screenerPeValue(figures);
+    const shown = context.market === 'TW' && value != null ? formatRatio(value).replace(/\.0$/, '') + ' 倍' : number(value, ' 倍');
     return figures?.peTtmLoss ? '近四季虧損，本益比不適用'
-      : figures?.peTtmMissing ? figures.reason ?? '近四季 EPS 資料不足' : `本益比 ${number(screenerPeValue(figures), ' 倍')}`;
+      : figures?.peTtmMissing ? figures.reason ?? '近四季 EPS 資料不足' : `本益比 ${shown}`;
   }
   if (chip.id === 'insider' && state.insider) {
     const status = insiderConditionStatus(context.insiderBuys, item.symbol, state.insider);
@@ -53,6 +56,7 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
     if (state.insider === 'buy') return status ? '近 90 天有董事或主管買進' : '近 90 天沒有董事或主管買進';
     return status ? '近 30 天達集體買進' : '近 30 天未達集體買進';
   }
+  if (chip.id === 'fbuy') return foreignSteadyPill(context.foreignRanking, item.symbol)?.title ?? '外資持股紀錄未滿 13 週';
   if (chip.id === 'kp') return matchingPatterns(context.chartPatterns, context.market, item.symbol, { kinds: [], stage: null }).map(patternDetail).join('；') || '目前沒有型態';
   if (chip.id === 'mrev' && state.mrev) return monthlyYoYs(context.monthlyRevenue, item.symbol, state.mrev.months).map(value => number(value, '%')).join('／');
   if (chip.id === 'mrev3') return `近三月累計營收年增 ${number(context.monthlyRevenue?.items[item.symbol]?.yoy3, '%')}`;
@@ -105,6 +109,7 @@ export function explainWatchlistChanges(visit: WatchlistVisit, list: SavedWatchl
     const conditions = chips.map(chip => ({
       label: chip.label, value: chip.unavailable ?? actualValue(chip, item, state, context),
       passed: (chip.id === 'insider' && insiderClusterStatus(context.insiderBuys, item.symbol) === null)
+        || (chip.id === 'fbuy' && foreignSteadyStatus(context.foreignRanking, item) === null)
         ? null : passing.get(chip.id)?.has(symbol) ?? null,
     }));
     const failed = conditions.filter(condition => condition.passed === false);

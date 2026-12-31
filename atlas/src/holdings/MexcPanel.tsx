@@ -355,7 +355,7 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
               )}
             </div>
             <p className="holdings-muted">
-              金鑰只在按下連線時送往伺服器，AES-GCM 加密保存，不存瀏覽器。失敗後需重新輸入；畫面只保留末四碼。
+              金鑰加密存在伺服器，不存瀏覽器；連線失敗要重新輸入。
             </p>
           </form>
         )}
@@ -486,8 +486,7 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
         <details>
           <summary>同步範圍與成本說明</summary>
           <p>
-            現貨同步讀取可用與凍結餘額，不包含理財產品；有合約讀取權限時，另外同步合約權益、部位及已實現損益。MEXC
-            不提供買進均價，減少餘額時沿用原均價；新增或增加餘額需你補成本。相同餘額下的賣出再買回無法從餘額判斷，仍需自行核對均價。同步報價未提供前日收盤，今日損益顯示未知。
+            不包含理財產品。MEXC 不提供買進均價：餘額增加時請自己補成本，減少時沿用原均價；賣出又買回同樣數量會看不出來，請自行核對。
           </p>
           <a href="https://www.mexc.com/user/openapi" target="_blank" rel="noreferrer">
             開啟 MEXC API 管理

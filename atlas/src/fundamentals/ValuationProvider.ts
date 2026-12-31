@@ -8,6 +8,8 @@ import { normalizeSymbol } from '../market-data/MarketDataProvider';
  * `${BASE_URL}valuation/tw.json` (scripts/build-valuation.mjs, TWSE / TPEx official daily P/E).
  */
 export interface Valuation {
+  /** Present only in new Taiwan files: use the producer's TTM decision, even when it kept the exchange multiple. */
+  twTtmBasis?: 'published-v1';
   symbol: string;
   market: 'US' | 'TW';
   /** Trailing-twelve-month EPS (US: latest four quarters; TW: close / exchange P/E). */
@@ -111,6 +113,7 @@ const recordSchema = z.object({
 });
 const documentSchema = z.object({
   version: z.literal(1),
+  twTtmBasis: z.literal('published-v1').optional().catch(undefined),
   market: z.enum(['US', 'TW']),
   generatedAt: z.string().optional(),
   items: z.record(z.string(), z.unknown()),
@@ -118,6 +121,7 @@ const documentSchema = z.object({
 
 export interface ValuationFile {
   market: 'US' | 'TW';
+  twTtmBasis?: 'published-v1';
   generatedAt?: string;
   items: Readonly<Record<string, unknown>>;
 }
@@ -177,6 +181,7 @@ export class ValuationProvider {
     return {
       symbol,
       market,
+      ...(market === 'TW' && file.twTtmBasis ? { twTtmBasis: file.twTtmBasis } : {}),
       epsTtm: record.epsTtm ?? null,
       ...(market === 'US' && record.ttmSign ? { ttmSign: record.ttmSign } : {}),
       epsAnnual: record.epsAnnual ?? null,
@@ -206,7 +211,10 @@ export class ValuationProvider {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const document = documentSchema.parse(await response.json());
         if (document.market !== market) throw new Error('Valuation market mismatch');
-        const file: ValuationFile = { market, ...(document.generatedAt ? { generatedAt: document.generatedAt } : {}), items: document.items };
+        const file: ValuationFile = {
+          market, ...(market === 'TW' && document.twTtmBasis ? { twTtmBasis: document.twTtmBasis } : {}),
+          ...(document.generatedAt ? { generatedAt: document.generatedAt } : {}), items: document.items,
+        };
         this.lastGood.set(market, file);
         return file;
       } catch {

@@ -223,14 +223,14 @@ function IndexSignal({ index }: { index: BreadthSignalIndex }) {
             </div>
           </dl>
           <p className="breadth-foot">
-            訊號 {trade.signalDate} · 持有 {trade.daysHeld ?? '—'}／
-            {trade.maxHold ?? '—'} 個交易日 · 預估到期{' '}
-            {trade.expires ??
-              (index.state === 'new' ? '待進場後確認' : '未提供')}
+            訊號 {formatDateTime(trade.signalDate, false)} · {trade.exitDate
+              ? trade.daysHeld == null ? '已出場（持有天數未提供）' : `持有 ${trade.daysHeld} 個交易日後出場`
+              : <>持有 {trade.daysHeld ?? '—'}／{trade.maxHold ?? '—'} 個交易日 · 預估到期{' '}
+                {trade.expires ? formatDateTime(trade.expires, false) : index.state === 'new' ? '待進場後確認' : '未提供'}</>}
           </p>
           {trade.exitDate ? (
             <p className="breadth-foot">
-              出場 {trade.exitDate} · {price(trade.exit)} · 報酬{' '}
+              出場 {formatDateTime(trade.exitDate, false)} · {price(trade.exit)} · 報酬{' '}
               {rate(trade.return)}
             </p>
           ) : null}

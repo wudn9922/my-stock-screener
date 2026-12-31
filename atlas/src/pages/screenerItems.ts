@@ -122,7 +122,7 @@ export function resultCountText(shown: readonly GroupItem[], total: number, view
 
 // ---------------------------------------------------------------- row pills
 
-export type MetricPill = 'kp' | 'rs' | 'hi' | 'vr' | 'ma50' | 'ema20' | 'r21' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss';
+export type MetricPill = 'kp' | 'fbuy' | 'rs' | 'hi' | 'vr' | 'ma50' | 'ema20' | 'r21' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss';
 const MAX_PILLS = 2;
 /** Fundamental pills (EPS / revenue growth) have their own allowance so a growth filter always shows its numbers. */
 const MAX_GROWTH_PILLS = 5;
@@ -139,6 +139,7 @@ export function rowMetricPills(sort: SortMode, state: FilterState, maList: reado
     if (!keys.includes(key) && !(key === 'ma50' && maList.slice(0, 3).includes(50))) keys.push(key);
   };
   if (state.kp) add('kp');
+  if (state.fbuy) add('fbuy');
   if (sort === 'ma') add('ema20');
   if (sort === 'rs' || sort === 'hi' || sort === 'vr' || sort === 'ma50' || sort === 'r21' || sort === 'eps') add(sort);
   if (state.ema20) add('ema20');
@@ -195,7 +196,8 @@ export function metricPill(
 ): PillContent | null {
   const m = item.metrics;
   switch (key) {
-    case 'kp': // Not a report metric: see patternPill.
+    case 'kp': // Not report metrics: see patternPill and foreignSteadyPill.
+    case 'fbuy':
       return null;
     case 'rs': {
       if (m?.rsRank == null && m?.rs63 == null) return null;

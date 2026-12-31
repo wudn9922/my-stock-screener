@@ -54,7 +54,7 @@ for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header and s
   await closeStockMenu(page);
   await page.screenshot({ path: info.outputPath(`a2-${phase}-header.png`) });
   await page.goto('./?page=watchlist');
-  await expect(page.getByTestId('board-live-time')).toHaveText(phase === 'open' ? expected : '已收盤 · 11/04 收盤（紐約）');
+  await expect(page.getByTestId('board-live-time')).toHaveText(phase === 'open' ? expected : '盤後 · 11/04 收盤（紐約）');
   await expect(page.locator('.wb-quote b')).toHaveText('102.00');
   expect(await page.locator('#main').evaluate(e => e.scrollWidth - e.clientWidth)).toBe(0);
   await page.screenshot({ path: info.outputPath(`a2-${phase}-board.png`) });

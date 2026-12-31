@@ -17,6 +17,8 @@ const schema = z.object({
   stocks: z.record(z.string().regex(/^[0-9]{4,6}[A-Z]?\.TWO?$/), z.object({
     pct: z.number().min(0).max(100),
     changes: z.array(change).length(FOREIGN_HORIZONS.length),
+    /** [percentage points over 13 weeks, R² of the 14 weekly figures against a straight line]; null without 13 weeks of figures. */
+    steady: z.tuple([z.number(), z.number().min(0).max(1)]).nullable().optional(),
     trend: z.array(z.number().nullable()),
   })),
 });
@@ -47,6 +49,39 @@ export async function loadForeignRanking(fetcher: typeof fetch = fetch): Promise
 
 /** NT$20 million a day: below it a small order already moves the ratio, and the stock is hard to trade. */
 export const MIN_TURNOVER_TW = 20_000_000;
+/**
+ * The rule was chosen on 2018–2022 and finds stocks foreign investors have been buying. It does not tell whether
+ * they go on buying or whether the price rises, so no wording may promise either.
+ */
+export const FOREIGN_STEADY_LABEL = '外資 13 週穩定買進';
+const STEADY_MIN_POINTS = 1.5;
+const STEADY_MIN_LINE = 0.8;
+
+const foreignStock = (file: ForeignRankingFile | null | undefined, symbol: string) =>
+  file && Object.hasOwn(file.stocks, symbol) ? file.stocks[symbol]! : null;
+
+/** null: this stock has no 13 weeks of holdings to judge. */
+export function foreignSteadyStatus(file: ForeignRankingFile | null | undefined, item: GroupItem): boolean | null {
+  const steady = foreignStock(file, item.symbol)?.steady;
+  if (!steady) return null;
+  return steady[0] >= STEADY_MIN_POINTS && steady[1] >= STEADY_MIN_LINE && (item.metrics?.turnover20 ?? 0) >= MIN_TURNOVER_TW;
+}
+
+export const canFilterForeignSteady = (file: ForeignRankingFile) => Object.values(file.stocks).some(({ steady }) => steady);
+
+export function foreignSteadyNotice(file: ForeignRankingFile | null | undefined): string | null {
+  if (!file || !canFilterForeignSteady(file)) return null;
+  const unknown = Object.values(file.stocks).filter(({ steady }) => !steady).length;
+  return `外資持股到 ${file.days.twse.asOf}${unknown ? `；${unknown} 檔未滿 13 週，不列入。` : ''}`;
+}
+
+export function foreignSteadyPill(file: ForeignRankingFile | null | undefined, symbol: string) {
+  const stock = foreignStock(file, symbol);
+  if (!stock?.steady) return null;
+  const change = `${stock.steady[0] > 0 ? '+' : ''}${stock.steady[0].toFixed(2)}`;
+  return { text: `外資 ${change} 點`, title: `外資持股比率近 13 週 ${change} 個百分點，現在 ${stock.pct.toFixed(2)}%`, tone: 'flat' as const };
+}
+
 export type ForeignDirection = 'buy' | 'sell';
 export type ForeignUnit = 'points' | 'value';
 export interface ForeignRow {

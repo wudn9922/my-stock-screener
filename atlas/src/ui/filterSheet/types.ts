@@ -24,6 +24,7 @@ export interface FilterSheetProps {
   growthLoading: boolean;
   monthlyRevenueNotice?: string | null;
   insiderNotice?: string | null;
+  foreignNotice?: string | null;
   /** Close date of the chart-pattern list. */
   patternsAsOf?: string;
   /** How many of the group's rows have the data a growth condition needs (the rest are excluded, or kept with `nd:keep`). */

@@ -1,3 +1,4 @@
+import { foreignSteadyNotice } from '../report/foreignRanking';
 import { insiderCoverageNotice } from '../report/insiderBuys';
 import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
 import { useDismissOutside } from '../ui/dismissOutside';
@@ -109,7 +110,7 @@ function ScreenerView({
     setCharts,
   });
   const { groupItems, groupDates, activeView, activeSort, items, viewItems, showStatusViews, hasFixedMAs,
-    insiderBlocked, insiderBuys, insiderSourceStatus, monthlyRevenueBlocked, monthlyRevenue, growthBlocked,
+    foreignBlocked, foreignRanking, insiderBlocked, insiderBuys, insiderSourceStatus, monthlyRevenueBlocked, monthlyRevenue, growthBlocked,
     growth, growthLoading, valuationStatus, valuationStatusFor, availability, countFor, coverage,
     resultsBlocked, ambushUnavailable, peFigures, peRiver, retryPe, retryPeRiver, chartPatterns, patternsBlocked } = results;
 
@@ -203,7 +204,7 @@ function ScreenerView({
   const scopedResults = fixedDailyGroup || !!universeMarket;
   // A fixed group can be empty, so its report date cannot depend on the rows' data dates.
   const reportDay = report.reportDate ? formatDateTime(report.reportDate, false) : '未提供';
-  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? (insiderBlocked ? insiderSourceStatus : null) ?? patternsBlocked ?? ambushUnavailable ??
+  const resultCount = manualDataStatus ?? monthlyRevenueStatus ?? growthStatus ?? valuationStatus ?? (insiderBlocked ? insiderSourceStatus : null) ?? foreignBlocked ?? patternsBlocked ?? ambushUnavailable ??
     (universeMarket && universePending ? '全市場名單尚未取得' : resultCountText(items, viewItems.length, activeView, showStatusViews));
   const switchMarket = (next: UniverseMarketKey) => {
     if (next === market) return;
@@ -264,6 +265,7 @@ function ScreenerView({
         countFor={countFor}
         valuationStatusFor={valuationStatusFor}
         insiderNotice={insiderCoverageNotice(insiderBuys)}
+        foreignNotice={foreignSteadyNotice(foreignRanking)}
         patternsAsOf={chartPatterns?.[market]?.asOf}
         retryPe={peFigures === null ? retryPe : undefined}
         retryPeRiver={peRiver === null ? retryPeRiver : undefined}

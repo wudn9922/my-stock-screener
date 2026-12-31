@@ -76,6 +76,11 @@ describe('MEXC capital in USD', () => {
     expect(mexcCapital(mexc, { ...ready, connection: btc }, rates))
       .toMatchObject({ status: 'estimated', amount: '990', note: expect.stringContaining('1 種資產沒有報價、未計入') });
   });
+  it('stays in USDT for a MEXC pair, needs no rate, and limits each venue to its own wallet', () => {
+    expect(mexcCapital(mexc, ready, null, 'futures')).toMatchObject({ status: 'estimated', amount: '1000', cash: '400' });
+    expect(mexcCapital(mexc, ready, null, 'spot')).toMatchObject({ amount: '1000', cash: '100' });
+    expect(capitalAccounts([entry(), mexc, entry({ id: 'cathay', kind: 'us-broker', currency: 'USD', broker: 'cathay' })], 'MEXC').map(r => r.account.id)).toEqual(['mx']);
+  });
   it('has no total without a connection or futures equity', () => {
     expect(mexcCapital(mexc, ready, null).status).toBe('loading');
     expect(mexcCapital(mexc, { ...ready, futures: undefined }, rates).status).toBe('loading');
@@ -115,10 +120,10 @@ describe('account selection', () => {
     expect(withCombined([option('a'), option('b', 'unusable')])).toHaveLength(2);
     expect(withCombined([option('a')])).toHaveLength(1);
   });
-  it('does not open the holdings store when disabled', () => {
+  it('does not open the holdings store before an account is signed in', () => {
     const opened = vi.spyOn(stores, 'holdingsStore');
     try {
-      const Manual = () => useRiskCapital('US', false).options.length === 0 ? '手動輸入' : '帳戶';
+      const Manual = () => useRiskCapital('US').options.length === 0 ? '手動輸入' : '帳戶';
       expect(renderToStaticMarkup(createElement(Manual))).toBe('手動輸入');
       expect(opened).not.toHaveBeenCalled();
     } finally { opened.mockRestore(); }

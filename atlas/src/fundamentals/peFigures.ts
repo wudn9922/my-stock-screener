@@ -45,9 +45,19 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
   const valuation: Valuation | null = await source(symbol).catch(() => null);
   if (!valuation) return empty('暫無 EPS 資料');
   const taiwan = getMarketProfile(symbol).market === 'TW';
-  const evidence = stock?.history?.symbol === symbol
+  const observed = stock?.history?.symbol === symbol
     ? (await import('./stockPeEvidence')).verifiedStockPeEps(stock.history, stock.priceDay, valuation.annualPeriodEnd)
     : null;
+  // A local detail-file arriving before/after the market file must not change which EPS the
+  // site's other pages use. It can supply provenance for the published denominator. Old
+  // snapshots may also reprice yesterday's multiple when four filed EPS match its implied EPS.
+  const published = taiwan ? valuation.epsTtmCalculated : undefined;
+  const corroborates = observed != null && (published !== undefined
+    ? Math.abs(observed.eps - published) < .00005
+    : valuation.twTtmBasis !== 'published-v1' && valuation.epsTtm != null && valuation.asOf != null &&
+      stock != null && valuation.asOf < stock.priceDay &&
+      Math.sign(observed.eps) === Math.sign(valuation.epsTtm) && Math.abs(observed.eps - valuation.epsTtm) <= .005);
+  const evidence = !taiwan || corroborates ? observed : null;
   const annualPeriodEnd = evidence?.annualPeriodEnd ?? valuation.annualPeriodEnd;
   const annualEps = evidence?.annualEps ?? (taiwan ? valuation.epsAnnualRestated ?? valuation.epsAnnual : valuation.epsAnnual);
   const annual = describePe(price, annualEps);
@@ -55,7 +65,7 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
     taiwan && typeof valuation.exchangePeTtm === 'number' && valuation.exchangePeTtm > 0
       ? valuation.exchangePeTtm
       : null;
-  const calculated = evidence?.eps ?? (taiwan ? valuation.epsTtmCalculated : undefined);
+  const calculated = published ?? evidence?.eps;
   const reconciled = reconciledUsTtm(valuation, price);
   const ttm = reconciled ?? (calculated !== undefined ? describePe(price, calculated)
     : exchangeTtm !== null ? { pe: exchangeTtm, negativeEarnings: false } : describePe(price, valuation.epsTtm));
@@ -93,6 +103,10 @@ export async function getStockPeFigures(symbol: string, price: number | null, pr
   if (!priceDay || price === null || symbol.startsWith('^')) return getPeFigures(symbol, price);
   const valuation = await getValuation(symbol).catch(() => null);
   if (!valuation) return getPeFigures(symbol, price, async () => null);
+  // The producer retained the exchange multiple (or no P/E); loading a newer quarterly
+  // file cannot overrule that choice and would add a needless request.
+  if (valuation.market === 'TW' && valuation.twTtmBasis === 'published-v1' && valuation.epsTtmCalculated === undefined)
+    return getPeFigures(symbol, price, async () => valuation, { priceDay, history: null });
   const history = await import('./FinancialHistory').then(module => module.loadFinancials(symbol)).catch(() => null);
   const matched = history?.status === 'ok' || history?.status === 'stale' ? history.data : null;
   return getPeFigures(symbol, price, async () => valuation, { priceDay, history: matched });

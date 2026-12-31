@@ -97,7 +97,17 @@
   .screener-card-data .card-rs { flex: 0 0 42px; text-align: right; white-space: nowrap; }
   .screener-body .screener-result-scope { flex-basis: 100%; }
   .screener-card-data .row-pe { flex: 0 0 58px; }
-  .screener-card-data .row-pe:has(.pe-other-basis) .card-pe-label { display: none; }
+  /* Four explicit lines, not four anonymous inline boxes: WebKit's inline font
+     struts can exceed a unitless leading value on iPhone. The card stays 96px. */
+  .screener-card-data .row-pe:has(.pe-other-basis) {
+    display: grid;
+    grid-template-rows: 10px 14px 10px 10px;
+    align-items: stretch;
+    justify-items: end;
+    row-gap: 0;
+    line-height: 14px;
+  }
+  .screener-card-data .row-pe:has(.pe-other-basis) small { line-height: 10px; }
   .screener-card-data .row-ma-bar .ma-bar-value { font-size: 11px; text-align: right; width: 100%; }
   .screener-card-data .row-mas.has-metrics > :is(.growth-pill, .metric-pill) { flex: 1 1 0; text-align: right; }
   .screener-body .screener-card-data .row-mas {

@@ -495,3 +495,52 @@ test('a verified New York holiday does not refresh public quotes at weekday fall
   expect(snapshots).toBe(1);
   expect(protectedRequests).toBe(0);
 });
+
+test('batch45: the signed-in five-stock board distinguishes pending rows from an empty premarket response', async ({ page }) => {
+  const at = '2026-12-30T12:31:00Z'; // 07:31 in New York
+  const symbols = ['OKTA', 'PANW', 'CSCO', 'CRWD', 'S'];
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page, 'ANT', at);
+  await page.route('**/report/trending-stocks.json', route => route.fulfill({
+    json: { version: 1, source: 'line', fetchedAt: at, sentAt: at, symbols },
+  }));
+  const attempts: string[] = [];
+  function daily(symbol: string) {
+    const data = yahooChart(symbol, '1d'), row = data.chart.result[0]!;
+    row.timestamp = ['2026-12-28', '2026-12-29'].map(day => sec(day + 'T14:30:00Z'));
+    row.indicators.quote = [{ open: [240, 242], high: [244, 245], low: [238, 240], close: [240, 242.5], volume: [100, 200] }];
+    Object.assign(row.meta, { regularMarketPrice: 242.5, regularMarketTime: sec('2026-12-29T21:00:00Z') });
+    return data;
+  }
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has('quotes')) return route.fulfill({ json: { results: Object.fromEntries(symbols.map(s => [s, daily(s)])), errors: {} } });
+    const symbol = params.get('symbol')!;
+    if (!symbols.includes(symbol)) return route.fallback();
+    if (params.get('interval') !== '1m' || params.get('prepost') !== '1') return route.fulfill({ json: daily(symbol) });
+    attempts.push(symbol);
+    const data = yahooChart(symbol, '1m'), row = data.chart.result[0]!;
+    row.timestamp = symbol === 'OKTA' ? [sec(at) - 60] : [];
+    row.indicators.quote = symbol === 'OKTA' ? [{ open: [251], high: [251.5], low: [250.9], close: [251.24], volume: [0] }] : [];
+    Object.assign(row.meta, { dataGranularity: '1m', hasPrePostMarketData: true, exchangeTimezoneName: 'America/New_York' });
+    return route.fulfill({ json: data });
+  });
+  await page.goto('./?page=watchlist');
+  const rows = page.getByRole('list', { name: '自選行情列表' }).locator('.wb-row');
+  await expect(rows).toHaveCount(5);
+  await expect(rows.first().getByTestId('board-extended-quote')).toContainText('盤前參考 251.24');
+  await expect(page.getByTestId('board-live-time')).toHaveText('盤前 · 12/29 收盤（紐約）');
+  await expect(rows.getByText('盤前 等待更新', { exact: true })).toHaveCount(4);
+  await expect(rows.getByText('盤前 暫無成交', { exact: true })).toHaveCount(0);
+  expect(attempts).toEqual(['OKTA']);
+  for (let i = 0; i < 3; i++) {
+    const grant = page.waitForResponse(response => response.url().endsWith('/functions/v1/user-settings')
+      && response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'access.get');
+    await page.clock.fastForward(60_000);
+    expect(await (await grant).finished()).toBeNull();
+  }
+  await expect.poll(() => attempts.length).toBe(2);
+  const checked = rows.filter({ has: page.getByText(attempts[1]!, { exact: true }) });
+  await expect(checked.getByText('盤前 暫無成交', { exact: true })).toBeVisible();
+  await expect(rows.getByText('盤前 等待更新', { exact: true })).toHaveCount(3);
+});

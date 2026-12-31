@@ -395,9 +395,9 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
       </>
     ) : part === 'valuation' ? (
       <>
-        <div className="fin-folds">
+        <div className="fin-folds fin-folds-wide">
           <ConservativePeCard history={displayHistory} />
-          <PeRiverCard history={displayHistory} />
+          <PeRiverCard history={displayHistory} defaultOpen />
         </div>
         <AnalystEpsCard key={`analyst-${displayHistory.symbol}`} history={displayHistory} />
       </>

@@ -90,7 +90,17 @@ const WorldAssetsView = lazy(() => import('./WorldAssetsView'));
 
 /** Categorical slots validated for the dark chart surface (fixed order; color follows the index). */
 export const SERIES_COLORS = [palette.accent, palette.orange, palette.green, palette.warn, palette.rose, palette.lime, palette.violet, palette.red];
-const DEFAULT_VISIBLE = 6;
+const DEFAULT_VISIBLE = ['^TWII', '^GSPC', '^IXIC', '^SOX', '^N225', '^KS11'];
+const VISIBLE_KEY = 'atlas.world.indices.visible.v1';
+function readVisibleIndices(): Set<string> {
+  try {
+    const raw = localStorage.getItem(VISIBLE_KEY);
+    const saved: unknown = raw === null ? null : JSON.parse(raw);
+    // An empty selection is intentional. Unknown symbols are simply absent from this report.
+    if (Array.isArray(saved) && saved.every((value): value is string => typeof value === 'string')) return new Set(saved);
+  } catch { /* Storage may be disabled or contain a malformed preference. */ }
+  return new Set(DEFAULT_VISIBLE);
+}
 const LEGEND_COLLAPSED = 8;
 const CONCURRENCY = 4;
 // index_trend.py uses the two Dow states, not the MA score or a fixed return window.
@@ -259,9 +269,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
     return () => { attached = false; unsubscribe.forEach(stop => stop()); };
   }, [active, indices]);
   const [window, setWindow] = useState<PerformanceWindow>('3M');
-  const [visible, setVisible] = useState<Set<string>>(
-    () => new Set(indices.slice(0, DEFAULT_VISIBLE).map((index) => index.symbol)),
-  );
+  const [visible, setVisible] = useState(readVisibleIndices);
   const [sort, setSort] = useState<{ key: SortKey; direction: 'asc' | 'desc' }>({ key: 'ytd', direction: 'desc' });
   const [legendExpanded, setLegendExpanded] = useState(false);
   const legendId = useId();
@@ -314,7 +322,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         ...worldIndexDayReturn(index, history, archiveDate),
         ...(final ? { ...final, dayStamp: final.stamp } : repeated ? { r1d: null, dayStamp: null }
           : worldRoundedDailyMove(index, history, archiveDate, repeated) ?? {}),
-        closeTitle: final && 'sourceDayOnly' in final ? `完成日 K 資料日 ${final.day} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
+        closeTitle: final && 'sourceDayOnly' in final ? `完成日 K 資料日 ${formatDateTime(final.day, false)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
         repeated,
         performanceThrough: performanceDay && closeDay && performanceDay !== closeDay && [perf?.r1w, perf?.r1m, perf?.ytd].some(value => value != null) ? performanceDay : null,
         r1w: perf?.r1w ?? null,
@@ -336,13 +344,14 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
     }
     return out;
   }, [indices, comparisonLoads, visible, window]);
-  const toggle = (symbol: string) =>
-    setVisible((previous) => {
-      const next = new Set(previous);
-      if (next.has(symbol)) next.delete(symbol);
-      else next.add(symbol);
-      return next;
-    });
+  const toggle = (symbol: string) => {
+    const next = new Set(visible);
+    if (next.has(symbol)) next.delete(symbol);
+    else next.add(symbol);
+    setVisible(next);
+    try { localStorage.setItem(VISIBLE_KEY, JSON.stringify([...next])); }
+    catch { /* The in-memory choice still works when storage is unavailable. */ }
+  };
   const sortBy = (key: SortKey) =>
     setSort((previous) =>
       previous.key === key
@@ -424,7 +433,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                 </button>
                 {on && fullRange && (
                   <small className="world-legend-range" data-start={fullRange.start} data-through={fullRange.through}>
-                    起點 <time dateTime={fullRange.start}>{fullRange.start}</time> · 至 <time dateTime={fullRange.through}>{fullRange.through}</time>
+                    起點 <time dateTime={fullRange.start}>{formatDateTime(fullRange.start, false)}</time> · 至 <time dateTime={fullRange.through}>{formatDateTime(fullRange.through, false)}</time>
                   </small>
                 )}
               </li>
@@ -474,17 +483,17 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                       <span>
                         <b>{row.name}</b>
                         <small>{row.index.symbol}</small>
-                        {row.performanceThrough && <small>週月年報酬算到 <time dateTime={row.performanceThrough}>{row.performanceThrough}</time></small>}
+                        {row.performanceThrough && <small>週月年報酬算到 <time dateTime={row.performanceThrough}>{formatDateTime(row.performanceThrough, false)}</time></small>}
                       </span>
                     </span>
                   </th>
                   <td className="num">{formatPrice(row.last)}
-                    {row.stamp && <small className="index-price-stamp" title={row.closeTitle}>{row.stamp}</small>}
+                    {row.stamp && <small className="index-price-stamp" title={row.closeTitle}>{row.stamp.replaceAll('-', '/')}</small>}
                   </td>
                   {row.status === 'error' ? (
                     <>
                       <td className={`num ${toneClass(row.r1d)}`}>{formatWorldDayMove(row.r1d)}
-                        {row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp}</small>}
+                        {row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp.replaceAll('-', '/')}</small>}
                       </td>
                       <td className="num no-data" colSpan={3}>
                         暫無資料
@@ -494,7 +503,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                     (['r1d', 'r1w', 'r1m', 'ytd'] as const).map((key) => (
                       <td key={key} className={`num ${toneClass(row[key])}`}>
                         {row.status === 'loading' && key !== 'r1d' ? <span className="skeleton inline" /> : key === 'r1d' ? row.repeated ? '資料缺漏' : formatWorldDayMove(row.r1d) : formatPercent(row[key])}
-                        {key === 'r1d' && row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp}</small>}
+                        {key === 'r1d' && row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp.replaceAll('-', '/')}</small>}
                         {key !== 'r1d' && row[key] != null && row.performanceThrough &&
                           <small className="index-price-stamp">至 {row.performanceThrough.slice(5).replace('-', '/')}</small>}
                       </td>
@@ -503,7 +512,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   <td>
                     <TrendBadge trend={row.index.trend} label={row.index.trendLabel} />
                     <a className="world-chart-link"
-                      title={`日報${row.index.asOf ? ' ' + row.index.asOf : ''} · ${trendBasis}`}
+                      title={`日報${row.index.asOf ? ' ' + formatDateTime(row.index.asOf, false) : ''} · ${trendBasis}`}
                       href={serializeRoute({ page: 'chart', symbol: row.index.symbol, tf: '1D' })}
                       aria-label={`${row.name}，開啟圖表`}
                       onClick={event => {
@@ -531,9 +540,10 @@ export default function WorldPage({ report, reload, navigate, openChart, view }:
   // US Treasuries and rates are the default view; `view: 'indices'` shows the world indices.
   const rates = !view;
   const [ratesDay, setRatesDay] = useState<string | null>(null);
+  const [japanDay, setJapanDay] = useState<string | null>(null);
   const assets = view === 'commodities' || view === 'fx';
   const reportDay = report.status === 'ok' ? report.report.reportDate : null;
-  const treasuryDay = rates ? ratesDay : null;
+  const treasuryDay = rates ? ratesDay : view === 'jp-bonds' ? japanDay : null;
   return (
     <div className="page world-page">
       <div className="page-head world-page-head">
@@ -541,7 +551,7 @@ export default function WorldPage({ report, reload, navigate, openChart, view }:
           <h2 className="page-title world-view-title">{rates ? '美債與利率' : view === 'jp-bonds' ? '日本國債利差' : view === 'commodities' ? '原物料' : view === 'fx' ? '匯率' : '世界指數'}</h2>
           {view !== 'indices' && (treasuryDay || reportDay) && (
             <p className="page-sub">
-              {treasuryDay && <>美債資料日 <time dateTime={treasuryDay}>{treasuryDay.replaceAll('-', '/')}</time></>}
+              {treasuryDay && <>{rates ? '美債資料日' : '日債資料日'} <time dateTime={treasuryDay}>{treasuryDay.replaceAll('-', '/')}</time></>}
               {treasuryDay && reportDay && treasuryDay !== reportDay && ' · '}
               {reportDay && reportDay !== treasuryDay && <>每日報告日 <time dateTime={reportDay}>{formatDateTime(reportDay, false)}</time></>}
             </p>
@@ -568,7 +578,7 @@ export default function WorldPage({ report, reload, navigate, openChart, view }:
           {(['commodities','fx'] as const).map(option => <button key={option} type="button" aria-pressed={view === option} className={view === option ? 'active' : ''} onClick={() => navigate({page:'world',view:option})}>{option === 'commodities' ? '原物料' : '匯率'}</button>)}
         </div>
       </div>
-      {view === 'jp-bonds' ? <Suspense fallback={<PageState kind="loading" title="載入日本國債…" />}><JapanRatesView /></Suspense> : assets ? (
+      {view === 'jp-bonds' ? <Suspense fallback={<PageState kind="loading" title="載入日本國債…" />}><JapanRatesView onDate={setJapanDay} /></Suspense> : assets ? (
         <Suspense fallback={<PageState kind="loading" title="載入研究資料…" />}><WorldAssetsView key={view} view={view} openChart={openChart} /></Suspense>
       ) : rates ? (
         // Outside ReportGate: the rates data is separate from the daily report.

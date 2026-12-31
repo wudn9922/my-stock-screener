@@ -7,7 +7,9 @@ import { portfolioTotals } from '../holdings/portfolioTotals';
 import { accountPrincipal, principalByCurrency, type CashLedgerState } from '../holdings/principal';
 import { getMarketProfile } from '../market-data/MarketProfile';
 
-export type RiskMarket = 'TW' | 'US';
+export type RiskMarket = 'TW' | 'US' | 'MEXC';
+/** Which MEXC wallet pays: spot USDT or the contract account. */
+export type MexcVenue = 'spot' | 'futures';
 export interface CapitalOption {
   key: string;
   name: string;
@@ -21,15 +23,15 @@ export interface CapitalOption {
 /** `dated`: the only close available came from an old or incomplete source. */
 export type CapitalQuotes = ReadonlyMap<string, HoldingQuote & { dated?: boolean }>;
 const WHERE = '請到「我的 › 持股」';
-const PREFERRED: Record<RiskMarket, HoldingAccount['broker']> = { TW: 'sinopac', US: 'cathay' };
+const PREFERRED: Record<RiskMarket, HoldingAccount['broker']> = { TW: 'sinopac', US: 'cathay', MEXC: 'mexc' };
 const isExchange = (account: HoldingAccount) => account.broker === 'mexc' && account.currency === 'USDT';
 const isBroker = (account: HoldingAccount, market: RiskMarket) => market === 'TW'
-  ? account.kind === 'tw-broker' && account.currency === 'TWD' : account.kind === 'us-broker' && account.currency === 'USD';
+  ? account.kind === 'tw-broker' && account.currency === 'TWD' : market === 'US' && account.kind === 'us-broker' && account.currency === 'USD';
 
-/** Accounts that can fund this market, in order of preference: the main broker, other brokers, then MEXC. */
+/** Accounts that can fund this market, in order of preference: the main broker, other brokers, then MEXC. A MEXC pair is paid from MEXC only. */
 export function capitalAccounts(accounts: readonly HoldingAccountState[], market: RiskMarket) {
   const rank = ({ account }: HoldingAccountState) => isExchange(account) ? 2 : account.broker === PREFERRED[market] ? 0 : 1;
-  return accounts.filter(({ account }) => isBroker(account, market) || (market === 'US' && isExchange(account)))
+  return accounts.filter(({ account }) => isBroker(account, market) || (market !== 'TW' && isExchange(account)))
     .sort((a, b) => rank(a) - rank(b));
 }
 
@@ -82,8 +84,9 @@ export interface MexcCapitalState {
   skippedValue?: SkippedValue | null;
   retainedQuotes?: readonly string[];
 }
-/** MEXC equity in USD. `rates` null = still loading; a missing USDT or USD rate never becomes 1:1. */
-export function mexcCapital(entry: HoldingAccountState, state: MexcCapitalState, rates: FxRate[] | null): CapitalOption {
+/** MEXC equity in USD, or in USDT for a MEXC pair (`venue`), where cash is what that wallet can pay right now.
+ * `rates` null = still loading; a missing USDT or USD rate never becomes 1:1. */
+export function mexcCapital(entry: HoldingAccountState, state: MexcCapitalState, rates: FxRate[] | null, venue?: MexcVenue): CapitalOption {
   const { connection, futures } = state;
   if (state.loading) return option(entry, 'loading', '讀取中');
   if (state.failed) return option(entry, 'unusable', 'MEXC 連線狀態讀取失敗，請稍後再試。');
@@ -95,15 +98,17 @@ export function mexcCapital(entry: HoldingAccountState, state: MexcCapitalState,
   if (state.skippedAssets && !state.skippedValue) return option(entry, 'unusable', `MEXC 有 ${state.skippedAssets} 種資產無法估價，算不出總值。`);
   const { total, cash, skipped } = exchangeMetrics(entry.account.principal, connection, futures, { retained: state.retainedQuotes, skippedAssets: state.skippedAssets, skippedValue: state.skippedValue });
   if (total === null || cash === null) return option(entry, 'unusable', `MEXC 部分幣種缺少最新報價，${WHERE}重新同步。`);
-  if (!rates) return option(entry, 'loading', '讀取中');
-  const { factor } = portfolioTotals([], [], rates);
+  if (!venue && !rates) return option(entry, 'loading', '讀取中');
+  const factor = venue ? '1' : portfolioTotals([], [], rates!).factor;
   if (!factor) return option(entry, 'unusable', '缺少 USDT 對美元的匯率，MEXC 總值無法換算，請稍後再試。');
   const usd = (value: string) => decimalText(new Money(value).times(factor));
   if (new Money(total).lte(0)) return option(entry, 'unusable', 'MEXC 總值是 0。');
   const synced = new Intl.DateTimeFormat('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Taipei' })
     .format(Date.parse(connection.syncedAt));
-  return option(entry, 'estimated', `1 USDT ＝ ${new Money(factor).toFixed(4)} USD；現貨 ${synced} 同步${state.skippedAssets === undefined ? '，不支援的幣種未計入'
-    : skipped?.unpriced ? `，${skipped.unpriced} 種資產沒有報價、未計入` : ''}`, usd(total), usd(cash));
+  const wallet = venue === 'futures' ? futures.account.available
+    : venue ? connection.balances.find(b => b.asset === 'USDT')?.free ?? '0' : cash;
+  return option(entry, 'estimated', `${venue ? '現貨＋合約權益' : `1 USDT ＝ ${new Money(factor).toFixed(4)} USD`}；現貨 ${synced} 同步${state.skippedAssets === undefined ? '，不支援的幣種未計入'
+    : skipped?.unpriced ? `，${skipped.unpriced} 種資產沒有報價、未計入` : ''}`, usd(total), usd(wallet));
 }
 
 export const usable = (o: CapitalOption) => o.amount !== null && (o.status === 'verified' || o.status === 'estimated');

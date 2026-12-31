@@ -1,3 +1,4 @@
+import './b45-tw-pe.scenario';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';

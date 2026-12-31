@@ -37,6 +37,8 @@ export interface ValuationRecord {
 
 export interface ValuationDocument {
   version: 1;
+  /** New Taiwan files publish a definitive TTM choice once per market build. */
+  twTtmBasis?: 'published-v1';
   market: 'US' | 'TW';
   generatedAt: string;
   source: string;

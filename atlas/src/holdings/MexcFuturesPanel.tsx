@@ -1,7 +1,9 @@
+import type { ReactNode } from 'react';
 import type { MexcFutures } from '../../../supabase/functions/user-settings/mexcFuturesContract';
 import { mexcChartTarget, targetLabel, type HoldingChartTarget } from './chartTarget';
 import { Money, formatAmount } from './model';
 import { formatHoldingPrice, formatHoldingPnl } from './displayFormat';
+import type { MexcPosition } from './mexcPositions';
 import { formatDateTime, toneClass } from '../ui/format';
 import './mexcFutures.css';
 
@@ -26,6 +28,7 @@ export function MexcFuturesPanel({
   updatedAt,
   onOpen,
   chartTarget = pair => mexcChartTarget('futures', pair),
+  calculator,
 }: {
   futures?: MexcFutures;
   loading?: boolean;
@@ -33,19 +36,16 @@ export function MexcFuturesPanel({
   updatedAt?: string;
   onOpen?: (target: HoldingChartTarget | null) => void;
   chartTarget?: (pair: string) => HoldingChartTarget | null;
+  calculator?: (position: MexcPosition) => ReactNode;
 }) {
   return (
     <section className="mexc-futures" aria-label="合約部位">
       <header>
         <h4>合約部位</h4>
         <small>合約權益計入美股總計</small>
+        {updatedAt && <small data-testid="mexc-futures-time">合約資料時間 {formatDateTime(updatedAt)}</small>}
       </header>
       {loading && <p role="status">合約部位讀取中…</p>}
-      {updatedAt && (
-        <p className="holdings-muted" data-testid="mexc-futures-time">
-          合約資料時間 {formatDateTime(updatedAt)}
-        </p>
-      )}
       {failed && futures?.status !== 'unavailable' && (
         <p role="status">
           合約資料暫時無法讀取
@@ -73,6 +73,8 @@ export function MexcFuturesPanel({
             <div className="mexc-futures-positions">
               {futures.positions.map((p, index) => {
                 const target = chartTarget(p.symbol);
+                // Position value at the entry price; the margin is the part actually paid in.
+                const notional = p.size === null ? null : new Money(p.size).times(p.entryPrice).toString();
                 return (
                 <article
                   key={`${p.symbol}:${p.side}:${index}`}
@@ -95,6 +97,9 @@ export function MexcFuturesPanel({
                       <small>{p.unrealized === null ? '—' : futuresReturn(p.unrealized, p.margin)}</small>
                     </div>
                   </div>
+                  <p className="mexc-position-entry">
+                    進場金額 <b>{notional === null ? '—' : formatAmount(notional)}</b>，其中保證金 <b title={p.margin}>{formatAmount(p.margin)}</b> <small>USDT</small>
+                  </p>
                   <dl className="mexc-position-grid">
                     <div>
                       <dt>數量（{p.size === null ? '張' : p.symbol.slice(0, -5).replace(/(?!^)STOCK$/, '')}）</dt>
@@ -115,7 +120,8 @@ export function MexcFuturesPanel({
                   </dl>
                   <details className="mexc-position-more">
                     <summary>更多</summary>
-                    <p className="holdings-muted">原始精度：未實現盈虧 {p.unrealized ?? '—'} USDT · 保證金 {p.margin} USDT；下列價格保留完整精度。</p>
+                    {calculator?.(p)}
+                    <p className="holdings-muted">原始精度：未實現盈虧 {p.unrealized ?? '—'} USDT · 保證金 {p.margin} USDT</p>
                     <dl className="mexc-futures-values">
                       <div>
                         <dt>張數</dt>

@@ -7,12 +7,14 @@ foreign investors bought and sold (research/institutions) is ranked instead.
 """
 import json
 import re
+from datetime import date
 from itertools import pairwise
 
 from research_store import decode
 
 HORIZONS = (5, 21, 63)  # sessions; the same windows as r5 / r21 / r63 in universe.json
 TREND_STEP = 3
+STEADY_WEEKS = 13
 JUMP = 1.0  # percentage points a day may differ from the trades before it is not trading; ordinary days differ by under 0.5
 SYMBOL = re.compile(r"[0-9]{4,6}[A-Z]?\.(TW|TWO)")
 
@@ -69,15 +71,35 @@ def _change(series, sessions):
     return [round(window[-1] - window[0], 2), sum(b > a for a, b in steps), sum(b < a for a, b in steps)]
 
 
+def _week_ends(axis):
+    """Positions of the last session of each of the latest STEADY_WEEKS + 1 weeks; the running week ends today."""
+    ends = {date.fromisoformat(day).isocalendar()[:2]: at for at, day in enumerate(axis)}
+    return list(ends.values())[-STEADY_WEEKS - 1:]
+
+
+def _steady(series, ends):
+    """[percentage points over 13 weeks, R² of the weekly figures against a straight line]; None without 13 weeks of figures."""
+    points = [next((series[at] for at in range(end, max(end - 5, -1), -1) if series[at] is not None), None) for end in ends]
+    if len(points) <= STEADY_WEEKS or None in points:
+        return None
+    middle, mean = (len(points) - 1) / 2, sum(points) / len(points)
+    spread = sum((value - mean) ** 2 for value in points)
+    slope = sum((at - middle) * (value - mean) for at, value in enumerate(points))
+    line = slope ** 2 / (spread * sum((at - middle) ** 2 for at in range(len(points)))) if spread > 1e-9 else 0
+    return [round(points[-1] - points[0], 2), round(min(line, 1), 3)]
+
+
 def foreign_ranking(chips, trades):
     axes = chips["axes"]["foreign"]
+    ends = {market: _week_ends(axis) for market, axis in axes.items()}
     stocks = {}
     for symbol, stock in chips["stocks"].items():
         match = SYMBOL.fullmatch(symbol)
         foreign = stock.get("foreign") if isinstance(stock, dict) else None
         if not match or not isinstance(foreign, dict):
             continue
-        axis = axes["twse" if match[1] == "TW" else "tpex"]
+        market = "twse" if match[1] == "TW" else "tpex"
+        axis = axes[market]
         series = foreign.get("series")
         # A stock without today's figure (halted, delisted) has no change up to today to rank.
         if not isinstance(series, list) or len(series) != len(axis) or not _number(series[-1]):
@@ -87,6 +109,7 @@ def foreign_ranking(chips, trades):
         stocks[symbol] = {
             "pct": series[-1],
             "changes": [_change(traded, sessions) for sessions in HORIZONS],
+            "steady": _steady(traded, ends[market]),
             "trend": series[-HORIZONS[-1] - 1:][::-TREND_STEP][::-1],
         }
     if not stocks:

@@ -1,4 +1,5 @@
 import { CHART_PATTERN_LABELS, PATTERN_STAGE_LABELS, type PatternFilter } from '../../report/chartPatterns';
+import { FOREIGN_STEADY_LABEL } from '../../report/foreignRanking';
 import { INSIDER_CONDITION_LABELS } from '../../report/insiderBuys';
 import { formatMarketVolume, formatMarketVolumeDetail } from '../../ui/format';
 import { trendFlagUnavailable } from './availability';
@@ -94,6 +95,7 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
   if (state.dayVol != null) chips.push({ id: 'dayVol', key: 'dayVol', label: `最新日 K 成交量 ≥${formatMarketVolume(state.dayVol, market)}` });
   if (state.amt != null) chips.push({ id: 'amt', key: 'amt', label: `20 日均額 ≥${formatAmount(state.amt, market)}` });
   if (state.insider) chips.push({ id: 'insider', key: 'insider', label: INSIDER_CONDITION_LABELS[state.insider] });
+  if (state.fbuy) chips.push({ id: 'fbuy', key: 'fbuy', label: FOREIGN_STEADY_LABEL });
   if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：良好或未知' : '財報品質：排除有限' });
   if (state.fqeps) chips.push({ id: 'fqeps', key: 'fqeps', label: '排除近4季低信心 EPS' });
   for (const { key, title, chipSuffix } of VOLATILITY_FILTERS) {
@@ -147,7 +149,7 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
   else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol') next[id] = null;
   else if (id === 'amt' || id === 'dayVol' || id === 'fq' || id === 'kp') next[id] = null;
   else if (id === 'insider') next.insider = null;
-  else if (id === 'fqeps') next.fqeps = false;
+  else if (id === 'fqeps' || id === 'fbuy') next[id] = false;
   else if (id === 'mrev' || id === 'mrev3') next[id] = null;
   else if (id === 'accel') next.accel = false;
   else if (id === 'accelY') next.accelY = false;
