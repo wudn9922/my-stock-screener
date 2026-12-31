@@ -52,9 +52,9 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
   }
   if (chip.id === 'insider' && state.insider) {
     const status = insiderConditionStatus(context.insiderBuys, item, state.insider);
-    if (status === null) return state.insider === 'small' && item.profile?.marketCap == null ? '市值未提供' : 'SEC 內部人申報未確認';
+    if (status === null) return state.insider === 'small' && insiderConditionStatus(context.insiderBuys, item, 'buy') ? '市值或近半年漲跌未提供' : 'SEC 內部人申報未確認';
     if (state.insider === 'buy') return status ? '近 90 天有董事或主管買進' : '近 90 天沒有董事或主管買進';
-    if (state.insider === 'small') return insiderConditionStatus(context.insiderBuys, item, 'buy') ? `近 90 天有董事或主管買進，市值 ${number(item.profile!.marketCap! / 1e8, ' 億美元')}` : '近 90 天沒有董事或主管買進';
+    if (state.insider === 'small') return insiderConditionStatus(context.insiderBuys, item, 'buy') ? `近 90 天有董事或主管買進，市值 ${number(item.profile?.marketCap == null ? null : item.profile.marketCap / 1e8, ' 億美元')}，近半年 ${formatPercent(metrics?.r126)}` : '近 90 天沒有董事或主管買進';
     return status ? '近 30 天達集體買進' : '近 30 天未達集體買進';
   }
   if (chip.id === 'fbuy') return foreignSteadyPill(context.foreignRanking, item.symbol)?.title ?? '外資持股紀錄未滿 13 週';

@@ -2376,3 +2376,6 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 
 內部人篩選新增「小公司」（ib:3，市值 20 億美元以下），排行註明人數與金額不代表後續漲幅。
 請核對 insiderConditionStatus 對市值缺值回傳 null，以及沒有市值的名單會停用條件。獨立審查待完成。
+
+內部人「小公司」條件（ib:3）再加上近半年漲 10% 以上；大公司回測無效，不提供。
+請核對 insiderConditionStatus 對 r126 缺值回傳 null。獨立審查待完成。
