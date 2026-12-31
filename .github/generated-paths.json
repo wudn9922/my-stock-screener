@@ -1,6 +1,7 @@
 {
   "branch": "generated",
   "owners": {
+    "indexTurnover": ["docs/report/index-turnover/twse.json", "docs/report/index-turnover/tpex.json"],
     "adjustedEpsUs": ["docs/report/adjusted-eps/us.json", "docs/report/adjusted-eps/us-view.json", ".cache/adjusted-eps-us-state.json"],
     "nightlyMarketSlices": ["docs/report/nightly-market-slices.json"],
     "insiderBuysUs": ["docs/report/insider-buys-us.json", "docs/report/insider-buys-us-progress.json"],
