@@ -1,6 +1,6 @@
-import { fugleVolumeEvidence, isTwForecastSymbol, isForecastSymbol, yahooVolumeEvidence } from './volumeForecastFeed';
+import { fugleVolumeEvidence, isTwForecastSymbol, isTurnoverIndex, isForecastSymbol, yahooVolumeEvidence } from './volumeForecastFeed';
 import { usGridMinutes, usGridStart } from './usIntradayGrid';
-import { annotateRealtime, supportsTwRealtime, realtimeMeta } from './twRealtime';
+import { annotateRealtime, supportsTwIndexRealtime, supportsTwRealtime, realtimeMeta } from './twRealtime';
 import { indexZone } from './foreignIndex';
 import {
   filterBarsByRange,
@@ -223,11 +223,16 @@ export class EdgeYahooProvider implements MarketDataProvider {
    * including a previous refusal: grants can be revoked or added without a token change. */
   async getTwChartBars(symbol: string, tf: Timeframe, signal: AbortSignal): Promise<BarResult> {
     const normalized = normalizeSymbol(symbol);
-    if (!supportsTwRealtime(normalized, tf) || !isYahooTimeframe(tf)) throw new Error('即時台股不支援此商品或週期');
+    if (!(supportsTwRealtime(normalized, tf) || supportsTwIndexRealtime(normalized, tf)) || !isYahooTimeframe(tf)) throw new Error('即時台股不支援此商品或週期');
     this.assertConfigured();
     const token = await this.access.authorize();
     signal.throwIfAborted();
-    const entry = await this.download(normalized, tf, signal, false, true);
+    const entry = await this.download(normalized, tf, signal, false, true).catch(error => {
+      signal.throwIfAborted();
+      if (normalized !== '^TWII' || token !== this.access.token() || isMarketLoginRequired(error) || isMarketQuotaError(error)) throw error;
+      // Keep public delayed prices available without caching a private read or reusing its quantities.
+      return this.download(normalized, tf, signal);
+    });
     signal.throwIfAborted();
     if (token !== this.access.token()) throw new DOMException('Account changed', 'AbortError');
     return this.validated(normalized, () => annotateRealtime(
@@ -263,9 +268,9 @@ export class EdgeYahooProvider implements MarketDataProvider {
   }
 
   async getTwVolumeEvidence(symbol: string, signal: AbortSignal) {
-    if (!isTwForecastSymbol(symbol)) throw new Error('非支援的台股普通股。');
+    if (!isTwForecastSymbol(symbol) && !isTurnoverIndex(symbol)) throw new Error('非支援的台股普通股。');
     const url = new URL(this.proxyUrl);
-    url.searchParams.set('volumeProfile','fugle-5m-v1');
+    url.searchParams.set('volumeProfile', isTurnoverIndex(symbol) ? 'fugle-index-5m-v1' : 'fugle-5m-v1');
     url.searchParams.set('symbol',symbol);
     const raw = await this.volumePayload(url.href,signal,symbol);
     const packet = fugleVolumeEvidence(raw,symbol,Math.floor(this.now()/1000));
@@ -275,9 +280,9 @@ export class EdgeYahooProvider implements MarketDataProvider {
 
   /** Fresh grant only, no vendor candles/quotes. An open post-close panel must not outlive a grant. */
   async verifyTwVolumeAccess(symbol: string, signal: AbortSignal): Promise<void> {
-    if (!isTwForecastSymbol(symbol)) throw new VolumeAccessUnavailable();
+    if (!isTwForecastSymbol(symbol) && !isTurnoverIndex(symbol)) throw new VolumeAccessUnavailable();
     const url = new URL(this.proxyUrl);
-    url.searchParams.set('volumeProfile', 'fugle-5m-v1');
+    url.searchParams.set('volumeProfile', isTurnoverIndex(symbol) ? 'fugle-index-5m-v1' : 'fugle-5m-v1');
     url.searchParams.set('symbol', symbol);
     url.searchParams.set('accessOnly', '1');
     const raw = await this.volumePayload(url.href, signal, symbol);

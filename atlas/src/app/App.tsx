@@ -111,7 +111,7 @@ import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionD
 import { fullSessionVolume, sameTimeVolume, type SameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, TWII_SOURCE_VOLUME_NOTE, TWII_VOLUME_LABEL, withIntradayIndexVolume } from '../market-data/IntradayVolume';
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
-import { isForecastSymbol, isTwForecastSymbol } from '../market-data/volumeForecastFeed';
+import { isForecastSymbol, isTwForecastSymbol, isTurnoverIndex } from '../market-data/volumeForecastFeed';
 import { useStockVolumeForecast } from '../ui/useStockVolumeForecast';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
 import { SameTimeVolumeChip } from '../ui/SameTimeVolumeChip';
@@ -359,7 +359,8 @@ export function App({
       if (abort.signal.aborted || !engine.current) return;
       const prior = currentSeries ? liveState.current.result?.bars.at(-1) : undefined;
       const feedback = chartRefreshFeedback(symbol, tf, prior, refreshed);
-      if (!feedback.display) {
+      const privateIndex = isTurnoverIndex(symbol) && liveState.current.result?.realtime?.kind === 'fugle';
+      if (!feedback.display && !(privateIndex && refreshed.realtime?.kind !== 'fugle')) {
         setNotice(feedback.text);
         return;
       }
@@ -384,6 +385,10 @@ export function App({
         }
       }
     } catch (error) {
+      if (!abort.signal.aborted && isTurnoverIndex(symbol) && liveState.current.result?.realtime?.kind === 'fugle') {
+        setReloadToken(n => n + 1);
+        return;
+      }
       if (!abort.signal.aborted) setNotice(`${symbol} 更新失敗${currentSeries?.bars.length ? '，保留原有 K 線' : ''}。${error instanceof Error ? error.message : String(error)}`);
     } finally {
       if (refreshController.current === abort) {
@@ -772,6 +777,7 @@ export function App({
   const liveState = useRef({ result, tool, selected });
   liveState.current = { result, tool, selected };
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
+  const indexForecastActive = providerId === 'market' && isTurnoverIndex(symbol) && intradayVisible && symbolReady;
   const forecastStock = providerId === 'market' && !asset && !fund && isForecastSymbol(symbol);
   const showLegacyVolume = !unverifiedChartVolume && legacyVolumeFor(symbol, s.preferences, tf)
     && !activeIndicators.some(i => i.type === 'Volume');
@@ -782,11 +788,11 @@ export function App({
   // regular-lot channel: never send the mixed Yahoo/Fugle display history to the estimator.
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
     forecastStock ? forecastActive && !isTwForecastSymbol(symbol) && quoteAccess.status === 'ready'
-      : active && symbolReady && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume,
+      : active && symbolReady && providerId === 'market' && isLiveSymbol(symbol) && !isTurnoverIndex(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume,
     intradayVisible, forecastStock ? 'forecast' : 'legacy');
-  const { forecast: stockForecast, legacyTwRatio } = useStockVolumeForecast(symbol,providers[providerId],volumeBars,forecastActive,quoteAccess.status === 'ready',
+  const { forecast: stockForecast, legacyTwRatio } = useStockVolumeForecast(symbol,providers[providerId],volumeBars,forecastActive || indexForecastActive,quoteAccess.status === 'ready',
     taiwanQuote?.symbol === symbol ? taiwanQuote.quote : quote?.symbol === symbol && quote.provider === providerId ? quote.quote : null);
-  const showStockForecast = forecastStock && !legacyTwRatio;
+  const showStockForecast = forecastStock && !legacyTwRatio && stockForecast?.metric !== 'turnover';
   // Only the interactive forecast needs the compact 44px tab-row position; the old ratio is passive.
   const volumeInCompactTabs = mobile && !chartFocus.isFocused && !!onOpenFinancials && !isIndex && showStockForecast;
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
@@ -922,7 +928,16 @@ export function App({
         if (!closingKey || closingRead.current.get(key) === closingKey) return;
         closingRead.current.set(key, closingKey);
       }
-      const next = await readWorkspaceBars(provider, symbol, tf, abort.signal, visibleChart.current, true);
+      let next: BarResult;
+      try {
+        next = await readWorkspaceBars(provider, symbol, tf, abort.signal, visibleChart.current, true);
+      } catch (error) {
+        if (live && isTurnoverIndex(symbol) && liveState.current.result?.realtime?.kind === 'fugle') {
+          // A failed grant refresh cannot leave a previous private chart on screen.
+          setReloadToken(n => n + 1);
+        }
+        throw error;
+      }
       if (!live) return;
       apply(next);
       if (next.quote) setQuote({ symbol, provider: providerId, quote: next.quote });

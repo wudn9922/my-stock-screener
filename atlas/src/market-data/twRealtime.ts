@@ -10,6 +10,10 @@ export function supportsTwRealtime(symbol: string, timeframe: string) {
 }
 
 
+export function supportsTwIndexRealtime(symbol:string, timeframe:string) {
+  return (symbol === '^TWII' || symbol === '^TWOII') && isTaiwanNativeInterval(getMarketProfile(symbol),timeframe);
+}
+
 export function realtimeMeta(raw: unknown): Record<string, unknown> | undefined {
   return (raw as { chart?: { result?: { meta?: Record<string, unknown> }[] } })?.chart?.result?.[0]?.meta;
 }
@@ -46,7 +50,7 @@ export function annotateRealtime(result: BarResult, raw: unknown, symbol: string
 /** A capability of the open chart, not of background quote readers, alerts or screeners. */
 export function readWorkspaceBars(provider: MarketDataProvider, symbol: string, tf: Timeframe,
   signal: AbortSignal, visibleChart: boolean, refresh = false): Promise<BarResult> {
-  if (visibleChart && supportsTwRealtime(symbol, tf) && provider.getTwChartBars)
+  if (visibleChart && (supportsTwRealtime(symbol, tf) || supportsTwIndexRealtime(symbol, tf)) && provider.getTwChartBars)
     return provider.getTwChartBars(symbol, tf, signal);
   return refresh && provider.refreshBars ? provider.refreshBars(symbol, tf, signal) : provider.getBars(symbol, tf, undefined, signal);
 }

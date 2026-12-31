@@ -1,5 +1,5 @@
 import {
-  getMarketProfile, marketDateTime, sessionDate, type MarketProfile,
+  TAIWAN_INDEX_EXCHANGES, getMarketProfile, marketDateTime, sessionDate, type MarketProfile,
 } from './marketProfile.ts';
 import {
   MarketSpecialDayCalendar, specialDayLabel, STANDARD_SLOTS, type DayClassification,
@@ -10,7 +10,7 @@ export interface EstimatorMarketConfig {
   gamma: number;
   eta: number;
   earlyNoiseBefore: string;
-  /** TW in lots of 1,000 shares; US in shares. All inputs/outputs of the estimator are shares. */
+  /** TW in lots of 1,000 shares; US in shares. The share threshold never applies to turnover. */
   minMedianDailyVolume: number | null;
   minActiveBarRatio: number;
   enforceMinActiveBarRatio: boolean;
@@ -29,11 +29,12 @@ export const ESTIMATOR_CONFIG_BY_MARKET: Readonly<Record<EstimatorMarket, Readon
     minActiveBarRatio: 0.70, enforceMinActiveBarRatio: false },
 };
 
-export type VolumeSource = 'fugle-regular-lots' | 'yahoo-us-rth';
+export type VolumeSource = 'fugle-regular-lots' | 'yahoo-us-rth' | 'fugle-index-turnover';
+type Quantity = {metric: 'turnover'; unit: 'TWD'} | {metric?: never; unit?: never};
 /** One authorized, version-compatible series for one symbol/market. Native five-minute START
- * timestamps, volumes normalized to shares. Unknown values must remain null (not zero).
+ * timestamps, quantities in shares or explicitly tagged TWD. Unknown values must remain null (not zero).
  * An adapter must establish scope/units/finality before constructing this object: not a chart label. */
-export interface VolumeEvidence {
+export type VolumeEvidence = Quantity & {
   symbol: string;
   market: EstimatorMarket;
   source: VolumeSource;
@@ -48,6 +49,9 @@ export interface VolumeEvidence {
 export type VolumeForecastStatus = 'special_day_skipped' | 'post_close' | 'insufficient_liquidity' |
   'trading_halted_or_locked' | 'early_noise' | 'ok' | 'unavailable';
 export interface VolumeForecast {
+  /** Both are present only for index forecasts. Legacy share forecasts retain their exact shape. */
+  metric?: 'turnover';
+  unit?: 'TWD';
   status: VolumeForecastStatus;
   statusReason: string;
   date: string;
@@ -272,13 +276,16 @@ function clockText(minutes: number): string {
 export function forecastVolume(input: ForecastInput): VolumeForecast {
   const { day, symbol, now, evidence: e, options, profileCache } = input;
   const profile = getMarketProfile(symbol), market = profile.market, slots = STANDARD_SLOTS[market];
-  const output = emptyForecast(day);
+  const turnover = Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol);
+  const output: VolumeForecast = turnover
+    ? {...emptyForecast(day), metric:'turnover', unit:'TWD'} : emptyForecast(day);
   const finish = (status: VolumeForecastStatus, statusReason: string): VolumeForecast => ({ ...output, status, statusReason });
   if (!Number.isFinite(now) || now <= 0 || now > 253402300799 || day !== sessionDate(now, profile))
     return finish('unavailable', '交易日期與目前交易所時間不符。');
   const rules = new MarketSpecialDayCalendar(input.calendar, options);
   const sourceOK = !!e && !input.unavailableReason && e.symbol === symbol && e.market === market &&
-    e.source === (market === 'TW' ? 'fugle-regular-lots' : 'yahoo-us-rth') &&
+    (turnover ? market === 'TW' && e.source === 'fugle-index-turnover' && e.metric === 'turnover' && e.unit === 'TWD'
+      : e.metric === undefined && e.unit === undefined && e.source === (market === 'TW' ? 'fugle-regular-lots' : 'yahoo-us-rth')) &&
     Number.isFinite(e.asOf) && e.asOf > 0 && Number.isFinite(e.completedThrough) && e.completedThrough > 0;
   if (!sourceOK) profileCache?.clear();
   const closed = new Set(sourceOK ? e.closedSessions : []);
@@ -315,14 +322,14 @@ export function forecastVolume(input: ForecastInput): VolumeForecast {
   const config = { ...ESTIMATOR_CONFIG_BY_MARKET[market], ...options?.config };
   const lowDensity = activeBarRatio !== null && activeBarRatio < config.minActiveBarRatio;
   output.lowDensityWarning = lowDensity && !config.enforceMinActiveBarRatio;
-  const minShares = (config.minMedianDailyVolume ?? 0) * (market === 'TW' ? 1000 : 1);
+  const minShares = turnover ? 0 : (config.minMedianDailyVolume ?? 0) * (market === 'TW' ? 1000 : 1);
   const liquidityReason = history.validDays < MIN_DAYS ? '有效正常歷史不足 15 日（目前 ' + history.validDays + ' 日）。'
     : history.medianDailyVolume === null || history.medianDailyVolume < minShares
       ? '歷史正式盤成交量中位數低於 ' + config.minMedianDailyVolume + (market === 'TW' ? ' 張。' : ' 股。')
       : lowDensity && config.enforceMinActiveBarRatio ? '歷史有效成交密度低於 ' + (config.minActiveBarRatio * 100).toFixed(0) + '%。' : null;
   const haltReason = market === 'TW' ? '報價來源標記暫停交易或漲跌停鎖死。' : '報價來源標記暫停交易（LULD）。';
   if (!current) {
-    if (input.haltedOrLocked && now >= state.session.open && now < state.session.close && ref && !e.untrustedDates?.includes(day))
+    if (!turnover && input.haltedOrLocked && now >= state.session.open && now < state.session.close && ref && !e.untrustedDates?.includes(day))
       return liquidityReason ? finish('insufficient_liquidity', liquidityReason) : finish('trading_halted_or_locked', haltReason);
     return finish('unavailable', e.untrustedDates?.includes(day) ? '今日分時成交量待查，暫不估量。' :
       e.historyUnavailable ? historyIssue + '，也尚無可確認的今日累計量。' :
@@ -354,7 +361,7 @@ export function forecastVolume(input: ForecastInput): VolumeForecast {
   if (e.historyUnavailable) return finish('unavailable', historyIssue + '，只顯示已完成的今日累計量。');
   if (liquidityReason || history.medianDailyVolume === null)
     return finish('insufficient_liquidity', liquidityReason ?? '缺少歷史成交量。');
-  if (input.haltedOrLocked) return finish('trading_halted_or_locked', haltReason);
+  if (!turnover && input.haltedOrLocked) return finish('trading_halted_or_locked', haltReason);
   if (!ref) return finish('unavailable', '五個交易日內無可用基準，或前一正常日成交量未驗證。');
   const f = output.historicalProgressF;
   if (f === null) return finish('unavailable', '缺少有效的歷史累計進度。');

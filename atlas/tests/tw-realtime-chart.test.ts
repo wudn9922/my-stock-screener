@@ -32,6 +32,18 @@ function edge(getMeta: () => Record<string,unknown>) {
 }
 afterEach(() => vi.restoreAllMocks());
 describe('private Taiwan intraday chart capability', () => {
+  it.each(['^TWII','^TWOII'])('routes %s intraday through a separate private capability with no share volume cache',async symbol=>{
+    const {cached,fetcher}=edge(()=>({...real,symbol,instrumentType:'INDEX',atlasRealtimeVolumeUnit:undefined}));
+    const frames=await cached.getSymbolTimeframes!(symbol);
+    for (const tf of ['5m','15m','30m','1H'] as const) expect(frames).toContain(tf);
+    for (let i=0;i<2;i++) {
+      const chart=await readWorkspaceBars(cached,symbol,'5m',signal(),true);
+      expect(chart.realtime).toMatchObject({kind:'fugle',comparableShares:false});
+    }
+    const requests=fetcher.mock.calls.filter(([url])=>String(url).includes('twRealtime='));
+    expect(requests).toHaveLength(2);
+    expect(requests.every(([,init])=>init?.cache==='no-store')).toBe(true);
+  });
   it('requests only the visible eligible chart; alert/hidden/US/index/daily reads remain public', async () => {
     const p = {getBars:vi.fn(),refreshBars:vi.fn(),getTwChartBars:vi.fn()} as unknown as MarketDataProvider;
     for (const s of ['2330.TW','6488.TWO','0050.TW','00631L.TW','00982B.TWO'])

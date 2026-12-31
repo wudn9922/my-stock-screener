@@ -20,6 +20,11 @@ const panel = (f: Partial<VolumeForecast> = {}, symbol = '2330.TW') =>
   renderToStaticMarkup(<StockVolumeForecastPanel symbol={symbol} forecast={{...sample, ...f}} />);
 
 describe('native stock volume readouts', () => {
+  it('does not format a turnover forecast in either stock-only renderer', () => {
+    const money = {metric:'turnover',unit:'TWD',source:'fugle-index-turnover'} as const;
+    expect(chip(money)).toBe('');
+    expect(panel(money,'^TWOII')).toBe('');
+  });
   it('puts the predicted change (not either same-time ratio) on the chip and discloses both ratios and the cutoff', () => {
     expect(chip()).toContain('估量較昨 +21.6%');
     expect(chip()).not.toContain('1.35×');

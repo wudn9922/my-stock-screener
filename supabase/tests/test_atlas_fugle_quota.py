@@ -1,6 +1,7 @@
 """Offline PostgreSQL integration tests. Run directly with ATLAS_PG_BIN set."""
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 from pathlib import Path
 from threading import Barrier
 import unittest
@@ -109,6 +110,55 @@ class FugleSelfGrantTests(_PostgresFixture):
         self.assertEqual(self.run_sql(f"select secondary_key from {self.table}"), self.email_key)
         self.run_sql(f"set role service_role; delete from {self.table} where owner_key='{self.owner_key}'")
         self.assertEqual(self.run_sql(f"select count(*) from {self.table}"), "0")
+
+
+SQL = MIGRATION.with_name("atlas_fugle_index_cache.sql")
+TABLE = "atlas_private.fugle_index_cache"
+DAY = "(clock_timestamp() at time zone 'Asia/Taipei')::date"
+RPC = "select public.atlas_fugle_index_cache"
+
+
+class IndexCacheTests(_PostgresFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.run_sql(SQL.read_text())
+
+    def read(self, kind, extra=""):
+        query = f"{RPC}('IX0001','{kind}',{DAY}{extra})"
+        return json.loads(self.run_sql("set role service_role; " + query).splitlines()[-1])
+
+    def test_browser_cannot_read_or_reserve(self):
+        for role in ("anon", "authenticated"):
+            for query in (f"select * from {TABLE}", f"{RPC}('IX0001','live',{DAY})"):
+                self.assertIn("permission denied", self.run_sql(f"set role {role}; {query}", success=False))
+
+    def test_single_lease_per_channel_and_no_replay(self):
+        for kind in ("live", "history"):
+            start = Barrier(6)
+
+            def compete(_):
+                start.wait()
+                return self.read(kind)
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                results = list(pool.map(compete, range(6)))
+            tokens = [r["lease"] for r in results if "lease" in r]
+            self.assertEqual(len(tokens), 1)
+            self.assertEqual(results.count({"receipt": None}), 5)
+            commit = f""",'{tokens[0]}','{{"reason":"timeout"}}'"""
+            self.assertTrue(self.read(kind, commit))
+            self.assertFalse(self.read(kind, commit))
+            self.run_sql(SQL.read_text())
+            self.assertEqual(self.read(kind), {"receipt": {"reason": "timeout"}})
+            expiry = f"({DAY}+1)::timestamp at time zone 'Asia/Taipei'"
+            if kind == "live":
+                expiry = f"least({expiry},clock_timestamp()+interval '60 seconds')"
+            where = f"instrument='IX0001' and channel='{kind}'"
+            self.assertEqual(self.run_sql(f"select expires <= {expiry} from {TABLE} where {where}"), "t")
+            self.run_sql(f"update {TABLE} set expires='-infinity' where {where}")
+            self.assertIn("lease", self.read(kind))
+            self.assertFalse(self.read(kind, commit))
 
 
 if __name__ == "__main__":

@@ -283,6 +283,8 @@ function normalizeParsed(result: YahooChartResult | undefined, asOf: number, tim
   } else if (!indexZone(canonicalSymbol) && result.meta?.currency && result.meta.currency !== market.currency) {
     throw new Error('Only USD market data is supported');
   }
+  const indexIntraday = (canonicalSymbol === '^TWII' || canonicalSymbol === '^TWOII') &&
+    !!timeframe && ['5m','15m','30m','1H'].includes(timeframe);
   const lookup = usGridMinutes(timeframe) ? usStockSessions(result.meta, canonicalSymbol, market, calendar) : undefined;
   const byTime = new Map<number, Bar>();
   const missingVolumeAt = new Set<number>();
@@ -431,7 +433,7 @@ function normalizeParsed(result: YahooChartResult | undefined, asOf: number, tim
         && regular.end === regular.start + 210 * 60;
       if (time >= (early ? regular.end : closeAt)) continue;
     }
-    if (q.volume?.[i] == null) missingVolumeAt.add(time); else missingVolumeAt.delete(time);
+    if (q.volume?.[i] == null || indexIntraday && rawVolume === 0) missingVolumeAt.add(time); else missingVolumeAt.delete(time);
     if (rawVolume === 0) explicitlyZeroVolume.add(time); else explicitlyZeroVolume.delete(time);
     byTime.set(time, {
       time,
@@ -441,7 +443,7 @@ function normalizeParsed(result: YahooChartResult | undefined, asOf: number, tim
       close,
       volume,
       ...(rawVolume != null && suspectTimes.has(time) ? { volumeSuspect: true as const } : {}),
-      ...(rawVolume == null && (lookup || (conflictDates.size && conflictDates.has(calendarDate(time, market))))
+      ...(indexIntraday && !rawVolume || rawVolume == null && (lookup || (conflictDates.size && conflictDates.has(calendarDate(time, market))))
         ? { volumeUnknown: true as const } : {}),
     });
     sessionCloseEligibility.set(
