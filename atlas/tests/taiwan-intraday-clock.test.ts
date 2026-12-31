@@ -30,6 +30,11 @@ describe('Taiwan native intraday bars and delayed coverage', () => {
     expect(taiwanCandleCoverage(result,'5m',tw,unix('13:08:00'))).toContain('區間尚未結束');
     expect(taiwanCandleCoverage(result,'5m',tw,unix('13:30:47') + 86400)).not.toMatch(/距收盤|距現在/);
   });
+  it('warns about Yahoo’s delay only on the day itself, never over a finished day', () => {
+    const delayed = { ...result, realtime: { kind: 'yahoo', reason: 'legacy' } as const };
+    expect(taiwanCandleCoverage(delayed,'5m',tw,unix('13:30:47'))).toBe('Yahoo 延遲約 20 分（即時來源未啟用） · 最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');
+    expect(taiwanCandleCoverage(delayed,'5m',tw,unix('13:30:47') + 86400)).toBe('Yahoo · 最後 K 棒 12/07 13:05–13:10 台北');
+  });
   it.each(['2454.TW','2330.TW','6488.TWO'])('does not publish, floor or merge a quote snapshot into %s candles', stock => {
     const packet = raw(['12:05:00','12:06:48','12:09:59','12:10:00'], stock);
     const bars = normalizeYahooResponse(packet,unix('13:30:47'),'5m',stock);
