@@ -12,7 +12,10 @@ from unittest.mock import Mock, patch
 import pandas as pd
 
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
-sys.modules.setdefault("yfinance", types.ModuleType("yfinance"))
+try:
+    import yfinance  # noqa: F401  (a stub left in sys.modules would break later tests in this process)
+except ImportError:
+    sys.modules["yfinance"] = types.ModuleType("yfinance")
 import main  # noqa: E402
 import index_history  # noqa: E402
 import market_scan  # noqa: E402

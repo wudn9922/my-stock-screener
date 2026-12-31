@@ -1,6 +1,6 @@
 """Exercise Atlas drawing extraction, persisted confirmation, and both delivery paths."""
 import unittest
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import patch
 
 from breakout_alert import drawing_alerts as da
@@ -69,6 +69,63 @@ class DrawingProjectionTest(unittest.TestCase):
         self.assertIn(("箱頂", 110, da.DIRECTION_UP), alerts)
         self.assertIn(("箱底", 100, da.DIRECTION_DOWN), alerts)
         self.assertTrue(any("向上突破 箱頂" in m and "2330.TW" in m for m in self.notifier.messages))
+
+    def us_step(self, d, price, when, steps):
+        now = dt(when)
+        q = quote(price)
+        q.quoted_at = when
+        wl = da.build_watchlist([{"ticker": "KO", "drawings": [{**d, "symbol": "KO"}]}], now.timestamp())
+        return da.DrawingAlertEngine(self.store, self.notifier, dividend_steps=steps).process(
+            watchlist=wl, quotes={"KO": q},
+            due_decisions={"US": decision(now.date().isoformat())}, now=now,
+        )
+
+    us_days = [f"2026-{day}T14:30:00+00:00" for day in ("11-27", "11-30", "12-01", "12-02", "12-03")]
+
+    def test_us_trend_alert_uses_the_dividend_restored_line_shown_on_the_chart(self):
+        fri, mon, tue, wed, thu = self.us_days
+        d = drawing("trend", fri, 100, mon, 100)
+        calls = []
+
+        def steps(tickers, first_day):
+            calls.append((tickers, first_day))
+            return {"KO": [(date(2026, 11, 30), 0.9)]}
+
+        bars = tuple(stamp(t) for t in self.us_days)
+        with patch("breakout_alert.trend_levels.market_bars", return_value=(bars, {})):
+            # Restored corners are 90 and 100, so the shown line keeps rising: 110 on Tuesday, 120 on Wednesday.
+            self.assertEqual(self.us_step(d, 105, tue, steps)["baseline"], 1)
+            self.us_step(d, 115, wed, steps)
+            self.assertEqual(self.notifier.pushes, [])
+            self.us_step(d, 122, "2026-12-02T14:35:00+00:00", steps)
+            self.us_step(d, 122, "2026-12-02T14:40:00+00:00", steps)
+        self.assertEqual(calls[0], (["KO"], date(2026, 11, 27)))
+        self.assertEqual([(p["label"], round(p["level"], 6)) for p in self.notifier.pushes], [("趨勢線", 120)])
+
+    def test_us_box_edges_follow_their_restored_corners(self):
+        d = drawing("rectangle", self.us_days[0], 110, self.us_days[1], 100)
+        steps = lambda tickers, first_day: {"KO": [(date(2026, 11, 30), 0.95)]}
+        for price, minute in ((102, "30"), (106, "35"), (106, "40")):
+            self.us_step(d, price, f"2026-12-01T14:{minute}:00+00:00", steps)
+        self.assertEqual([(p["label"], round(p["level"], 6)) for p in self.notifier.pushes], [("箱頂", 104.5)])
+
+    def test_switching_to_restored_levels_is_not_a_crossing_but_an_ex_date_keeps_the_side(self):
+        d = drawing("rectangle", self.us_days[0], 110, self.us_days[1], 100)
+        self.us_step(d, 106, "2026-12-01T14:30:00+00:00", None)
+        ex = [(date(2026, 11, 30), 0.95)]
+        self.assertEqual(self.us_step(d, 106, "2026-12-01T14:35:00+00:00", lambda *_: {"KO": ex})["baseline"], 1)
+        later = [*ex, (date(2026, 12, 2), 0.99)]
+        summary = self.us_step(d, 90, "2026-12-02T14:30:00+00:00", lambda *_: {"KO": later})
+        self.assertEqual((summary.get("baseline", 0), summary["pending"]), (0, 2))
+
+    def test_unreadable_dividends_skip_shapes_but_not_price_levels(self):
+        def broken(*_args):
+            raise RuntimeError("down")
+
+        d = drawing("rectangle", self.us_days[0], 110, self.us_days[1], 100)
+        self.assertEqual(self.us_step(d, 105, self.us_days[2], broken), {"skipped": 2})
+        level = {**horizontal("h", 100), "points": d["points"][:1]}
+        self.assertEqual(self.us_step(level, 105, self.us_days[2], broken)["baseline"], 1)
 
     def test_dynamic_levels_confirm_across_a_friday_monday_bar_gap(self):
         bars = tuple(stamp(t) for t in (self.fri, self.mon, self.tue, self.wed, self.thu))

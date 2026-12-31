@@ -34,7 +34,8 @@ import {
 import { bindInspectionDetails, fitInspectionChips } from './InspectionDetails';
 import { indexVolumeShort, inspectionCorner, inspectionDate, inspectionVolume, renderInspectionHeader, setPhoneText } from './InspectionReadout';
 import { CompactMaAxis, type MaBadge } from './CompactMaAxis';
-import { restoreDividends } from './dividendView';
+import { dividendFactorAt, restoreDividends } from './dividendView';
+import { restoredDrawing, tradedDrawing } from './dividendDrawings';
 import { turnoverNote, turnoverTimeframe, withIndexTurnover, type IndexTurnoverView } from './indexTurnoverView';
 import { CorporateEventRail, locateCorporateEvents, type ChartAction } from './CorporateEventRail';
 import { captureViewRange, DEFAULT_RIGHT_BARS, latestViewRange, listedTailRange, restoreViewRange, type ViewRange } from './ChartPreferences';
@@ -147,6 +148,8 @@ export class ChartEngine {
   private corporateRail?: CorporateEventRail;
   /** Total-return candles for viewing only. The app, alerts and saved drawings keep the traded prices in `tradedResult`. */
   private dividendView = false;
+  private anchorFactor: ((time: number) => number) | null = null;
+  private shownById = new Map<string, { raw: Drawing; view: Drawing }>();
   private turnover: IndexTurnoverView | null = null;
   private dividendDaily: readonly Bar[] = [];
   private tradedResult: BarResult | null = null;
@@ -461,11 +464,13 @@ export class ChartEngine {
   }
   /** What the candles show: the traded prices, or the same bars with later cash dividends taken out. */
   private displayed(result: BarResult): BarResult {
+    this.anchorFactor = null;
     const turnover = this.shownTurnover;
     if (turnover) result = withIndexTurnover(result, turnover, this.timeframe);
     if (!this.dividendView) return result;
     const market = result.market ?? getMarketProfile(this.symbol);
     const bars = restoreDividends(result.bars, this.corporateActions, this.timeframe, market, this.dividendDaily);
+    this.anchorFactor = dividendFactorAt(result.bars, this.corporateActions, this.timeframe, market, this.dividendDaily);
     return bars === result.bars ? result : { ...result, bars };
   }
   private get shownTurnover(): IndexTurnoverView | null {
@@ -478,18 +483,33 @@ export class ChartEngine {
     this.redrawTraded();
   }
   private shownDrawings(drawings: readonly Drawing[]) {
-    // Saved anchors are traded prices; they would sit on the wrong candles here.
-    return this.dividendView ? [] : drawings.filter(d => drawingVisible(d, this.symbol, this.timeframe));
+    const visible = drawings.filter(d => drawingVisible(d, this.symbol, this.timeframe));
+    if (!this.anchorFactor) { this.shownById.clear(); return visible; }
+    const shown = visible.map(raw => ({ raw, view: this.shownDrawing(raw) }));
+    this.shownById = new Map(shown.map(pair => [pair.raw.id, pair]));
+    return shown.map(pair => pair.view);
   }
-  /** Switch the candles and their averages in place; the viewport and all saved data stay as they are. */
-  setDividendView(on: boolean, daily: readonly Bar[] = []) {
+  /** A saved drawing at the prices this chart shows. */
+  shownDrawing(drawing: Drawing): Drawing {
+    return restoredDrawing(drawing, this.anchorFactor);
+  }
+  private refreshDrawings() {
+    const machine = this.controller?.machine;
+    if (machine && !machine.gesture && !machine.placed.length) machine.drawings = this.shownDrawings(this.allDrawings);
+  }
+  /** Bars at the prices this chart shows, for readers outside the canvas. */
+  shownBars(result: BarResult): BarResult['bars'] {
+    return this.dividendView
+      ? restoreDividends(result.bars, this.corporateActions, this.timeframe, result.market ?? getMarketProfile(this.symbol), this.dividendDaily) : result.bars;
+  }
+  /** Switch the candles and their averages in place; the viewport and all saved data stay as they are.
+   * Without `daily`, the days already known for this chart stay. */
+  setDividendView(on: boolean, daily: readonly Bar[] = this.dividendDaily) {
     if (this.dividendView === on && this.dividendDaily === daily) return;
     this.dividendView = on;
     this.dividendDaily = daily;
     if (this.controller) {
       this.controller.cancel();
-      this.controller.machine.select(null);
-      this.controller.machine.drawings = this.shownDrawings(this.allDrawings);
     }
     this.redrawTraded();
     if (this.bars.length) this.candles.priceScale().applyOptions({ autoScale: true });
@@ -513,7 +533,8 @@ export class ChartEngine {
     calendar: SessionCalendar = 'regular',
     drawingPriceFormatter?: (price: number) => string,
   ) {
-    const contextChanged = this.symbol !== symbol || this.timeframe !== timeframe;
+    const sameSymbol = this.symbol === symbol;
+    const contextChanged = !sameSymbol || this.timeframe !== timeframe;
     if (contextChanged) {
       this.setListedFlowLayout(false);
       this.setPostPrice(this.symbol, null);
@@ -533,9 +554,9 @@ export class ChartEngine {
     this.indicators.clear();
     this.researchMarkers = [];
     this.eventMarkers = [];
-    // The same chart keeps its known dividends, so a refresh in the dividend view does not flash traded prices.
+    // The same symbol keeps its known dividends, so a refresh or another interval does not flash traded prices.
     if (contextChanged) {
-      this.corporateActions = [];
+      if (!sameSymbol) this.corporateActions = [];
       this.dividendDaily = [];
     }
     this.corporateRail?.set([]);
@@ -580,10 +601,9 @@ export class ChartEngine {
       transform,
       visible,
       (next, label) => {
-        if (this.dividendView) return;
         // Preserve any future timeframe-scoped objects not visible in this view.
         const hidden = this.allDrawings.filter((d) => !drawingVisible(d, symbol, timeframe));
-        this.callbacks.commit(symbol, [...hidden, ...next], label, timeframe);
+        this.callbacks.commit(symbol, [...hidden, ...next.map(d => tradedDrawing(d, this.anchorFactor, this.shownById.get(d.id)))], label, timeframe);
       },
       this.callbacks.selection,
       this.callbacks.defaults,
@@ -641,6 +661,7 @@ export class ChartEngine {
       ...this.mapper.futureWhitespace().map((b) => ({ time: b.time as UTCTimestamp })),
     ]);
     this.setLatestCandleLine(bars.at(-1));
+    this.refreshDrawings();
     this.syncVolumeData(bars);
     this.syncIndicators(this.indicatorInstances, bars, this.timeframe);
     this.loadedResult = result;
@@ -715,7 +736,7 @@ export class ChartEngine {
     const uncertainUsTail = !asset && state !== 'simulated' && market.market === 'US'
       && minutes !== undefined && usGridStart(lastTime, this.timeframe) !== lastTime;
     const lastLabel = uncertainUsTail ? `最後一筆（非 ${minutes} 分鐘格點，未確認為 K 棒）` : '最後 K 棒';
-    const dividendText = this.dividendView ? ' · 股利已還原（僅供檢視）' : '';
+    const dividendText = this.dividendView ? ' · 股利已還原' : '';
     this.sourceLabel.textContent = `${asset || (twInterval && !result.quote) ? '' : `${status} · `}${provenance} · ${asset?.unit ?? unit ?? market.currency} · ${sessionText}${intraday && !twInterval ? '（台北時間）' : ''} · ${status.startsWith('已收盤') ? (status.includes('尚待收盤價') ? '最近報價' : '收盤價') : stateText} · ${cacheText} · ${basisText}${dividendText} · 取得 ${result.asOf ? time(result.asOf) : '—'} · ${lastLabel} ${lastCandle}`;
     const observation = result.intradayQuoteObservation;
     if (observation && usGridStart(observation.time, this.timeframe) === lastTime) {
@@ -934,7 +955,10 @@ export class ChartEngine {
   setCorporateEvents(events: readonly ChartAction[]) {
     const changed = this.corporateActions !== events;
     this.corporateActions = events;
-    if (changed && this.dividendView) this.redrawTraded();
+    if (changed && this.dividendView) {
+      this.controller?.cancel();
+      this.redrawTraded();
+    }
     if (!events.length && !this.corporateRail) return;
     this.corporateRail ??= new CorporateEventRail(this.chart, this.host, () => this.compactScale());
     this.corporateRail.set(locateCorporateEvents(events, this.bars, this.timeframe, getMarketProfile(this.symbol)));

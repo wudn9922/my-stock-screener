@@ -31,9 +31,33 @@ function steps(bars: readonly Bar[], cash: ReadonlyMap<string, number>, market: 
 const factorBefore = (list: readonly Step[], date: string) =>
   list.reduce((product, step) => step.date > date ? product * step.factor : product, 1);
 
+/** Every ex-date's factor for these bars; the same dates give the same factors on a day, week or month chart. */
+function dividendSteps(bars: readonly Bar[], cash: ReadonlyMap<string, number>, timeframe: Timeframe, market: MarketProfile, daily: readonly Bar[]) {
+  if (timeframe !== '1W' && timeframe !== '1M') return { list: steps(bars, cash, market), exact: [] as Step[] };
+  const period = (time: number) => calendarPeriodStart(time, timeframe, market);
+  const exact = steps(daily, cash, market);
+  const known = new Set(exact.map(step => step.date));
+  // Older than the daily history: the previous week's or month's close is the nearest price before the ex-date.
+  const approximate = [...cash].flatMap(([date, amount]) => {
+    if (known.has(date)) return [];
+    const start = period(Date.parse(date + 'T12:00:00Z') / 1000);
+    const index = bars.findIndex(bar => period(bar.time) >= start);
+    const before = index > 0 ? bars[index - 1]!.close : 0;
+    return before > amount ? [{ date, factor: 1 - amount / before }] : [];
+  });
+  return { list: [...exact, ...approximate], exact };
+}
+
+/** What a traded price at a given time is multiplied by in the restored view; null when nothing changes. */
+export function dividendFactorAt(bars: readonly Bar[], actions: readonly ChartAction[], timeframe: Timeframe,
+  market: MarketProfile, daily: readonly Bar[] = []): ((time: number) => number) | null {
+  const { list } = dividendSteps(bars, cashByDate(actions, market), timeframe, market, daily);
+  return list.length ? time => factorBefore(list, calendarDate(time, market)) : null;
+}
+
 /**
  * Display-only total-return candles: the latest bar keeps its traded price and earlier bars are lowered by
- * each later cash dividend, as TradingView does. Bar times, count and volumes never change, so the viewport,
+ * each later cash dividend, as Futu and TradingView do. Bar times, count and volumes never change, so the viewport,
  * the volume pane and every aligned pane stay in place. A week or month that contains an ex-date is rebuilt
  * from its daily bars; without them only the days after the ex-date's period open are exact.
  */
@@ -42,22 +66,12 @@ export function restoreDividends(
 ): Bar[] {
   const cash = cashByDate(actions, market);
   if (!cash.size || !bars.length) return bars;
+  const { list, exact } = dividendSteps(bars, cash, timeframe, market, daily);
   if (timeframe !== '1W' && timeframe !== '1M') {
-    const list = steps(bars, cash, market);
     return list.length ? bars.map(bar => scaled(bar, factorBefore(list, calendarDate(bar.time, market)))) : bars;
   }
   const period = (time: number) => calendarPeriodStart(time, timeframe, market);
   const periodOf = new Map([...cash.keys()].map(date => [date, period(Date.parse(date + 'T12:00:00Z') / 1000)]));
-  const exact = steps(daily, cash, market);
-  const known = new Set(exact.map(step => step.date));
-  // Older than the daily history: the previous week's or month's close is the nearest price before the ex-date.
-  const approximate = [...cash].flatMap(([date, amount]) => {
-    if (known.has(date)) return [];
-    const index = bars.findIndex(bar => period(bar.time) >= periodOf.get(date)!);
-    const before = index > 0 ? bars[index - 1]!.close : 0;
-    return before > amount ? [{ date, factor: 1 - amount / before }] : [];
-  });
-  const list = [...exact, ...approximate];
   if (!list.length) return bars;
   const inside = new Set(exact.map(step => periodOf.get(step.date)!));
   const days = new Map<number, Bar[]>();
