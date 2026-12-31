@@ -288,6 +288,11 @@ def prose(text, base, issuer, currency):
             limit = declaration.end()
             if own_class := ANNOUNCED_CLASSES.match(span, limit):
                 limit = own_class.end()
+            # A following qualifier can change the security or make the cash
+            # conditional. Recognize the complete sentence, not just its prefix.
+            tail = span[limit:].lstrip()
+            if tail and not re.match(r"^[.!?](?:\s|$)|^•", tail):
+                continue
             span = span[:limit]
             payable = PAY.search(span)
             if not payable or not (paid_on := iso(payable[1])) or paid_on < base["accepted"][:10]:

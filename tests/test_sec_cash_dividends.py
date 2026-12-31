@@ -442,6 +442,21 @@ class AnnouncementRecall(unittest.TestCase):
         (row,) = self.parse("GOOGL", text.replace("per share", "per ADS"), "20240723160154")
         self.assertFalse(row["matched"])
 
+    def test_announced_amount_must_not_ignore_a_trailing_qualifier(self):
+        text = (
+            "The company announced a cash dividend of $0.20 per share that will be paid on September 16, 2024, "
+            "to stockholders of record as of September 9, 2024"
+        )
+        self.assertEqual(self.parse("MS", text + ".", "20240723160154")[0]["amount"], "0.2")
+        for tail in (
+            " on Series A Preferred Stock.",
+            ", subject to board approval.",
+            ", if the pending transaction closes.",
+            " at an annualized rate.",
+        ):
+            with self.subTest(tail=tail):
+                self.assertFalse(self.parse("MS", text + tail, "20240723160154"))
+
     def test_may_date_does_not_make_payment_hypothetical(self):
         # MS 0000895421-24-000315, EX-99.1; May is a month, not a modal.
         text = (
