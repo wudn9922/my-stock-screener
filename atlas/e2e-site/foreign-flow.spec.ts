@@ -1257,8 +1257,10 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
     const ctx = CanvasRenderingContext2D.prototype;
     const fill = ctx.fillText, arc = ctx.arc;
     ctx.fillText = function (text, ...args) {
-      if (this.canvas.closest('td:is(:first-child, :nth-child(3))') && /^[\d,.-]+$/.test(text)) {
-        this.canvas.dataset.tickLabels = ((this.canvas.dataset.tickLabels ?? '') + ' ' + text).slice(-500);
+      if (this.canvas.closest('td:is(:first-child, :nth-child(3))') && /^-?[\d,]+(?:\.\d+)?(?: (?:萬)?張)?$/.test(text)) {
+        // Capture each numeric label, including a missing unit so the assertions below can reject it.
+        const labels: string[] = JSON.parse(this.canvas.dataset.tickLabels ?? '[]');
+        this.canvas.dataset.tickLabels = JSON.stringify([...labels.slice(-49), text]);
       }
       fill.call(this, text, ...args);
     };
@@ -1311,16 +1313,28 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
     await settleLayout(page);
     await expectForeignChartAboveDock(page);
     const axis = pane.locator('td:nth-child(3) canvas[data-tick-labels]').first();
-    await expect(axis).toHaveAttribute('data-tick-labels', /\d,\d{3}/);
-    expect(await axis.getAttribute('data-tick-labels')).not.toMatch(/[.-]/);
+    await expect(axis).toHaveAttribute('data-tick-labels', /\d+ 萬張/);
     const left = pane.locator('td:first-child canvas[data-tick-labels]').first();
-    await expect(left).toHaveAttribute('data-tick-labels', /(?:^| )-\d{1,3}(?:,\d{3})+(?= |$)/);
+    await expect(left).toHaveAttribute('data-tick-labels', /-\d{1,3}(?:,\d{3})+ 張/);
+    const readLots = async (canvas: typeof axis) => {
+      const labels: string[] = JSON.parse((await canvas.getAttribute('data-tick-labels'))!);
+      return labels.map(label => {
+        // The right axis abbreviates large holdings, but still represents only whole board lots.
+        expect(label).toMatch(/^-?\d{1,3}(?:,\d{3})*(?: 張|(?:\.\d{1,4})? 萬張)$/);
+        const lots = Number.parseFloat(label.replaceAll(',', '')) * (label.endsWith('萬張') ? 10000 : 1);
+        expect(lots).toBeCloseTo(Math.round(lots), 8);
+        return { label, lots };
+      });
+    };
+    const holding = await readLots(axis);
+    expect(holding.every(({ lots }) => lots >= 0)).toBe(true);
+    expect(holding.some(({ label, lots }) => label.endsWith('萬張') && lots >= 10000)).toBe(true);
+    expect((await readLots(left)).some(({ lots }) => lots <= -1000)).toBe(true);
     const credit = page.getByTestId('chart').locator('#tv-attr-logo');
     await expect(credit).toBeVisible();
     await expect(credit).toHaveAttribute('href', /^https:\/\/www\.tradingview\.com\//);
     const plot = (await pane.locator('td:nth-child(2)').boundingBox())!;
     expect((await credit.boundingBox())!.x).toBeGreaterThanOrEqual(plot.x + plot.width);
-    expect(await left.getAttribute('data-tick-labels')).not.toContain('.');
     const markers = pane.locator('td:nth-child(2) canvas[data-point-y]').first();
     await expect(markers).toHaveAttribute('data-point-y', / \S+ \S+ \S+$/);
     const y = (await markers.getAttribute('data-point-y'))!.trim().split(' ').slice(-3).map(Number);

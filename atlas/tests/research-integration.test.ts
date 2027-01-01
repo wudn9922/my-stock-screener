@@ -20,19 +20,8 @@ describe('comparison and rotation evidence', () => {
       { symbol: 'MSFT', profile: { industry: 'Software', sector: 'Technology', marketCap: 90 } },
       { symbol: 'DELL', profile: { industry: 'Hardware', sector: 'Technology', marketCap: 80 } },
     ] as GroupItem[];
-    expect(industryPeers('AAPL', rows).peers.map((row) => row.symbol)).toEqual(['DELL']);
-    expect(industryPeers('UNKNOWN', rows).peers).toEqual([]);
-  });
-  it('selects the foundry peers from the published Taiwan themes and fills only missing slots by industry', () => {
-    // The 2026/12/31 published 晶圓代工 basket; unlike the separate memory basket it excludes 2408.
-    const themes = [{ name: '晶圓代工', constituents: ['2330.TW', '2303.TW', '5347.TWO', '6770.TW', '3707.TWO', '2342.TW']
-      .map(symbol => ({ symbol })) }];
-    const rows = ['2330.TW', '2408.TW', '2303.TW', '5347.TWO', '6770.TW', '3707.TWO', '2454.TW']
-      .map((symbol, index) => ({ symbol, profile: { industry: '半導體業', marketCap: 100 - index } })) as GroupItem[];
-    const select = (items: GroupItem[]) => industryPeers('2330.TW', items, themes).peers.map(row => row.symbol);
-    expect(select(rows)).toEqual(['2303.TW', '5347.TWO', '6770.TW', '3707.TWO']);
-    expect(select(rows.filter(row => !['6770.TW', '3707.TWO'].includes(row.symbol))))
-      .toEqual(['2303.TW', '5347.TWO', '2408.TW', '2454.TW']);
+    expect(industryPeers('AAPL', rows).map((row) => row.symbol)).toEqual(['DELL']);
+    expect(industryPeers('UNKNOWN', rows)).toEqual([]);
   });
   it('retains quarter ends and leaves bank-inapplicable metrics blank', () => {
     const result = parseFinancials(JSON.parse(readFileSync(new URL('./fixtures/financials/bank.json', import.meta.url), 'utf8')));

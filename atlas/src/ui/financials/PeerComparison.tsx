@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { FinancialNote } from './FinancialNote';
 import { loadFinancials, type FinancialHistory, type FinancialsLoadResult, type PeriodKind } from '../../fundamentals/FinancialHistory';
 import { MAX_PEERS, industryPeers, peerFigures, peerExclusion, metricExclusion, PEER_COLUMNS, selectedPeerMedians } from '../../fundamentals/peerComparison';
-import { loadThemes } from '../../report/themes';
 import { loadUniverse } from '../../report/universe';
 import type { PageProps } from '../../pages/pageProps';
 import { SymbolSearch } from '../SymbolSearch';
@@ -22,20 +21,17 @@ export function PeerComparison({
   const [symbols, setSymbols] = useState<string[]>([]);
   const [results, setResults] = useState<Record<string, FinancialsLoadResult>>({});
   const [discovered, setDiscovered] = useState(false);
-  const [limitHit, setLimitHit] = useState(false);
   const [note, setNote] = useState('展開後依全市場產業分類尋找同業，也可自行加入股票。');
   useEffect(() => {
     if (!open) return;
     let active = true;
-    void Promise.all([loadUniverse(), loadThemes(false, history.market === 'TW' ? 'tw' : 'us')]).then(([result, themes]) => {
+    void loadUniverse().then((result) => {
       if (!active) return;
-      const { peers, basis } = industryPeers(history.symbol,
-        result.status === 'ok' ? result.universe.markets[history.market]?.items ?? [] : [],
-        themes.status === 'ok' ? themes.data.themes : []);
+      const peers = result.status === 'ok' ? industryPeers(history.symbol, result.universe.markets[history.market]?.items ?? []) : [];
       setSymbols((previous) => (previous.length ? previous : peers.map((item) => item.symbol)));
       setDiscovered(true);
       setNote(
-        peers.length ? `預設同業${basis}，可自行更換。` : '沒有可用的同產業分類，請自行選擇比較對象。',
+        peers.length ? '預設依市值選取同產業公司，未篩選財報期間。' : '沒有可用的同產業分類，請自行選擇比較對象。',
       );
     });
     return () => {
@@ -74,18 +70,21 @@ export function PeerComparison({
       {open && (
         <div className="research-disclosure-body">
           <p className="muted">{note}</p>
-          <SymbolSearch
-            mode="dropdown"
-            localSymbols={[]}
-            onSelect={({ symbol }) => {
-              if (symbol === history.symbol || symbols.includes(symbol)) return;
-              if (symbols.length >= MAX_PEERS) { setLimitHit(true); return; }
-              setLimitHit(false);
-              setSymbols(previous => [...previous, symbol]);
-            }}
-          />
-          {limitHit && <p role="status">已選滿 {MAX_PEERS} 家，請先在表格右側移除一家，再搜尋加入其他同業。</p>}
-          {excluded.length > 0 && <p className="muted">目前未納入中位數：{excluded.map(({ symbol }) => displayTicker(symbol)).join('、')}。</p>}
+          {symbols.length >= MAX_PEERS ? (
+            <p role="status">
+              已選滿 {MAX_PEERS} 家，請先在表格右側移除一家，再搜尋加入其他同業。
+              {excluded.length > 0 && <> 目前未納入中位數：{excluded.map(({ symbol }) => displayTicker(symbol)).join('、')}。</>}
+            </p>
+          ) : (
+            <SymbolSearch
+              mode="dropdown"
+              localSymbols={[]}
+              onSelect={(result) => {
+                if (result.symbol !== history.symbol)
+                  setSymbols((previous) => (previous.includes(result.symbol) ? previous : [...previous, result.symbol].slice(0, MAX_PEERS)));
+              }}
+            />
+          )}
           <div className="research-table-scroll">
             <table className="research-table" aria-label="同業財報比較">
               <thead>
@@ -134,7 +133,7 @@ export function PeerComparison({
                           type="button"
                           className="text-button"
                           aria-label={`移除比較 ${symbol}`}
-                          onClick={() => { setLimitHit(false); setSymbols(previous => previous.filter(entry => entry !== symbol)); }}
+                          onClick={() => setSymbols((previous) => previous.filter((entry) => entry !== symbol))}
                         >
                           移除
                         </button>

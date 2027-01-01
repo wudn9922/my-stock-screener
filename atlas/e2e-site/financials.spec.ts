@@ -1744,13 +1744,9 @@ test.describe('financial peer comparison', () => {
     releaseLast();
     const peers = page.locator('.fin-peers');
     const limit = peers.getByText(/已選滿 4 家，請先在表格右側移除一家/);
-    await expect(limit).toHaveCount(0);
-    await expect(peers).toContainText('目前未納入中位數：DDD。');
-    const search = peers.getByRole('combobox');
-    await search.fill('NVDA');
-    await peers.getByRole('option', { name: /NVDA/ }).first().click();
     await expect(limit).toBeVisible();
-    await expect(table.getByRole('button', { name: 'NVDA', exact: true })).toHaveCount(0);
+    await expect(limit).toContainText('目前未納入中位數：DDD。');
+    await expect(peers.getByRole('combobox')).toHaveCount(0);
     const excluded = table.getByRole('row', { name: /DDD.*2025-08-02/ });
     await expect(excluded).toContainText('報表日期 2025-09-27');
     await expect(excluded).toContainText('不納入：沒有期末日相差 14 天內的資料');

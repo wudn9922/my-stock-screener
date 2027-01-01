@@ -1,6 +1,8 @@
 import type { CanvasRenderingTarget2D } from 'fancy-canvas';
 import type { AutoscaleInfoProvider, IPanePrimitive, IPanePrimitivePaneView, IPrimitivePaneRenderer, PaneAttachedParameter } from 'lightweight-charts';
 import { palette } from '../app/palette';
+import { compactAxisCount } from './format';
+import { isCompactForeignFlow } from './mobileForeignFlow';
 import { AXIS_FONT_FAMILY, axisFontSize } from '../chart/AxisAppearance';
 
 export type LegendPart = { text: string; color: string; swatch?: string; date?: string; isDataDate?: boolean;
@@ -55,14 +57,6 @@ export const toLots = (shares: number) => shares / lot;
 export const formatSignedLots = (shares: number) => signed.format(Math.round(toLots(shares)) || 0) + ' 張';
 export const formatLots = (shares: number | null) =>
   shares === null || !Number.isFinite(shares) ? '—' : plain.format(Math.round(toLots(shares)) || 0) + ' 張';
-const tenThousand = 10_000;
-const overviewLots = new Intl.NumberFormat('zh-TW', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const axisLots = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 1 });
-const preciseAxisLots = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 4 });
-// A holding is stored in shares; the series/axis already uses lots. Only shorten the legend;
-// the expandable detail retains its original lot precision, including small day-to-day changes.
-export const holdingLegendLots = (shares: number) => Math.abs(toLots(shares)) >= tenThousand
-  ? overviewLots.format(toLots(shares) / tenThousand) + ' 萬張' : formatLots(shares);
 // An unpublished latest candle may borrow a dated readout, never a new series point.
 // Explicit crosshair selections (including missing days) always stay exact.
 export function datedFlow(point?: { date: string; value: number }) {
@@ -70,10 +64,8 @@ export function datedFlow(point?: { date: string; value: number }) {
 }
 
 /** Axis labels for series already plotted in lots. */
-export const lotAxisFormat = { type: 'custom' as const, minMove: 1, formatter: (value: number) => {
-  const lots = Math.round(value) || 0;
-  return Math.abs(lots) >= tenThousand ? axisLots.format(lots / tenThousand) + ' 萬張' : plain.format(lots) + ' 張';
-} };
+export const lotAxisFormat = { type: 'custom' as const, minMove: 1, formatter: (value: number) =>
+  isCompactForeignFlow() ? compactAxisCount(Math.round(value) || 0) : plain.format(Math.round(value) || 0) };
 
 /** An axis spans the whole pane, so it would also number the other series' band. Blank those labels.
  * A band can be too short to hold a tick: then its nearest one stays, never a negative holding. */
@@ -85,11 +77,7 @@ export function bandAxisFormat(shown: readonly Shown[], holding: boolean) {
       const slack = Math.max(0, max - min) * 0.1;
       const away = (value: number) => holding && value < 0 ? Infinity : Math.max(0, min - value, value - max);
       const nearest = Math.min(...values.map(away));
-      const visible = values.filter(value => away(value) <= Math.max(slack, nearest) && away(value) < Infinity);
-      const labels = visible.map(formatter);
-      const collide = new Set(labels).size < labels.length;
-      return values.map(value => !visible.includes(value) ? '' : collide && Math.abs(value) >= tenThousand
-        ? preciseAxisLots.format(Math.round(value) / tenThousand) + ' 萬張' : formatter(value));
+      return values.map(value => away(value) <= Math.max(slack, nearest) && away(value) < Infinity ? formatter(value) : '');
     } };
 }
 

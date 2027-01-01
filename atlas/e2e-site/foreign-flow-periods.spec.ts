@@ -116,7 +116,7 @@ async function fixtures(page: Page, symbol: string, reported: string[]) {
 }
 
 const lots = (net: number) => new Intl.NumberFormat('zh-TW', { signDisplay: 'exceptZero' }).format(net / 1000) + ' 張';
-const plain = (count: number) => (count / 10_000_000).toFixed(1) + ' 萬張';
+const plain = (count: number) => new Intl.NumberFormat('en-US').format(count / 1000) + ' 張';
 
 for (const symbol of ['2330.TW', '1240.TWO']) {
   test(`${symbol}: weekly and monthly charts add up foreign flow and show the P/E, and daily is unchanged`, async ({ page }, info) => {
@@ -219,7 +219,7 @@ test('2382.TW: the foreign holding legend stays readable above the series', asyn
   await fixtures(page, symbol, sessions.filter(d => d >= '2025-12-24' && d <= lastReport));
   await page.goto('./?page=chart&symbol=2382.TW&tf=1D');
   const readout = page.getByRole('region', { name: '外資買賣超' }).locator('.foreign-pane-readout');
-  await expect(readout).toContainText('持股 84.5 萬張（20.56%）');
+  await expect(readout).toContainText('持股 844,915 張（20.56%）');
   await settleLayout(page);
   if (page.viewportSize()!.width <= 480) {
     // Inspect the real composite canvas: neither a DOM-only label nor a translucent
