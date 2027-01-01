@@ -102,6 +102,20 @@ it('reprojects axis badges on scaling and removes an out-of-range price without 
   expect(p.priceAxisViews()).toHaveLength(0);
 });
 
+it.each(['WNW', '2330.TW', '6221.TWO', '^R123'])(
+  'formats the main series ticks for %s without resizing any pane', symbol => {
+    const applyOptions = vi.fn();
+    const engine = Object.assign(Object.create(ChartEngine.prototype), { symbol, candles: { applyOptions },
+      crosshairTicks: new CrosshairTickMask(() => null, () => 12), renderHeader: vi.fn() });
+    engine.setPricePrecision(2);
+    const [{ priceFormat }] = applyOptions.mock.calls[0]!;
+    // Research price charts can represent signed quantities (e.g. oil futures).
+    const negatives = symbol.startsWith('^') ? ['-1', '-0.5'] : ['', ''];
+    expect(priceFormat.tickmarksFormatter([-1, -0.5, 0, 0.5, 2150])).toEqual([...negatives, '0', '0.5', '2,150']);
+    expect(priceFormat.formatter(0.5)).toBe('0.50');
+  },
+);
+
 it('suppresses only overlapping background tick text and does not rebuild on every cursor move', () => {
   const mask = new CrosshairTickMask(p => p, () => 12);
   const points = [20, 60, 100];

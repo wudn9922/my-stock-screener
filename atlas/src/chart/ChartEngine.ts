@@ -66,7 +66,7 @@ import type { StrategyResult } from '../strategy';
 import type { FilingEvent } from '../events/FilingEvents';
 import { coloredVolume, setVolumeColors, volumeSma } from '../indicators/Volume';
 import { averageTrueRange } from '../indicators/AverageTrueRange';
-import { calendarDate, getMarketProfile, isPublishedIndex, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
+import { calendarDate, getMarketProfile, isPublishedIndex, TAIWAN_INDEX_EXCHANGES, TAIWAN_SYMBOL_REGEX, US_SYMBOL_REGEX, type MarketProfile } from '../market-data/MarketProfile';
 import { chartReadoutSession } from '../ui/foreignSessionSelection';
 import { PressInspectionGate } from './PressInspection';
 import { PinnedCrosshairTouch, type PinSpot } from './PinnedCrosshair';
@@ -343,6 +343,8 @@ export class ChartEngine {
         return digits !== null ? formatPrice(value, digits) : (formatter ?? price.format)(value);
       },
       tickmarksFormatter: (values: readonly number[]) => this.crosshairTicks.format(values, value => {
+        // Pane margins can extend below zero. Hide impossible stock-price ticks without moving the volume overlay.
+        if (value < 0 && (US_SYMBOL_REGEX.test(this.symbol) || TAIWAN_SYMBOL_REGEX.test(this.symbol))) return '';
         // Suppress the whole tick, rather than painting over half its text.
         const y = this.compactScale() ? this.candles.priceToCoordinate(value) : null;
         return y !== null && this.nearLatestAxis(y) ? '' : compactAxisPrice((formatter ?? price.format)(value));
