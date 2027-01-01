@@ -85,7 +85,7 @@ export function Provenance({
         </a>{" "}
         · 資料日 {formatDates(data.asOf ?? "未確認")}
         <br />
-        擷取 {formatDates(data.fetchedAt ?? "原快取未提供")} · 發布{" "}
+        擷取 {formatDates(data.fetchedAt ?? "來源沒有提供")} · 發布{" "}
         {formatDates(data.publishedAt ?? "來源未提供")}
         {data.missingReason && (
           <>

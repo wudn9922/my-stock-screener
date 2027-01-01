@@ -214,7 +214,7 @@ test('C9: 0050 keeps public T86 and official notices without loading company fin
   expect(requests).toEqual([]);
   await page.getByTestId('stock-tab-chips').click();
   const institutions = page.getByRole('region', { name: '籌碼', exact: true }).getByRole('region', { name: '法人買賣超', exact: true });
-  await expect(institutions.getByText('資料日買進', { exact: true })).toBeVisible();
+  await expect(institutions.getByText('10/08 買進', { exact: true })).toBeVisible();
   // The legacy payload still has the removed metric, but no slot or wording is rendered.
   await expect(institutions.getByText(/連續買超|連續賣超/)).toHaveCount(0);
   await expect(institutions.locator('.research-stats > div')).toHaveCount(8);

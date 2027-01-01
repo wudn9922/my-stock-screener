@@ -68,7 +68,7 @@ export function ConservativePeCard({ history }: { history: FinancialHistory }) {
       {eligibility.longTerm
         ? <p>適用：最近 {eligibility.years} 年 EPS 均為正；{eligibility.stableGrowth ? '穩定成長' : '穩定波動'}{eligibility.stableGrowth && eligibility.stableRange ? '、穩定波動' : ''}（成長比例 {formatNumber(eligibility.growthShare * 100, 1)}%，平均 EPS {formatNumber(eligibility.mean, 2)}）{eligibility.fiveYearGrowth ? '；近 5 年 EPS 亦逐年成長' : ''}。</p>
         : <p>適用：近 5 年 EPS 均為正且逐年成長（平均 EPS {formatNumber(eligibility.mean, 2)}）；未達長期穩定條件：{formatCalendarDates(eligibility.longTermReason ?? '')}。</p>}
-      <p>{priceIssue ?? (price ? `估值參考（日 K 收盤）：${price.currency} ${price.value.toLocaleString('zh-TW', { maximumFractionDigits: 4 })} · ${formatCalendarDates(price.date)} · ${price.source}${price.stale ? '（過期快取）' : ''}` : loaded?.symbol === symbol ? '找不到可用的日 K 收盤價' : '載入日 K 收盤價')}</p>
+      <p>{priceIssue ?? (price ? `估值參考（日 K 收盤）：${price.currency} ${price.value.toLocaleString('zh-TW', { maximumFractionDigits: 4 })} · ${formatCalendarDates(price.date)} · ${price.source}${price.stale ? '（舊資料）' : ''}` : loaded?.symbol === symbol ? '找不到可用的日 K 收盤價' : '載入日 K 收盤價')}</p>
       <h3>方法一：盈餘慣性</h3>
       <ForecastDetail title="季度慣性本益比" kind="quarterly" result={forecastInertia(quarterly, 'quarterly', priceValue)} />
       <ForecastDetail title="年度慣性本益比" kind="annual" result={forecastInertia(annual, 'annual', priceValue)} />

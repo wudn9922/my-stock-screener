@@ -251,7 +251,7 @@ test('Yahoo exposes its seven direct intervals and caches normalized delayed bar
   await page.getByLabel('週期 15m', { exact: true }).click();
   await loaded(page);
   expect(counts.get('AAPL:15m')).toBe(firstFifteenMinuteFetches);
-  await expect(page.locator('.data-source')).toContainText('快取');
+  await expect(page.locator('.data-source')).toContainText('較早取得');
   const cache = await readMarketCache(page);
   expect(
     cache.some(

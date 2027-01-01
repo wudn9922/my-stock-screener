@@ -290,6 +290,8 @@ describe("accessible summaries", () => {
     const html = renderToStaticMarkup(<Provenance data={data} />);
     expect(html).toContain(data.asOf);
     expect(html).toContain("資料較舊");
+    const missing = renderToStaticMarkup(<Provenance data={{ ...data, fetchedAt: null }} />);
+    expect(missing).toContain("擷取 來源沒有提供");
   });
   it("chart can be inspected with date range input, no fake missing points", () => {
     const html = renderToStaticMarkup(
@@ -328,5 +330,5 @@ it('renders legacy volume provenance without the internal link, unknown timestam
   expect(view).toContain('資料至 <time dateTime="2026-12-15">2026/12/15</time>');
   expect(view).toContain('沿用最近可用資料');
   expect(view).toContain('發布 2026/12/15 13:31 台北');
-  expect(view).not.toMatch(/github\.com|OHLCV|cached completed|擷取 原快取未提供/);
+  expect(view).not.toMatch(/github\.com|OHLCV|cached completed|擷取 來源沒有提供/);
 });
