@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { activeChips, applyFilters, parseFilters, removeFilter, serializeFilters } from '../src/pages/screenerFilters';
-import { matchingPatterns, nearBreakouts, parseChartPatterns, patternDetail, patternText } from '../src/report/chartPatterns';
+import { breakoutDistanceText, matchingPatterns, nearBreakouts, parseChartPatterns, patternDetail, patternText } from '../src/report/chartPatterns';
 import { breakoutSparkGeometry } from '../src/pages/BreakoutSpark';
 import { sortNear } from '../src/pages/NearBreakoutList';
 import { patternPill } from '../src/pages/screenerItems';
@@ -51,6 +51,23 @@ describe('chart patterns', () => {
     expect(nearBreakouts(null, 'TW')).toEqual([]);
     const item = (rsRank: number) => groupItemSchema.parse({ symbol: 'B.TW', name: 'B', status: 'matched', close: 1, changePct: 0, maList: [20], maValues: { 20: 1 }, asOf: '2026-12-24', metrics: { rsRank } });
     expect(sortNear([rows[0]!, { ...rows[1]!, item: item(90) }], 'strong').map(entry => entry.symbol)).toEqual(['B.TW', 'A.TW']);
+  });
+
+  it('compares exact, above and below closes with legal levels, including legacy medians', () => {
+    const source = (value: number, pct: number) => parseChartPatterns({ version: 1, markets: { US: {
+      asOf: '2026-12-31', rows: [{ symbol: 'PBF', ...near, level: value, distPct: pct }],
+    } } });
+    const list = (value: number) => nearBreakouts(source(64.795, -0.42), 'US', () => value)[0]!;
+    expect(list(65.07).level).toBe(64.8);
+    expect(breakoutDistanceText(list(65.07))).toBe('已突破 +0.4%');
+    expect(breakoutDistanceText(list(64.8))).toBe('到價');
+    expect(breakoutDistanceText(list(64.6))).toBe('0.3%');
+    expect(breakoutDistanceText(nearBreakouts(source(64.8, 0), 'US')[0]!)).toBe('收盤待核對');
+    expect(breakoutDistanceText(list(64.81))).toBe('已突破 <0.1%');
+    const current = parseChartPatterns({ version: 1, markets: { US: { asOf: '2026-12-31', rows: [
+      { symbol: 'PBF', ...near, level: 64.8, distPct: -0.42, close: 65.07 },
+    ] } } });
+    expect(breakoutDistanceText(nearBreakouts(current, 'US', () => 64)[0]!)).toBe('已突破 +0.4%');
   });
 
   it('draws the breakout price on the scale of the closes', () => {
