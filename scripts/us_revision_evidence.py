@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from functools import lru_cache
 import hashlib
 import io
@@ -26,6 +27,8 @@ MINOR_PROOF = 1
 EXACT_PROOF = 2
 RECENT_PROOF = 3
 GAP_PROOF = 4
+SAFE_TAIL_PROOF = 5
+PROOF_VERSIONS = (MINOR_PROOF, EXACT_PROOF, RECENT_PROOF, GAP_PROOF, SAFE_TAIL_PROOF)
 GAP_WINDOW = 65  # ~one fiscal quarter; no old-year backfill by daily collection
 MAX_INTERIOR = 15
 ANCHORS = 5
@@ -110,7 +113,7 @@ def interior_dates(archive, now):
 def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=MINOR_PROOF):
     from scripts.kline_archive import normalize
 
-    if type(version) is not int or version not in (MINOR_PROOF, EXACT_PROOF, RECENT_PROOF, GAP_PROOF):
+    if type(version) is not int or version not in PROOF_VERSIONS:
         raise ValueError("Unknown US source proof version")
 
     if as_of.tzinfo is None or not isinstance(packet, dict) or not archive:
@@ -124,17 +127,12 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
     }:
         raise ValueError("source-identity-mismatch")
     gap = version == GAP_PROOF
+    safe_tail = version == SAFE_TAIL_PROOF
     recent = gap or version == RECENT_PROOF
     overlap = archive[-GAP_WINDOW:] if gap else archive[-ANCHORS:] if recent else archive
     if recent and len(overlap) < ANCHORS:
         raise ValueError("missing-session-evidence")
-    first = overlap[0][0]
-    sessions = completed(first, as_of)
-    if not sessions:
-        raise ValueError("missing-session-evidence")
-    current_day = as_of.astimezone(NY).date().isoformat()
-    # A current open session can appear when the collector uses range=2y. Only
-    # that very date may be excluded. Weekend/foreign/future sessions fail closed.
+    # Validate every date before using the packet's first date as a boundary.
     if not isinstance(packet.get("splitDays"), list) or not isinstance(packet.get("rows"), list):
         raise ValueError("malformed-source-packet")
     for index, row in enumerate(packet["rows"], 1):
@@ -146,6 +144,26 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
         except ValueError as exc:
             raise policy.InvalidRevisionRow("source", index, None, "date", "malformed-date",
                                             reason="malformed-source-row") from exc
+    first = overlap[0][0]
+    if safe_tail:
+        # Compare every shared date in this one packet, never just the final
+        # five anchors. Reject a gap anywhere in the retained archive.
+        sessions = completed(first, as_of)
+        tip = archive[-1][0]
+        if [r[0] for r in archive] != [d for d in sessions if d <= tip]:
+            raise ValueError("archive-session-gap")
+        first = max(first, min((r[0] for r in packet["rows"]), default=tip))
+        overlap = [r for r in archive if r[0] >= first]
+        if len(overlap) < ANCHORS:
+            raise ValueError("insufficient-overlap")
+        sessions = [d for d in sessions if d >= first]
+    else:
+        sessions = completed(first, as_of)
+    if not sessions:
+        raise ValueError("missing-session-evidence")
+    current_day = as_of.astimezone(NY).date().isoformat()
+    # A current open session can appear when the collector uses range=2y. Only
+    # that very date may be excluded. Weekend/foreign/future sessions fail closed.
     open_current = current_day > sessions[-1] and any(
         d == current_day and cutoff > as_of for d, cutoff in _grid(int(first[:4]), as_of.date().isoformat())
     )
@@ -183,6 +201,7 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
         symbol, overlap, trimmed, split_days=packet["splitDays"], completed_sessions=sessions,
         exact_overlap=version == EXACT_PROOF,
         recent=recent,
+        safe_tail=safe_tail,
     )
     if result["status"] != "would-append":
         if result["reason"] == "close-mismatch" and "closeWitness" in result:
@@ -196,7 +215,7 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
         raise ValueError("accepted-frame-disagrees-with-yahoo-packet")
     tip = archive[-1][0]
     tail = [normalize(r) for r in trimmed if r[0] > tip]
-    if recent:
+    if recent or safe_tail:
         check_transition(archive, tail)
         result["receipt"].update(preservedFrom=archive[0][0], archiveSha256=policy._hash(archive),
                                  comparedFrom=first)
@@ -213,6 +232,15 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=
         "packet": {**packet, "rows": trimmed},
         "receipt": result["receipt"],
     }
+    return proof, tail
+
+
+def checked_safe_tail(symbol, archive, packet, as_of, *, accepted, rejected_close=None):
+    proof, tail = checked_candidate(symbol, archive, packet, as_of, accepted=accepted, version=SAFE_TAIL_PROOF)
+    if rejected_close:
+        day = rejected_close.get("date") if isinstance(rejected_close, dict) else None
+        if not isinstance(day, str) or not proof["receipt"]["comparedFrom"] <= day <= archive[-1][0]:
+            raise ValueError("close-mismatch")  # never forget a prior dispute outside the packet
     return proof, tail
 
 
@@ -260,9 +288,27 @@ def make_record(proof):
         "fetchedAt": stamp,
         "revision": r,
         "proofSha256": object_id(proof),
-        **({"proofVersion": proof["version"]} if proof.get("version") in (EXACT_PROOF, RECENT_PROOF, GAP_PROOF) else {}),
+        **({"proofVersion": proof["version"]} if proof.get("version") in PROOF_VERSIONS[1:] else {}),
     }
     return {**obj, "loggedAt": stamp, "id": object_id(obj)}
+
+
+def _valid_safe_close_summary(receipt):
+    """Check the persisted extrema; staging/apply replay every raw observation."""
+    changed = receipt["changedByField"]["close"]
+    relative = receipt["maxRelativeCloseDifference"]
+    if not changed:
+        return (receipt["closeMatch"] == "exact" and relative == 0
+                and receipt["maxDifference"]["close"] == receipt["maxTicksWitness"]["close"]["ticks"] == 0
+                and any(receipt["changedByField"][k] for k in policy.FIELDS[:3]))
+    if not (receipt["closeMatch"] == "cent-rounded" and 0 < relative <= float(policy.CENT_ROUND_LIMIT)):
+        return False
+    for key in ("maxUsdWitness", "maxTicksWitness"):
+        witness = receipt[key]["close"]
+        old, new = (Decimal(str(witness[k])) for k in ("archivedUsd", "sourceUsd"))
+        if not policy.is_cent_rounding(old, new, new):
+            return False
+    return True
 
 
 def verify_record(record):
@@ -279,12 +325,13 @@ def verify_record(record):
         or obj.get("date") != r.get("appendThrough")
         or r.get("kind") != policy.KIND
         or r.get("units") != policy.UNITS
-        or ("proofVersion" in obj and obj["proofVersion"] not in (EXACT_PROOF, RECENT_PROOF, GAP_PROOF))
+        or ("proofVersion" in obj and obj["proofVersion"] not in PROOF_VERSIONS[1:])
         or (obj.get("proofVersion") == EXACT_PROOF and r.get("changedDays") != 0)
     ):
         raise ValueError("Invalid US source revision receipt")
     gap = obj.get("proofVersion") == GAP_PROOF
     recent = gap or obj.get("proofVersion") == RECENT_PROOF
+    safe_tail = obj.get("proofVersion") == SAFE_TAIL_PROOF
     try:
         sku = r["symbol"]
         span = [
@@ -302,7 +349,12 @@ def verify_record(record):
             or type(r["appendCount"]) is not int
             or r["appendCount"] < 1
             or not 0 <= r["changedDays"] <= r["comparedDays"]
-            or r["maxTicksWitness"]["close"]["ticks"] > (5 if recent else 1)
+            or (not safe_tail and r["maxTicksWitness"]["close"]["ticks"] > (5 if recent else 1))
+            or (safe_tail and (
+                type(r["comparedDays"]) is not int or r["comparedDays"] < ANCHORS or r["appendCount"] > MAX_TAIL
+                or not span[0] <= date.fromisoformat(r["comparedFrom"]) <= span[1]
+                or not _valid_safe_close_summary(r)
+            ))
             or (gap and (not isinstance(r.get("gapDates"), list) or not isinstance(r.get("unconfirmedGapDates"), list)
                          or not 1 <= len(r["gapDates"]) + len(r["unconfirmedGapDates"]) <= MAX_INTERIOR
                          or set(r["gapDates"]) & set(r["unconfirmedGapDates"])
@@ -325,7 +377,7 @@ def verify_record(record):
                     or largest["ticks"] > r["maxTicksWitness"][field]["ticks"]
                 ):
                     raise ValueError
-    except (TypeError, ValueError, KeyError, AttributeError) as exc:
+    except (ArithmeticError, TypeError, ValueError, KeyError, AttributeError) as exc:
         raise ValueError("Invalid US source revision receipt details") from exc
 
 
