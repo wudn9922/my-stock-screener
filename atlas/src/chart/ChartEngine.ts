@@ -847,10 +847,9 @@ export class ChartEngine {
       && (!i.scope.timeframe || i.scope.timeframe === this.timeframe));
     this.placeDailyVolume(visibleVolume && this.timeframe === '1D'
       && (this.symbol.endsWith('.TWO') || this.indicators.candlesOnlyScale
-        // An index without any volume (such as ^VIX) gets no empty pane.
-        // Taiwan's market money can still be loading; the source's own volume already says the pane is needed.
-        || (this.compactScale() && (!isPublishedIndex(this.symbol)
-          || [this.bars, this.tradedResult?.bars ?? []].some(bars => bars.some(bar => bar.volume > 0))))
+        // An index only gets a pane when its displayed volume has a positive value.
+        // Raw source quantities do not count while waiting for Taiwan's official turnover.
+        || (this.compactScale() && (!isPublishedIndex(this.symbol) || this.bars.some(bar => bar.volume > 0)))
         || this.mapper?.calendar === 'continuous-utc'));
   }
   private placeDailyVolume(separate: boolean) {
@@ -1491,7 +1490,8 @@ export class ChartEngine {
       const volumeSymbol = turnover ? TURNOVER_UNIT : this.symbol;
       const taiwanLots = format === 'volume' && marketVolumeUnit(volumeSymbol) === '張';
       const name = target.parentElement?.querySelector('[data-indicator-volume-label]');
-      if (format === 'volume' && !average && name) {
+      // Before a candle loads, React knows the selected source but the engine may not know its symbol yet.
+      if (format === 'volume' && !average && name && bar) {
         const label = turnover ? '成交金額' : taiwanWeighted ? TWII_VOLUME_LABEL : '成交量';
         if (name.textContent !== label) name.textContent = label;
       }

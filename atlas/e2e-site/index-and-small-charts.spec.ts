@@ -51,6 +51,8 @@ for (const symbol of ['^TWII', '^TWOII', '^GSPC']) {
 // completion orders without a resize, symbol change, or a history reload.
 for (const scenario of ['candles-first-404', 'official-first-404', 'candles-first-money', 'candles-first-no-volume'] as const) {
   test(`TWII compact volume pane follows the available data: ${scenario}`, async ({ page }) => {
+    // The Yahoo fixture ends on 10/08; use the same Taipei session, after publication.
+    await page.clock.setFixedTime(new Date('2026-10-08T15:45:00Z'));
     await page.setViewportSize({ width: 390, height: 844 });
     await indexCharts(page);
     let releaseTurnover!: () => void, releaseCandles!: () => void;
