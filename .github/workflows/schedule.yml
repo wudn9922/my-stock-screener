@@ -41,6 +41,7 @@ concurrency:
 jobs:
   build:
     outputs:
+      retry_market: ${{ steps.guard.outputs.retry_market }}
       notify_partial: ${{ steps.collect_notification_outcomes.outputs.has_partial }}
       notify_summary: ${{ steps.collect_notification_outcomes.outputs.summary }}
     runs-on: ubuntu-latest
@@ -90,6 +91,10 @@ jobs:
       - name: External scheduled delivery opt-in
         if: github.event_name == 'workflow_dispatch' && inputs.delivery && steps.guard.outputs.slot != '' && steps.guard.outputs.skip == 'false'
         run: echo 'External scheduled delivery was explicitly requested.'
+
+      - name: "Retry retained daily market ${{ steps.guard.outputs.slot }}"
+        if: steps.guard.outputs.retry_market != ''
+        run: echo 'Only the market retained by this delivery slot will be rescanned.'
 
       - name: Restore generated inputs
         id: generated_restore
@@ -143,6 +148,7 @@ jobs:
       - name: Run Screener
         if: steps.guard.outputs.skip != 'true'
         env:
+          ATLAS_DAILY_RETRY_MARKET: ${{ steps.guard.outputs.retry_market }}
           ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
           ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
           ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
@@ -163,7 +169,7 @@ jobs:
       - name: Run Dify Wall Street Report
         id: notice_soft_dify_build
         continue-on-error: true
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && steps.guard.outputs.retry_market == ''
         env:
           ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
           ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
@@ -183,7 +189,7 @@ jobs:
       # 不影響主流程。
       - id: notice_soft_01
         name: Build theme rotation
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && steps.guard.outputs.retry_market == ''
         continue-on-error: true
         timeout-minutes: 15
         run: python scripts/build_themes.py --market us
@@ -194,7 +200,7 @@ jobs:
       # 產生 docs/report/rates.json 與 rates-history.json。失敗只保留上次的檔案，不影響主流程。
       - id: notice_soft_02
         name: Build US rates research
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && steps.guard.outputs.retry_market == ''
         continue-on-error: true
         timeout-minutes: 15
         env:
@@ -203,7 +209,7 @@ jobs:
 
       - id: notice_soft_03
         name: Build Japanese spreads and monthly yield bands
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && steps.guard.outputs.retry_market == ''
         continue-on-error: true
         timeout-minutes: 6
         env:
@@ -373,5 +379,7 @@ jobs:
       needs-json: ${{ toJSON(needs) }}
     secrets:
       DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
-      LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+      # The first partial publication already notified; a repair may deliver the
+      # original daily report once, but never an extra LINE failure message.
+      LINE_ACCESS_TOKEN: ${{ needs.build.outputs.retry_market == '' && secrets.LINE_ACCESS_TOKEN || '' }}
       LINE_USER_ID: ${{ secrets.LINE_USER_ID }}

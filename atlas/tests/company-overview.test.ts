@@ -42,6 +42,16 @@ describe('company overview', () => {
     expect(fetcher).toHaveBeenCalledExactlyOnceWith('/my-stock-screener/atlas/company-overview/us.json');
   });
 
+  it('uses an exact issuer-reviewed Taiwan filing and no SEC or Taiwan alias guess', async () => {
+    const fetcher = mock(directory);
+    const load = createCompanyBriefLoader(fetcher);
+    expect((await load('9933.TW'))?.summary).toContain('建造工廠');
+    expect((await load('9933.TW'))?.source.href).toBe('https://www.ctci.com/www/ctci2022/upload/page/PG1304-F1.pdf#page=107');
+    expect(await load('9933.TWO')).toBeUndefined();
+    const swapped = { ...directory, taiwan: { '9933.TW': { ...directory.taiwan['9933.TW'], href: directory.issuers['320193'].href } } };
+    expect(await createCompanyBriefLoader(mock(swapped))('9933.TW')).toBeUndefined();
+  });
+
   it('fetches only the matching CIK shard and rejects a mismatched SEC source', async () => {
     const wrong = { ...directory.issuers['320193'], href: directory.issuers['1065280'].href };
     const fetcher = vi.fn(async (url: RequestInfo | URL) => String(url).endsWith('us.json')

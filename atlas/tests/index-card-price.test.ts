@@ -86,3 +86,19 @@ describe('market card data day, independent of the summary and the request date'
     });
   }
 });
+
+it('only promotes the completed official OTC quarter-end row, not a receipt from before close or another source', () => {
+  const day = '2026-12-31', time = (stamp: string) => Date.parse(stamp) / 1000;
+  const now = time('2026-12-31T17:30:00Z');
+  const bars = [['2026-12-30', 299.96], [day, 302.22]].map(([date, close]) => ({
+    time: time(date + 'T00:00:00Z'), open: Number(close), low: Number(close), high: Number(close), close: Number(close), volume: 0,
+  }));
+  const daily: BarResult = { source: 'test', session: 'regular', delayed: true, adjusted: false, bars,
+    officialTpexCloseDay: day, asOf: time('2026-12-31T09:25:30Z') };
+  const report = { symbol: '^TWOII', asOf: '2026-12-30', close: 299.96, changePct: -0.26 };
+  expect(indexCardPrice(report, daily, undefined, now)).toMatchObject({ day, close: 302.22,
+    changePct: (302.22 / 299.96 - 1) * 100, observation: '收盤 12/31（來源：櫃買中心官方日 K）' });
+  for (const other of [{ ...daily, officialTpexCloseDay: undefined }, { ...daily, asOf: time('2026-12-31T04:00:00Z') },
+    { ...daily, asOf: now + 60 }]) expect(indexCardPrice(report, other, undefined, now).day).toBe('2026-12-30');
+  expect(indexCardPrice({ ...report, symbol: '^TWII' }, daily, undefined, now).close).toBe(299.96);
+});

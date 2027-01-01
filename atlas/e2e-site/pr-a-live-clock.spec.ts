@@ -59,10 +59,12 @@ test('visible session spark advances with real print timestamps and detailed wat
   await mockSite(page,{fundamentals:true});
   await page.route('**/valuation/pe-river-tw.json',r=>r.fulfill({json:{version:1,market:'TW',generatedAt:instant,priceThrough:'2026-11-03',basis:'fixture',items:{'2330.TW':[0,1]}}}));
   let calls=0,seeds=0;
-  await page.route('https://edge.test/functions/v1/market-chart**',route=>{
+  let releaseSeed!: () => void;
+  const seedGate = new Promise<void>(resolve => { releaseSeed = resolve; });
+  await page.route('https://edge.test/functions/v1/market-chart**',async route=>{
     const params=new URL(route.request().url()).searchParams, batch=params.has('quotes'), min=params.get('interval')==='5m';
     if(!batch&&!min) return route.fallback();
-    if(batch) calls++; else seeds++;
+    if(batch) calls++; else { seeds++; await seedGate; }
     const p=calls>1?103:101, raw=yahooChart(member.symbol,min?'5m':'1d'), rec=raw.chart.result[0]!;
     rec.timestamp=min ? [dayOpen,dayOpen+300] : [dayOpen-86400,dayOpen];
     rec.indicators.quote=[{open:[100,100],high:[102,104],low:[98,98],close:min?[99,100]:[100,p],volume:[1050,2200]}];
@@ -71,6 +73,11 @@ test('visible session spark advances with real print timestamps and detailed wat
   });
   await page.goto('./?page=watchlist');
   const row=page.locator('.wb-row').first(),spark=row.locator('.wb-spark-cell');
+  await expect.poll(() => seeds).toBe(1);
+  await expect(spark).toHaveAttribute('title', /分時成交點不足；(近半年日線|載入中)/);
+  await expect(spark.locator('circle')).toHaveCount(0);
+  await expect(spark).not.toContainText('分時走勢');
+  releaseSeed();
   await expect(spark).toContainText('11/04 12:20');
   await expect.poll(async()=> (await spark.locator('polyline').getAttribute('points'))?.split(' ').length).toBe(3);
   const initial=await spark.locator('polyline').getAttribute('points');

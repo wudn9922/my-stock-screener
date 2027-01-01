@@ -134,6 +134,7 @@ export function parseFilters(value: string | null | undefined): FilterState {
     const [rawKey, ...parts] = token.split(':');
     const key = rawKey?.trim().toLowerCase();
     if (!key) continue;
+    if (key === 'nonophigh' && parts.length === 1 && parts[0] === '1') { state.excludeHighNonOp = true; continue; }
     if (key === 'ib') {
       state.insider = parts.length === 1 ? INSIDER_CODES.find(([, code]) => code === parts[0])?.[0] ?? null : null;
       continue;
@@ -247,6 +248,7 @@ export function serializeFilters(state: FilterState): string {
     // Preserve the actual bound in URLs/saved filters; a display-rounded value may be zero.
     if (bound != null) tokens.push(`${key}:${String(bound).replace('e+', 'e')}`);
   }
+  if (state.excludeHighNonOp) tokens.push('nonophigh:1');
   if (state.pe) tokens.push(`pe:${formatRangeParam(state.pe)}`);
   if (state.per) tokens.push(`per:${formatRangeParam(state.per)}`);
   if (state.eps) tokens.push(gateParam('eps', state.eps.quarters, state.eps.min, state.eps.share));

@@ -651,6 +651,10 @@ export class ChartEngine {
     const result = this.displayed(traded);
     const bars = result.bars;
     if (!this.mapper || !this.controller || bars.length !== this.bars.length || bars.some((bar, i) => bar.time !== this.bars[i]!.time)) return false;
+    // A compact daily index gets a pane only for known volume. The official
+    // turnover file can resolve after the candles without changing any times.
+    const volumeAvailabilityChanged = this.timeframe === '1D' && this.compactScale() && isPublishedIndex(this.symbol)
+      && this.bars.some(bar => bar.volume > 0) !== bars.some(bar => bar.volume > 0);
     const following = this.ohlcBar !== null && this.ohlcBar.time === this.bars.at(-1)?.time;
     const view = this.visibleRange();
     this.tradedResult = traded;
@@ -665,6 +669,7 @@ export class ChartEngine {
     this.refreshDrawings();
     this.syncVolumeData(bars);
     this.syncIndicators(this.indicatorInstances, bars, this.timeframe);
+    if (volumeAvailabilityChanged) this.syncVolumePane(this.indicatorInstances);
     this.loadedResult = result;
     this.refreshMaReturns();
     if (view) this.setRange(view);
@@ -842,10 +847,9 @@ export class ChartEngine {
       && (!i.scope.timeframe || i.scope.timeframe === this.timeframe));
     this.placeDailyVolume(visibleVolume && this.timeframe === '1D'
       && (this.symbol.endsWith('.TWO') || this.indicators.candlesOnlyScale
-        // An index without any volume (such as ^VIX) gets no empty pane.
-        // Taiwan's market money can still be loading; the source's own volume already says the pane is needed.
-        || (this.compactScale() && (!isPublishedIndex(this.symbol)
-          || [this.bars, this.tradedResult?.bars ?? []].some(bars => bars.some(bar => bar.volume > 0))))
+        // An index only gets a pane when its displayed volume has a positive value.
+        // Raw source quantities do not count while waiting for Taiwan's official turnover.
+        || (this.compactScale() && (!isPublishedIndex(this.symbol) || this.bars.some(bar => bar.volume > 0)))
         || this.mapper?.calendar === 'continuous-utc'));
   }
   private placeDailyVolume(separate: boolean) {
@@ -1486,7 +1490,8 @@ export class ChartEngine {
       const volumeSymbol = turnover ? TURNOVER_UNIT : this.symbol;
       const taiwanLots = format === 'volume' && marketVolumeUnit(volumeSymbol) === '張';
       const name = target.parentElement?.querySelector('[data-indicator-volume-label]');
-      if (format === 'volume' && !average && name) {
+      // Before a candle loads, React knows the selected source but the engine may not know its symbol yet.
+      if (format === 'volume' && !average && name && bar) {
         const label = turnover ? '成交金額' : taiwanWeighted ? TWII_VOLUME_LABEL : '成交量';
         if (name.textContent !== label) name.textContent = label;
       }

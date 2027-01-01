@@ -281,7 +281,7 @@ export async function refreshSavedWatchlists() {
           items,
           list.market === "US" ? mergeGrowth(yahooGrowth, growth) : growth,
           fixedMAs,
-          parseFilters(list.filters).pe ? await getScreenerPeFigures(items, list.market, valuations) : undefined,
+          (parseFilters(list.filters).pe || parseFilters(list.filters).excludeHighNonOp) ? await getScreenerPeFigures(items, list.market, valuations) : undefined,
           parseFilters(list.filters).per ? await loadPeRiverFile(list.market, "/valuation/", collectorValuationFetch(root)) : undefined,
           list.market === "TW" && (parseFilters(list.filters).mrev || parseFilters(list.filters).mrev3 != null) ? parseMonthlyRevenue(await json("docs/report/tw-monthly-revenue.json").catch(() => null)) : undefined,
           undefined,

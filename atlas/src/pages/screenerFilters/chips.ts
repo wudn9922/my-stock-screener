@@ -9,7 +9,7 @@ import {
   type TrendFlag, type YearGate,
 } from './state';
 
-export type ChipId = Exclude<FilterKey, 'tr'> | `tr:${TrendFlag}` | `growth:${number}` | 'turn';
+export type ChipId = Exclude<FilterKey, 'tr'> | `tr:${TrendFlag}` | `growth:${number}` | 'turn' | 'excludeHighNonOp';
 export interface FilterChip {
   id: ChipId;
   key: FilterKey;
@@ -103,6 +103,7 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
     const bound = state[key];
     if (bound != null) chips.push({ id: key, key, label: `${title} ≤${formatNumber(bound)}${chipSuffix}` });
   }
+  if (state.excludeHighNonOp) chips.push({ id: 'excludeHighNonOp', key: 'pe', label: '排除業外占比高的' });
   if (state.pe) chips.push({ id: 'pe', key: 'pe', label: `本益比 ${formatPeRange(state.pe)}` });
   if (state.per) chips.push({ id: 'per', key: 'per', label: `河流分位 ${formatPeRiverRange(state.per)}` });
   if (state.eps) chips.push({ id: 'eps', key: 'eps', label: gateLabel('EPS', state.eps) });
@@ -150,7 +151,7 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
   else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol') next[id] = null;
   else if (id === 'amt' || id === 'cap' || id === 'dayVol' || id === 'fq' || id === 'kp') next[id] = null;
   else if (id === 'insider') next.insider = null;
-  else if (id === 'fqeps' || id === 'fbuy') next[id] = false;
+  else if (id === 'excludeHighNonOp' || id === 'fqeps' || id === 'fbuy') next[id] = false;
   else if (id === 'mrev' || id === 'mrev3') next[id] = null;
   else if (id === 'accel') next.accel = false;
   else if (id === 'accelY') next.accelY = false;

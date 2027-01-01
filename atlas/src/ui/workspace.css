@@ -2833,3 +2833,13 @@
   padding: 4px 7px; font: 12px/1.35 var(--font-ui); font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere; pointer-events: none;
 }
+
+/* When the help button also names a warning it is no longer an icon-only control. */
+.ws-header .ws-stock-statistics > .ws-stats-menu.pe-quality-help > .ws-stats-toggle {
+  width: auto;
+  gap: 3px;
+}
+.ws-stock-statistics > .pe-quality-help > .ws-stats-panel {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
