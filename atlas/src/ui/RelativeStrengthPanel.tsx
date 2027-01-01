@@ -14,6 +14,7 @@ import "./analysisComparisons.css";
 
 const percent = (value: number) => `${value.toFixed(1)}%`;
 const CUSTOM = 'custom-stock';
+const US_BENCHMARK_NAMES = new Map([['SPY', '標普 500 ETF'], ['^IXIC', '那斯達克綜合指數']]);
 export function RelativeStrengthPanel({ symbol, name, options, onChange }: {
   symbol: string; name?: string; options?: ResearchComparison; onChange?: (choice: ResearchComparison) => void;
 }) {
@@ -48,8 +49,15 @@ export function RelativeStrengthPanel({ symbol, name, options, onChange }: {
     void loadUniverse().then(result => { if (active) setUniverse(result); });
     return () => { active = false; };
   }, [symbol]);
-  const rs = universe?.status === 'ok' ? stockRs(universe.universe, symbol) : null;
-  const publishedListing = !custom || hasPublishedComparisonListing(symbol, benchmark, universe?.status === 'ok' ? universe.universe : undefined);
+  const publishedUniverse = universe?.status === 'ok' ? universe.universe : undefined;
+  const rs = publishedUniverse ? stockRs(publishedUniverse, symbol) : null;
+  const listings = publishedUniverse?.markets[tw ? 'TW' : 'US']?.items;
+  const listedName = (ticker: string) => listings?.find(item => item.symbol === ticker)?.name || ticker;
+  const benchmarkName = (ticker: string) => US_BENCHMARK_NAMES.get(ticker)
+    ?? choices.find(([id]) => id === ticker)?.[1] ?? listedName(ticker);
+  const stockLabel = name?.trim() || listedName(symbol);
+  const benchmarkLabel = benchmarkName(benchmark);
+  const publishedListing = !custom || hasPublishedComparisonListing(symbol, benchmark, publishedUniverse);
   const waitingForListing = custom && !tw && !publishedListing && universe === undefined;
   const loadKey = `${symbol}/${benchmark}/${attempt}`;
   const settled = loadState?.key === loadKey ? loadState : undefined;
@@ -113,7 +121,7 @@ export function RelativeStrengthPanel({ symbol, name, options, onChange }: {
         <span>RS 百分位 <small>1–99</small></span>
         <b>{rs ? rs.rank : '—'}</b>
         <small>{!universe ? '載入全市場 RS…' : rs
-          ? <>{tw ? '台股' : '美股'}全市場 · 基準 {rs.benchmark === '^TWII' ? '加權指數' : rs.benchmark} · RS 百分位資料日{' '}
+          ? <>{tw ? '台股' : '美股'}全市場 · 基準 {benchmarkName(rs.benchmark)} · RS 百分位資料日{' '}
             <MarketDate value={rs.date} />（全市場每晚更新）{rs.stale ? '（舊資料）' : ''}</>
           : universe.status === 'error' ? '全市場 RS 暫時無法取得' : '全市場 RS 尚無可用資料'}</small>
         {comparison && <small>走勢至 <MarketDate value={comparison.end} /></small>}
@@ -216,24 +224,24 @@ export function RelativeStrengthPanel({ symbol, name, options, onChange }: {
       ) : (
         <>
           <p className="analysis-stat" data-testid="relative-strength-result">
-            {symbol} {formatPercent(comparison.stockReturn)} · {benchmark}{" "}
+            {stockLabel} {formatPercent(comparison.stockReturn)} · {benchmarkLabel}{" "}
             {formatPercent(comparison.benchmarkReturn)}
             <br />
             <b>
-              {comparison.excess >= 0 ? "領先" : "落後"}{custom ? benchmark : "大盤"}{" "}
+              {comparison.excess >= 0 ? "領先" : "落後"}{custom ? benchmarkLabel : "大盤"}{" "}
               {Math.abs(comparison.excess).toFixed(2)} 個百分點
             </b>
           </p>
           <TimeChart
             lines={lines}
             format={percent}
-            ariaLabel={custom ? `${symbol} 與 ${benchmark} 累積報酬比較` : "個股與大盤累積報酬比較"}
+            ariaLabel={custom ? `${stockLabel} 與 ${benchmarkLabel} 累積報酬比較` : "個股與大盤累積報酬比較"}
             zeroLine
             className="analysis-time-chart"
           />
           <p className="analysis-caption">
             <span data-testid="research-return-range">起點 <MarketDate value={comparison.start} /> · 至 <MarketDate value={comparison.end} /></span> · {comparison.sessions}{" "}
-            個共同交易日 · 藍：{name || symbol}／金：{choices.find(([ticker]) => ticker === benchmark)?.[1] ?? benchmark}
+            個共同交易日 · 藍：{stockLabel}／金：{benchmarkLabel}
           </p>
           <HelpDisclosure label="相對強弱計算與來源">
             RS 百分位沿用全市場選股報表的排名（1–99），越高越強，是 3／6／9／12 個月相對報酬加權（40/20/20/20）後的市場排名；固定使用報表的市場基準與資料日，不隨下方比較期間或基準切換。未有全市場排名時不推估。

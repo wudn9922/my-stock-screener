@@ -284,19 +284,7 @@ def institutional_summary(rows, market_dates=None):
                 requested=w,
                 complete=len(subset) == w,
             )
-        streak, sign = 0, 0
-        by_date = {r["date"]: r for r in rows}
-        streak_dates = [
-            d for d in (market_dates or list(by_date)) if rows and d <= rows[-1]["date"]
-        ]
-        for d in reversed(streak_dates):
-            v = by_date.get(d, {}).get(role)
-            direction = 1 if v and v["net"] > 0 else -1 if v and v["net"] < 0 else 0
-            if not direction or (sign and direction != sign):
-                break
-            sign = direction
-            streak += 1
-        out[role] = dict(windows=windows, streak=streak * sign)
+        out[role] = dict(windows=windows)
     return out
 
 

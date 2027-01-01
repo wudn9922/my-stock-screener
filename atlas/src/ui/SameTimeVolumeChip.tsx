@@ -10,17 +10,18 @@ import { formatMarketVolumeDetail } from './format';
  * indices and for the workspace's explicitly unentitled Taiwan accounts. A pending or temporarily
  * unavailable stock forecast must still be passed as such, not replaced with the old ratio.
  */
-export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMissing, postClose = false, forecast, dailyClose }: {
+export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMissing, postClose = false, forecast, dailyClose, holiday }: {
   symbol: string;
   forecast?: VolumeForecast | null;
   dailyClose?: DailyClosingVolume;
+  holiday?: boolean;
   ratio: SameTimeVolume | null;
   /** Only for an index daily chart whose live bar has no source volume. */
   indexVolume: IntradayIndexVolume | null;
   indexVolumeMissing: boolean;
   postClose?: boolean;
 }) {
-  if (forecast !== undefined) return <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={forecast} dailyClose={dailyClose} />;
+  if (forecast !== undefined) return <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={forecast} dailyClose={dailyClose} holiday={holiday} />;
   const showRatio = ratio?.status === 'ok' && !ratio.stale;
   const showMissing = indexVolumeMissing && indexVolume?.status === 'unavailable';
   const quantity = (volume: number) => formatMarketVolumeDetail(volume, symbol);
