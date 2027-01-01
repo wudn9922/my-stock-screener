@@ -1411,7 +1411,10 @@ export class ChartEngine {
   setStockReadoutMarket(symbol: string, market: StockPriceMarket | null) {
     if (this.stockReadoutMarket?.symbol === symbol && this.stockReadoutMarket.market === market) return;
     this.stockReadoutMarket = { symbol, market };
-    if (this.symbol === symbol) this.renderHeader();
+    // React calls this from a layout effect, sometimes while a ResizeObserver is
+    // delivering. Repaint the legend on the next frame so its new width cannot
+    // resize an observed element inside that delivery (WebKit reports a loop).
+    if (this.symbol === symbol) this.scheduleVisualFrame();
   }
   private renderHeader() {
     // The floating legend must never tint price badges or axis ticks. Axis
