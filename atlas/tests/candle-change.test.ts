@@ -20,7 +20,7 @@ it.each([
 ] as const)('uses the same close and movement text for %s', (symbol, market, close, previous, price, move) => {
   const at = Date.parse('2026-12-31T05:30:00Z') / 1000 + (market === 'US' ? 55800 : 0);
   const candle = (value: number, time: number): Bar => ({ time, open: value, high: value, low: value, close: value, volume: 1 });
-  const series: BarResult = { bars: [candle(previous, at - 86400), candle(close, at - 3600)], session: 'regular', source: 'fixture' };
+  const series: BarResult = { bars: [candle(previous, at - 86400), candle(close, at - 3600)], session: 'regular', source: 'fixture', delayed: true, adjusted: false };
   const pair = matchingDailyPreviousClose(symbol, '1D', series, { symbol, price: close, asOf: at });
   expect(pair).toBe(previous);
   const priceChange = (value: number) => formatStockMove(value, market, close, previous);
