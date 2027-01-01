@@ -226,7 +226,7 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
   await expect(page.getByText("87.33%").first()).toBeVisible();
   await page.getByTestId("chips-part-institutions").click();
   const institutional = page.getByRole("region", { name: "籌碼", exact: true }).getByRole("region", { name: "法人買賣超", exact: true });
-  await expect(institutional.locator(".research-provenance").first()).toContainText("2026-10-22");
+  await expect(institutional.locator(".research-provenance").first()).toContainText("2026/10/22");
   // No separate unit switch; each reading uses the shared whole-lot/odd-lot convention.
   await expect(institutional.getByRole("combobox")).toHaveCount(2);
   await expect(institutional.locator('option[value="shares"], option[value="lots"]')).toHaveCount(0);
@@ -238,8 +238,11 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
   await expect(stat("資料日買賣超").locator(".sr-only")).toHaveText("（原始股數：-12,694,626 股）");
   await expect(stat("外資淨買超／當日成交量")).toHaveText("-42.6%");
   const caption = institutional.locator("figcaption");
+  await expect(caption).toContainText("2026/10/22");
+  await expect(institutional.getByRole("slider")).toHaveAttribute("aria-valuetext", "2026/10/22");
+  await expect(institutional.locator(".research-plot > small")).toHaveText(/^\d{4}\/\d{2}\/\d{2} – 2026\/10\/22$/);
   await expect(caption.getByTitle("原始股數：-12,694,626 股")).toContainText("-12,695 張");
-  await expect(institutional.locator("svg rect title").last()).toHaveText("2026-10-22 -12,695 張（原始股數：-12,694,626 股）");
+  await expect(institutional.locator("svg rect title").last()).toHaveText("2026/10/22 -12,695 張（原始股數：-12,694,626 股）");
   await institutional.getByLabel("法人", { exact: true }).selectOption("trust");
   await expect(stat("資料日買賣超").getByTitle("原始股數：1,349,951 股")).toContainText("1,350 張");
   await expect(caption.getByTitle("原始股數：1,349,951 股")).toContainText("1,350 張");
@@ -312,7 +315,7 @@ test("institutional flow keeps signed odd lots and zero in shares across all rea
   await institutional.getByLabel("法人", { exact: true }).selectOption("dealer");
   await expect(stat("資料日買賣超")).toHaveText("-295 股");
   await expect(institutional.locator("figcaption")).toContainText("-295 股");
-  await expect(institutional.locator("svg rect title").last()).toHaveText("2026-10-22 -295 股");
+  await expect(institutional.locator("svg rect title").last()).toHaveText("2026/10/22 -295 股");
   await institutional.getByText("每日明細與法人分類", { exact: true }).click();
   await expect(institutional.getByRole("cell", { name: "-295 股", exact: true })).toBeVisible();
   await institutional.getByLabel("法人", { exact: true }).selectOption("trust");
@@ -451,6 +454,7 @@ test('price-volume provenance exposes the actual K-line date but not the cached 
   await source.locator('summary').click();
   await expect(source.getByText('日 K：既有已收盤資料', { exact: false })).toBeVisible();
   await expect(source.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}$/);
+  await expect(source.locator('time')).toHaveText(/^\d{4}\/\d{2}\/\d{2}$/);
   await expect(source.getByRole('link')).toHaveCount(0);
   await expect(source).not.toContainText(/OHLCV|cached completed|原快取未提供|來源未提供/);
   if (info.project.name === 'desktop-chromium') {

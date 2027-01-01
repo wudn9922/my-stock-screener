@@ -59,13 +59,18 @@ const taipeiTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
   hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
 });
-/** Keep date-only values as calendar dates; display instants in Taiwan time. */
+/** Render calendar date labels in copy without changing the meaning or clock of a timestamp. */
+export function formatCalendarDates(text: string): string {
+  return text.replace(/(?<![\d-])(\d{4})-(\d{2})(?:-(\d{2}))?(?![\d-])/g, (_, year, month, day) =>
+    day ? `${year}/${month}/${day}` : `${year}/${month}`);
+}
+
+/** Keep date-only/month-only values as calendar labels; display instants in Taiwan time. */
 export function formatDateTime(value: string | number | null | undefined, withTime = true): string {
   if (value === null || value === undefined || value === '') return '—';
   const date = typeof value === 'number' ? new Date(value * 1000) : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  const dateOnly = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
-  if (dateOnly) return value.replaceAll('-', '/');
+  if (typeof value === 'string' && /^\d{4}-\d{2}(?:-\d{2})?$/.test(value)) return formatCalendarDates(value);
   const parts = Object.fromEntries(taipeiTime.formatToParts(date).map(({ type, value }) => [type, value]));
   const day = `${parts.year}/${parts.month}/${parts.day}`;
   return withTime ? `${day} ${parts.hour}:${parts.minute}` : day;

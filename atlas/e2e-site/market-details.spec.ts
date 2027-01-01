@@ -145,7 +145,7 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
   await expect(volume).toContainText("基準日2026/11/02");
   await expect(volume).toContainText("歷史不足 15 日");
   const daily = page.getByRole("region", { name: "異常量", exact: true }).locator("dd");
-  await expect(daily.getByText("日 K 資料日 2026-10-21")).toBeVisible();
+  await expect(daily.getByText("日 K 資料日 2026/10/21")).toBeVisible();
 });
 
 test("missing extended coverage and missing intraday history explain the cause", async ({

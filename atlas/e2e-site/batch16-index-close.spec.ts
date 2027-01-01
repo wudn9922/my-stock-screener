@@ -110,7 +110,7 @@ for (const [signedIn, hasPrint, name] of [
       const expected = !signedIn ? '收盤 12/18（來源：日 K 封存）' :
         hasPrint ? '收盤 12/21 16:00（當地）' : '收盤 12/21（來源：延遲日 K）';
       await expect(marker).toHaveText(expected);
-      await expect(marker).toHaveAttribute('title', signedIn ? '資料日 2026-12-21' : '資料日 2026-12-18');
+      await expect(marker).toHaveAttribute('title', signedIn ? '資料日 2026/12/21' : '資料日 2026/12/18');
       await expect(card.locator('.index-card-quote b')).toHaveText((signedIn ? friday * 1.02 : friday)
         .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
       if (signedIn) await expect(card.locator('.index-card-change')).toContainText('2.00%');

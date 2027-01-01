@@ -60,12 +60,12 @@ test('quote-only TWII session keeps the previous dated candle until a real OHLC 
   });
   await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
   const header = page.getByTestId('ohlc-header'), pending = page.getByTestId('pending-index-candle');
-  await expectInspectionDate(page, header, '2026-11-04 日K');
+  await expectInspectionDate(page, header, '2026/11/04 日K');
   await expect(header.locator('.inspection-prices')).toContainText(/C 42,?948\.91/);
   await expect(pending).toContainText('報價日 2026-11-05 的日 K 尚未顯示');
   filled = true;
   await page.clock.fastForward(61_000);
-  await expectInspectionDate(page, header, '2026-11-05 日K');
+  await expectInspectionDate(page, header, '2026/11/05 日K');
   await expect(header.locator('.inspection-prices')).toContainText(/C 43,?250\.00/);
   await expect(pending).toHaveCount(0);
   if ((page.viewportSize()?.width ?? 0) <= 1099) {
