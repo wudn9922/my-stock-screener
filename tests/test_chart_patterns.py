@@ -67,12 +67,13 @@ class DetectorTests(unittest.TestCase):
         data["Volume"] = np.concatenate([np.full(200, 300_000.0), np.full(250, 5_000_000.0), np.full(400, float(quiet))])
         return data
 
-    def test_flat_line_needs_a_doubled_past_and_a_quarter_of_the_volume(self):
+    def test_flat_line_needs_a_doubled_past_and_a_low_volume_now(self):
         def detect(data):
             weeks = cp.weekly(data)
             return cp.detect_flat(weeks, len(weeks) - 1)
         self.assertIsNotNone(detect(self.flat_frame()))
-        self.assertIsNone(detect(self.flat_frame(quiet=2_000_000)))
+        self.assertIsNotNone(detect(self.flat_frame(quiet=2_000_000)))  # 不再要求暴漲時的量是現在的幾倍
+        self.assertIsNone(detect(self.flat_frame(quiet=6_000_000)))
         self.assertIsNone(detect(self.flat_frame(peak=36)))
 
     def test_flat_line_must_be_thin_on_the_whole_chart_and_no_longer_falling(self):
@@ -83,11 +84,11 @@ class DetectorTests(unittest.TestCase):
         with mock.patch.dict(cp.FLAT, thickness=0.05):
             self.assertIsNone(detect(data))
         closes = data.Close.to_numpy().copy()
-        closes[-65:] = np.linspace(31.5, 27.5, 65)  # 最近 13 週緩跌，但仍在 20% 的箱子裡
+        closes[-65:] = np.linspace(31.5, 28.1, 65)  # 最近 13 週緩跌，但仍在 20% 的箱子裡
         data[["Open", "Close"]] = np.column_stack([closes, closes])
         data["High"], data["Low"] = closes + 0.2, closes - 0.2
         self.assertIsNone(detect(data))
-        with mock.patch.dict(cp.FLAT, recent_fall=1, min_touches=0):
+        with mock.patch.dict(cp.FLAT, recent_fall=1):
             self.assertIsNotNone(detect(data))
 
     def test_flat_line_needs_two_tops_and_two_bottoms_like_a_box(self):
@@ -98,6 +99,46 @@ class DetectorTests(unittest.TestCase):
         with mock.patch.dict(cp.FLAT, min_touches=99):
             self.assertIsNone(cp.detect_flat(weeks, len(weeks) - 1))
 
+    def test_flat_line_box_that_is_one_dip_and_rebound_is_not_flat(self):
+        data = self.flat_frame()
+        closes = data.Close.to_numpy().copy()
+        closes[-85:] = np.concatenate([np.linspace(34, 29, 60), np.linspace(29, 33.5, 25)])  # 只跌一次、彈一次
+        closes[-105:-85] = 38
+        data[["Open", "Close"]] = np.column_stack([closes, closes])
+        data["High"], data["Low"] = closes + 0.1, closes - 0.1
+        weeks = cp.weekly(data)
+        T = len(weeks) - 1
+        self.assertIsNone(cp.detect_flat(weeks, T))
+        with mock.patch.dict(cp.FLAT, min_touches=3, half_year=1, tilt=1, box_tilt=1):
+            self.assertIsNotNone(cp.detect_flat(weeks, T))
+
+    def test_flat_box_ignores_a_few_long_wicks_and_the_fall_into_it(self):
+        weeks = cp.weekly(self.flat_frame())
+        clean = cp.detect_flat(weeks, len(weeks) - 1)
+        self.assertLess(clean.level, 31.5)  # 前面從 60 跌下來的那段不算
+        self.assertLessEqual(clean.weeks, 82)
+        weeks.loc[len(weeks) - 30, "High"] = 36
+        self.assertAlmostEqual(cp.detect_flat(weeks, len(weeks) - 1).level, clean.level, delta=0.2)
+
+    def test_two_to_six_months_is_a_big_box_and_longer_is_a_flat_line(self):
+        data = self.flat_frame(peak=80)
+        closes = data.Close.to_numpy().copy()
+        closes[:-90] += 6  # 最近 18 週才在這個價位
+        data[["Open", "Close"]] = np.column_stack([closes, closes])
+        data["High"], data["Low"] = closes + 0.2, closes - 0.2
+        weeks = cp.weekly(data)
+        hit = cp.detect_flat(weeks, len(weeks) - 1)
+        self.assertEqual(hit.pattern, "flatbox")
+        self.assertLess(hit.weeks, cp.FLAT["line_weeks"])
+        self.assertEqual(build.flat_rows(self.flat_frame())[0]["pattern"], "flat")
+        with mock.patch.dict(cp.FLAT, line_weeks=999):
+            self.assertEqual(build.flat_rows(self.flat_frame())[0]["pattern"], "flatbox")
+
+    def test_flat_line_needs_a_quiet_half_year(self):
+        weeks = cp.weekly(self.flat_frame())
+        with mock.patch.dict(cp.FLAT, half_year=0.01):
+            self.assertIsNone(cp.detect_flat(weeks, len(weeks) - 1))
+
     def test_flat_breakout_is_found_on_any_day_after_the_week(self):
         data = self.flat_frame()
         self.assertEqual(build.flat_rows(data)[0]["status"], "forming")
@@ -105,7 +146,8 @@ class DetectorTests(unittest.TestCase):
             data = data.iloc[:-1]
         extra = frame([30.5, 30.5, 32.5, 35], spread=0.2, start=str(pd.Timestamp(data.Date.iloc[-1]).date() + pd.Timedelta(days=3)))
         row = build.flat_rows(pd.concat([data, extra], ignore_index=True))[0]
-        self.assertEqual((row["status"], row["days"]), ("broken", 1))
+        self.assertLess(row["level"], 32)  # 上緣是橫盤本身的，不含最前面跌進來那幾週
+        self.assertEqual((row["status"], row["days"]), ("broken", 2))
 
 
 class QuotedHitTests(unittest.TestCase):
@@ -170,6 +212,14 @@ class TrackTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
+    def test_a_quiet_stock_keeps_its_weekly_pattern_for_a_week(self):
+        found = [{"pattern": "flat", "note": "橫盤"}, {"pattern": "box", "note": "箱"}]
+        results = [("1101.TW", "2026-12-31", found), ("1102.TW", "2026-12-31", []), ("1103.TW", "2026-12-28", found), ("1104.TW", "2026-12-18", found)]
+        with mock.patch.dict(build.MIN_CURRENT, {"TW": 1}), mock.patch.object(build, "MIN_CURRENT_SHARE", 0):
+            rows = build.market_block("TW", [(s, d, [{"symbol": s, **row} for row in f]) for s, d, f in results])["rows"]
+        self.assertEqual([(row["symbol"], row["pattern"], row["note"]) for row in rows],
+                         [("1101.TW", "box", "箱"), ("1101.TW", "flat", "橫盤"), ("1103.TW", "flat", "橫盤，最近成交 2026-12-28")])
+
     def test_build_lists_box_and_keeps_a_failed_market(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(build.MIN_CURRENT, {"TW": 1, "US": 1}), \
                 redirect_stdout(io.StringIO()):
