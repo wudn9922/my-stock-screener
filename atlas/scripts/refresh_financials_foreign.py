@@ -30,6 +30,7 @@ import time
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
 import foreign_breaks as breaks
+import foreign_filed_eps
 import foreign_corrections as corrections
 import foreign_filing_basis as filing_basis
 import foreign_history_fill as history_fill
@@ -272,6 +273,7 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             period_review.protect(updated, document)
             if updated == document:
                 return
+        foreign_filed_eps.protect(updated, document)
         write_atomic(str(out / f"{key}.json"), updated)
         print(f"{key}: {source} {log}")
         stats["updated"] += 1
@@ -327,7 +329,8 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
 
     def unsearched(key):
         looked = fin.parse_day(files[key].get("olderAt"))
-        return not looked or (today - looked).days >= SETTLED_DAYS
+        changed = fin.parse_day(str(documents[key].get("generatedAt") or "")[:10])
+        return not looked or (today - looked).days >= SETTLED_DAYS or bool(changed and changed > looked)
 
     try:
         tickers = client.ticker_map() if client and (queue or archive and any(map(unsearched, files))) else {}
@@ -373,6 +376,21 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
     except (FetchError, SecForbidden, TooManyFailures) as error:
         text = "source-hold"
         print(f"::warning::Foreign SEC refresh held ({type(error).__name__}); files already written kept")
+    # Produced by the existing bounded SEC cover step. No new requests.
+    cover_state = read_json(Path(__file__).resolve().parents[2] / ".cache/us-cap-covers.json") or {}
+    reviewed = set()
+
+    def review_eps(key, facts, cik):
+        seen = ((cover_state.get("issuers") or {}).get(str(int(cik))) or {}).get("foreignEps") or {}
+        covers = {a: recs[key] for a, recs in seen.items() if key in recs}
+        corrected, holds = foreign_filed_eps.review(documents[key], facts, cik, covers, today.isoformat())
+        if corrected:
+            old_revisions = len((documents[key].get("quality") or {}).get("revisions") or ())
+            stats["corrected"] += max(0, len((corrected.get("quality") or {}).get("revisions") or ()) - old_revisions)
+            corrected["generatedAt"] = now.isoformat().replace("+00:00", "Z")
+            store(key, corrected, "per-listed-instrument EPS matched to its source/standard")
+        files[key].setdefault("historyHolds", {})["eps"] = {"counts": dict(sorted(holds.items()))}
+
     for key in sorted(files) if archive and tickers else ():
         if key not in tickers or not unsearched(key):
             continue
@@ -419,7 +437,14 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
         except PAYLOAD_ERRORS as error:
             print(f"{key}: foreign history evidence unusable ({type(error).__name__}); file remains due")
             continue
+        review_eps(key, facts, tickers[key])
+        reviewed.add(key)
         files[key] = assess(documents[key], {**files[key], "olderAt": today.isoformat()}, today)
+    # A checked-in primary receipt and the saved SEC ticker map require neither HTTP nor a bulk ZIP.
+    directory = (read_json(report / "fundamentals/us-market-progress.json") or {}).get("tickerMap") or {}
+    for key in sorted(documents.keys() & foreign_filed_eps.evidence.COLUMNS.keys() - reviewed):
+        if key in directory and clock() < stop:
+            review_eps(key, None, directory[key])
     # Only spare time and a ticker map ALREADY obtained by the regular lane; never spend a new request here.
     if archive and tickers and text == "checked" and clock() < stop:
         off = audit_off_roster(index, keys, out, tickers, archive, now, clock, stop, archived_checkpoint)

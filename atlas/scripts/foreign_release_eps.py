@@ -144,6 +144,8 @@ def eps_of(document, proven, read):
     {year end: {quarter end: diluted EPS on the basis of the stored annual EPS}}. proven: foreign_release_quarters.quarters.
     A file whose annual and quarterly EPS are not known to share a basis (no adrRatio) gets none.
     """
+    if (document.get("adrRatio") or {}).get("periodScoped"):
+        return {}  # a dated, per-column conversion; a single preferred scale is not admissible
     ratio, annual = (document.get("adrRatio") or {}).get("epsFactor"), document["annual"]
     if not ratio or not read:
         return {}

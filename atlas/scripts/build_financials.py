@@ -149,6 +149,7 @@ PROVEN_KINDS = ("interest-review", "filed-revenue-scope", "tw-filed-revenue-quar
 PROVEN_KINDS += ("domestic-filed-conflict",)
 PROVEN_KINDS += ("filed-adjacent-year",)
 PROVEN_KINDS += ("filed-foreign-Q4", "filed-presentation-currency", "filed-fiscal-duration")
+PROVEN_KINDS += ("foreign-filed-eps",)
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -779,6 +780,9 @@ def keep_filed_loss_signs(document, seen, previous=None):
             for r in (document.get("quality") or {}).get("revisions", []))):
         from foreign_period_review import protect as protect_fiscal_periods
         protect_fiscal_periods(document, previous)
+    if document and document.get("foreignReporter"):
+        from foreign_filed_eps import protect as protect_foreign_eps
+        protect_foreign_eps(document, previous)
     if document:
         from interest_expense import protect as protect_interest
         protect_interest(document, previous)
@@ -848,7 +852,7 @@ def adr_eps_factor(document):
     """k of a stored adrRatio (1 ADR = k ordinary shares, EPS per ADR = k × EPS per share), else None."""
     ratio = document.get("adrRatio") if isinstance(document, dict) else None
     factor = finite_number(ratio.get("epsFactor")) if isinstance(ratio, dict) else None
-    return factor if factor is not None and factor > 0 else None
+    return factor if factor is not None and factor > 0 and not ratio.get("periodScoped") else None
 
 
 def has_eps(periods):
@@ -1839,7 +1843,7 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
             adr_ratio = dict(prior)
         else:
             adr_ratio = {"basis": "Yahoo", "epsFactor": 1, "pairs": 0, "derivedAt": today_iso}
-    elif foreign and adr_eps_factor(previous) is None:
+    elif foreign and adr_eps_factor(previous) is None and not ((previous or {}).get("adrRatio") or {}).get("periodScoped"):
         # Yahoo EPS is per ADR; a stored SEC EPS is per ordinary share. Settled once, before the merge
         state, adr_ratio, reason, merged = resolve_eps_basis(
             {"annual": stored["annual"], "quarterly": stored["quarterly"]},

@@ -64,6 +64,23 @@ describe('basis note of the financials page', () => {
     expect(adrEpsNote(parsed({ epsFactor: 5 }))).toBe('EPS 以每單位 ADR 計（1 ADR ＝ 5 股普通股，由 SEC 每股數字換算）');
   });
 
+  it('distinguishes direct shares, GDS baskets and dated ADR receipts without inventing an ordinary share ratio', () => {
+    const direct = parsed({epsFactor: 1, underlying: 'direct'});
+    expect(epsUnitText(direct, 'annual', 0)).toBe('元／普通股');
+    expect(adrEpsNote(direct)).toBeNull();
+    const raw = adrDocument({epsFactor: 585, underlying: 'cpo', periodScoped: true});
+    const input = { ...raw, annual: { ...raw.annual, filedEps: [{ epsDiluted: { value: raw.annual.values.epsDiluted[0],
+      accn: '0001104659-26-052976', url: 'https://www.sec.gov/Archives/edgar/data/912892/reviewed.htm' } }, null] } };
+    const result = parseFinancials(input);
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') throw new Error('invalid fixture');
+    expect(epsUnitText(result.data, 'annual', 0)).toBe('元／GDS');
+    expect(epsUnitText(result.data, 'annual', 1)).toBe('元');
+    expect(adrEpsNote(result.data)).toContain('CPO');
+    expect(adrEpsNote(result.data)).not.toContain('585 股普通股');
+    expect(adrEpsNote(parsed({epsFactor: 1.2, underlying: 'ordinary', periodScoped: true}))).toContain('各期');
+  });
+
   it('shows a non-integer factor to two decimals', () => {
     expect(adrEpsNote(parsed({ epsFactor: 2.5 }))).toBe('EPS 以每單位 ADR 計（1 ADR ＝ 2.50 股普通股，由 SEC 每股數字換算）');
     expect(adrEpsNote(parsed({ epsFactor: 0.2 }))).toContain('1 ADR ＝ 0.20 股');
