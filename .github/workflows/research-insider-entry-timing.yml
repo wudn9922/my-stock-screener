@@ -1,0 +1,24 @@
+name: Research insider entry timing
+on:
+  push:
+    branches: [claude/research-insider-entry-timing]
+permissions:
+  contents: read
+concurrency:
+  group: research-insider-entry-timing
+  cancel-in-progress: true
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    strategy:
+      max-parallel: 1
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Print derived returns only
+        env:
+          ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
+          ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
+        run: python -c "import requests" || pip install -q requests; python -u research/insider-entry/entry_timing.py ${{ matrix.part }} 4 || echo STOPPED
