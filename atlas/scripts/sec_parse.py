@@ -1470,6 +1470,8 @@ def extract_periods(companyfacts, reference=None, prefer_latest_filing=False, cu
         filings(companyfacts, "us-gaap", existence, ANNUAL_FORMS | QUARTERLY_FORMS, {"USD"}, (80, 120)),
         compare_current=current is not None, current_document=current,
     )
+    from domestic_conflicts import hold_unverified_switches
+    hold_unverified_switches(result, current, companyfacts)
     result.prefer_latest_filing = True
     for frequency in ("annual", "quarterly"):
         for item in getattr(result, frequency):

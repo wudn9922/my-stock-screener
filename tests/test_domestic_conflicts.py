@@ -155,6 +155,37 @@ class Conflicts(unittest.TestCase):
             self.assertEqual(x["annual"]["values"]["revenue"],[1000000 if reported==1000000 else 1000])
             self.assertEqual(x["annual"]["values"]["grossProfit"],[400000])
 
+    def test_first_unproven_restating_proposal_keeps_published_year_and_quarters(self):
+        import seed_financials_sec as sec
+        from test_sec_restatements import fixture, original_only, NOW as instant
+        raw = fixture("synthetic-quarterly.json")
+        original = sec.extract_periods(original_only(raw))
+        original.skip = None
+        previous, _ = sec.merge_into_document(None, original, "TEST", instant)
+        for tag, val in raw["facts"]["us-gaap"].items():
+            for facts in val["units"].values():
+                for r in facts:
+                    r["accn"] = {"original-2023":ACC, "restated-2024":OLD}.get(r["accn"],r["accn"])
+                    if (r.get("start"),r["end"],r["accn"],tag) == ("2023-01-01","2023-12-31",OLD,d.NET):
+                        r["val"] = .4  # Other columns in this accession do not support this.
+        original_bytes = deepcopy(raw)
+        result = sec.extract_periods(raw,prefer_latest_filing=True,current=previous)
+        annual = result.annual[-1]
+        self.assertEqual((annual["values"]["revenue"],annual["values"]["netIncome"]), (2000,400))
+        self.assertEqual([q["values"]["netIncome"] for q in result.quarterly],previous["quarterly"]["values"]["netIncome"])
+        receipt = next(r for r in result.restatement_revisions if r["period"]=="annual" and r["field"]=="netIncome")
+        self.assertEqual((receipt["kind"],receipt["old"],receipt["new"],receipt["proposed"],receipt["accn"]),
+                         ("basis-unrestated",400,400,.4,OLD))
+        self.assertEqual(original_bytes,raw)
+
+    def test_new_sign_with_independent_common_earnings_can_be_accepted(self):
+        # Negative parent NI alone cannot substantiate a negative EPS.
+        row = {"netIncome":200,"dilutedShares":100,"epsDiluted":-2}
+        vals = {d.NET:200,d.SH:100,d.EPS:-2,d.COMMON[0]:-200}
+        self.assertTrue(d.proposed_is_supported(vals,"epsDiluted",-2,row))
+        vals.pop(d.COMMON[0])
+        self.assertFalse(d.proposed_is_supported(vals,"epsDiluted",-2,row))
+
     def test_repair_does_not_reinsert_bad_q4_after_extraction(self):
         from test_repair_q4_eps import stored_document
         for is_foreign in (False, True):

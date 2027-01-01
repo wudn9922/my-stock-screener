@@ -169,6 +169,94 @@ def check_filed(row, field, original, compared):
                  "filedEps": eps, "filedShares": shares, "filedCommonIncome": common_num(v, "epsDiluted" if field == "netIncome" else field)}
 
 
+def proposed_is_supported(v, field, proposed, row):
+    """The proposed *printed* value has independent, same-filing support, not just a later date."""
+    if field in MONEY:
+        return (same(dollar_line(v, field), proposed) and gross_identity(v)
+                and all(same(dollar_line(v, k), row.get(k)) for k in MONEY))
+    if field == "netIncome":
+        return (same(v.get(NET), proposed) and same(common_num(v,"epsDiluted"), proposed)
+                and same(eps_of(v,"epsDiluted"), row.get("epsDiluted"))
+                and same(v.get(SH), row.get("dilutedShares"))
+                and corroborates(eps_of(v,"epsDiluted"), v.get(SH), proposed))
+    if field in EPS_TAG:
+        return (same(eps_of(v,field), proposed) and same(v.get(NET), row.get("netIncome"))
+                and same(v.get(SH), row.get("dilutedShares"))
+                and corroborates(proposed, v.get(BSH if field == "epsBasic" else SH), common_num(v,field)))
+    return False
+
+
+def hold_unverified_switches(result, current, payload):
+    """An unproven new proposal must not become the baseline that the late review 'retains'.
+
+    This is only the material-restatement path, with an existing domestic USD document,
+    two real accession numbers, and a published prior value on precisely the same period.
+    Filing-level evidence from the new accession releases a verified switch. A rejected
+    proposal is an audit receipt, not a permanently refuted number.
+    """
+    if not current or not eligible(current) or "foreign-filer" in result.issues:
+        return
+    wanted = []
+    for r in result.restatement_revisions:
+        old, new, field = r.get("old"), r.get("new"), r.get("field")
+        if (field in (*MONEY,*EPS_TAG,"netIncome","operatingIncome","pretaxIncome","taxProvision")
+                and r.get("kind") == "restated" and ACC.fullmatch(str(r.get("accn")))
+                and ACC.fullmatch(str(r.get("originalAccn"))) and r["accn"] != r["originalAccn"]
+                and (scale(old,new) or field in (*EPS_TAG,"netIncome") and opposite(old,new))):
+            wanted.append(r)
+    if not wanted:
+        return
+    indexed = groups(payload, {r.get("secEnd") or r["end"] for r in wanted}, "9999-12-31")
+    for r in wanted:
+        p, end, field, old, new = (r[k] for k in ("period","end","field","old","new"))
+        b = current.get(p) or {}
+        if (b.get("end") or []).count(end) != 1:
+            continue
+        i = b["end"].index(end)
+        sec_end = r.get("secEnd") or end
+        if (not same(at(b.get("values",{}).get(field), i),old) or (at(b.get("secEnd"),i) or end) != sec_end):
+            continue
+        rows = [row for row in getattr(result,p) if row["end"] == end and same(row["values"].get(field),new)]
+        if len(rows) != 1:
+            continue
+        row = rows[0]
+        filings = [g for g in indexed.get((p,sec_end),()) if g[2] in (r["accn"],r["originalAccn"])]
+        proposed = [g for g in filings if g[2] == r["accn"]]
+        if (len(filings) == 2 and len(proposed) == 1 and len({g[0] for g in filings}) == 1
+                and proposed_is_supported(proposed[0][-1], field, new, row["values"])):
+            continue
+        reason = "unit-or-sign-conflict; published-value-retained"
+        retain_proposal(row, field, old, r, reason)
+        if p == "annual":
+            # Q4 can already have been computed from this annual proposal, and
+            # the other quarters can already be on its new reporting scope.
+            # Keep this one field on its old annual cycle. Never derive a replacement.
+            for qr in result.restatement_revisions:
+                if qr.get("period") != "quarterly" or qr.get("field") != field or qr.get("accn") != r["accn"] or qr.get("kind") != "restated":
+                    continue
+                qb = current.get("quarterly") or {}
+                if (qb.get("end") or []).count(qr["end"]) > 1:
+                    continue
+                prior = at(qb.get("values",{}).get(field), qb["end"].index(qr["end"])) if qr["end"] in qb.get("end",()) else None
+                for q in result.quarterly:
+                    source = q.get("extra",{}).get("secFilingBasis") or {}
+                    if (q["end"] == qr["end"] and source.get("accn") == r["accn"] and source.get("end") == sec_end
+                            and same(q["values"].get(field),qr["new"])):
+                        retain_proposal(q,field,prior,qr,"unverified-restated-annual; published-quarter-basis-retained")
+
+
+def retain_proposal(row, field, prior, receipt, reason):
+    if prior is None:
+        row["values"].pop(field,None)
+    else:
+        row["values"][field] = prior
+    filed_basis = row.get("extra",{}).get("secFilingBasis")
+    if isinstance(filed_basis,dict):
+        filed_basis["reportedFields"] = [f for f in filed_basis.get("reportedFields",[]) if f != field]
+        filed_basis["retainedFields"] = sorted(set(filed_basis.get("retainedFields",())) | {field})
+    receipt.update(kind="basis-unrestated",reason=reason,proposed=receipt["new"],old=prior,new=prior)
+
+
 def field_derived(doc, i, field):
     """Only an exactly reproducible FY minus three independent quarters, not a row-wide derived flag."""
     b = doc["quarterly"]
