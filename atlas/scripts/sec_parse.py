@@ -1441,6 +1441,9 @@ def _drop_colliding_quarters(built):
 def extract_periods(companyfacts, reference=None, prefer_latest_filing=False, current=None):
     """Legacy selection by default; opt in to material later-filing restatements."""
     from fiscal_reconcile import guard_comparatives
+    if current:
+        from sec_adjacent_year import reject_logged_comparatives
+        companyfacts = reject_logged_comparatives(companyfacts, current)
     companyfacts = guard_comparatives(companyfacts)
     result = _extract_periods(companyfacts, reference)
     if not prefer_latest_filing:
