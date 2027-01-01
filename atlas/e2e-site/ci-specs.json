@@ -2,6 +2,7 @@
   "required": [
     "approved.spec.ts",
     "batch42-design.spec.ts",
+    "batch46-retained-index.spec.ts",
     "entry-risk.spec.ts",
     "foreign-flow.spec.ts",
     "foreign-flow-periods.spec.ts",

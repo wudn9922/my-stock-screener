@@ -96,6 +96,8 @@ export interface YahooVolumeBound {
   shares: number;
 }
 export interface BarResult {
+  /** Latest exchange-date row of the public, identity-checked TPEx 1D series (never a live quote). */
+  officialTpexCloseDay?: string;
   /** Native 5m provider sequence, not last trade/retrieval time. Older caches safely lack this receipt. */
   nativeVolumeReceipt?: import('./volumeForecastFeed').YahooVolumeReceipt;
   yahooVolumeBounds?: YahooVolumeBound[];

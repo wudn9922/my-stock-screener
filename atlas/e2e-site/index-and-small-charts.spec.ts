@@ -5,7 +5,7 @@ import { indexCharts } from '../e2e-support/index-chart-fixture';
 import { settleLayout } from './layout';
 import { mockForecastCalendar, mockIndexTurnover } from './volume-forecast-fixture';
 import { archives } from './archive-fixture';
-import { buildReport, dailyBars, mockSite } from './mocks';
+import { buildReport, dailyBars, mockSite, yahooChart } from './mocks';
 
 const frames = (page: Page) => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
@@ -44,6 +44,74 @@ for (const symbol of ['^TWII', '^TWOII', '^GSPC']) {
     await expect(header.locator('.inspection-token').last()).toHaveAttribute('data-short', symbol === '^TWOII' ? /^C \d+\.\d$/ : /^C [\d,]+$/);
     expect(await legend.locator('.indicator-name').evaluateAll(names => names.map(name => name.getAttribute('data-short'))))
       .toEqual(expect.arrayContaining(symbol === '^GSPC' ? ['MA20', 'MA60', 'MA120'] : ['MA23', 'MA29', 'MA62']));
+  });
+}
+
+// Hold the HTTP response instead of adding sleeps. The chart must handle both
+// completion orders without a resize, symbol change, or a history reload.
+for (const scenario of ['candles-first-404', 'official-first-404', 'candles-first-money', 'candles-first-no-volume'] as const) {
+  test(`TWII compact volume pane follows the available data: ${scenario}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await indexCharts(page);
+    let releaseTurnover!: () => void, releaseCandles!: () => void;
+    const turnoverGate = new Promise<void>(resolve => { releaseTurnover = resolve; });
+    const candlesGate = new Promise<void>(resolve => { releaseCandles = resolve; });
+    const officialFirst = scenario === 'official-first-404';
+    const officialMoney = scenario === 'candles-first-money';
+    const noVolume = scenario === 'candles-first-no-volume';
+    await page.route('**/report/index-turnover/twse.json', async route => {
+      if (!officialFirst) await turnoverGate;
+      if (!officialMoney) return route.fulfill({ status: 404, body: 'not found' });
+      return route.fulfill({ json: {
+        version: 1, symbol: '^TWII', unit: 'TWD', shareUnit: 'shares', firstCheckedSession: '2026-10-08',
+        asOf: '2026-10-08', generatedAt: '2026-10-08T15:41:00Z',
+        source: { provider: '臺灣證券交易所', publisher: '金融監督管理委員會證券期貨局', dataset: '每日市場成交資訊',
+          datasetUrl: 'https://data.gov.tw/dataset/11672', license: '政府資料開放授權條款第1版',
+          licenseUrl: 'https://data.gov.tw/license', notice: '依政府資料開放授權條款第1版釋出。' },
+        rows: [{ date: '2026-10-08', turnoverTwd: 480e9, shares: 7e9, officialClose: '38667.49',
+          source: 'twse', fetchedAt: '2026-10-08T15:41:00Z' }], pending: {},
+      } });
+    });
+    await page.route('**/functions/v1/market-chart**', async route => {
+      const query = new URL(route.request().url()).searchParams, interval = query.get('interval');
+      if (query.has('quotes') || query.get('symbol') !== '^TWII' || !interval) return route.fallback();
+      if (officialFirst && interval === '1d') await candlesGate;
+      if (!noVolume) return route.fallback();
+      const raw = yahooChart('^TWII', interval);
+      for (const quote of raw.chart.result[0]!.indicators.quote) quote.volume = quote.volume.map(() => 0);
+      return route.fulfill({ json: raw });
+    });
+    const chart = page.getByTestId('chart'), header = page.getByTestId('ohlc-header');
+    const legend = page.locator('.chart-stage .chart-plot-frame > .chart-overlay');
+    const label = legend.locator('[data-indicator-volume-label]'), amount = legend.locator('[data-volume-value]');
+    try {
+      await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
+      if (officialFirst) {
+        // Ensure the source choice has actually rendered before returning prices.
+        await expect(label).toHaveText('成交量（參考）');
+        releaseCandles();
+      } else {
+        await expect(header).toContainText('O ');
+        await expect(chart).toHaveAttribute('data-has-bars', '');
+        await expect(label).toHaveText('成交金額');
+        await expect(amount).toHaveText('—');
+        await expect(chart).not.toHaveAttribute('data-compact-volume-pane', '');
+        releaseTurnover();
+      }
+      await expect(header).toContainText('O ');
+      await expect(chart).toHaveAttribute('data-has-bars', '');
+      await expect(label).toHaveText(officialMoney ? '成交金額' : '成交量（參考）');
+      await expect(amount).toHaveText(noVolume ? '—' : officialMoney ? '4,800億元' : '4,070,000 單位');
+      if (noVolume) {
+        await settleLayout(page);
+        await expect(chart).not.toHaveAttribute('data-compact-volume-pane', '');
+      } else {
+        await expect(chart).toHaveAttribute('data-compact-volume-pane', '');
+      }
+    } finally {
+      releaseCandles();
+      releaseTurnover();
+    }
   });
 }
 
@@ -193,10 +261,10 @@ test('index MA chips are neutral only when their displayed percent rounds to zer
   await expect(chip(61)).toHaveClass('up');
 });
 
-test('TPEx intraday controls require a grant and a historical chart disappears on revocation', async ({page}) => {
+test('TPEx intraday controls require a grant and a historical chart disappears on revocation', async ({page}, info) => {
   await page.clock.install({ time:new Date('2026-10-08T00:30:00Z') });
   await indexCharts(page);
-  let granted = true, offline = false, failedChecks = 0, chartReads = 0;
+  let close = 0, granted = true, offline = false, failedChecks = 0, chartReads = 0;
   const start = Date.parse('2026-10-07T01:00:00Z')/1000;
   const timestamp = Array.from({length:54},(_,i)=>start+300*i);
   const values = timestamp.map((_,i)=>290+i/100);
@@ -207,7 +275,18 @@ test('TPEx intraday controls require a grant and a historical chart disappears o
     if (params.get('accessOnly')==='1') return route.fulfill(granted
       ? {json:{symbol:'^TWOII',version:1,authorized:true}} : {status:403,json:{status:'unavailable'}});
     if (params.has('volumeProfile')) return route.fulfill({status:503,json:{status:'unavailable',reason:'outside-session'}});
-    if (!params.has('twRealtime')) return route.fallback();
+    if (!params.has('twRealtime')) {
+      // The public daily source stops at the same day as the historical candles.
+      const daily = yahooChart('^TWOII', '1d'), row = daily.chart.result[0]!, quote = row.indicators.quote[0]!;
+      const days = row.timestamp.filter(time => time < Date.parse('2026-10-07T16:00:00Z') / 1000).length;
+      row.timestamp.length = days;
+      for (const field of ['open', 'high', 'low', 'close', 'volume'] as const) quote[field].length = days;
+      row.meta.regularMarketTime = Date.parse('2026-10-07T05:30:00Z') / 1000;
+      row.meta.regularMarketPrice = quote.close[days - 1]!;
+      row.meta.chartPreviousClose = quote.close[days - 2]!;
+      close = quote.close[days - 1]!;
+      return route.fulfill({ json: daily });
+    }
     chartReads++;
     return route.fulfill({json:{chart:{result:[{meta:{symbol:'^TWOII',instrumentType:'INDEX',currency:'TWD',
       exchangeTimezoneName:'Asia/Taipei',dataGranularity:'5m',atlasRealtime:'fugle-history',atlasLastTradingDate:'2026-10-07'},
@@ -219,6 +298,11 @@ test('TPEx intraday controls require a grant and a historical chart disappears o
   await expect(page.getByTestId('tw-candle-coverage')).toContainText('最後交易日 2026-10-07');
   await expect(page.getByTestId('tw-candle-coverage')).not.toContainText('即時');
   await expect(page.getByTestId('stock-volume-forecast')).toHaveCount(0);
+  // The candles bring no quote: the public close of the same day stays in the header.
+  expect(close).toBeGreaterThan(0);
+  await expect(page.getByTestId('header-quote')).toContainText(close.toFixed(2));
+  await expect(page.getByTestId('chart-data-state')).toHaveText(/收盤價|最近報價/);
+  await page.screenshot({ path: info.outputPath('otc-history.png') });
   // Coming back with no connection is not a refusal: the chart and its saved timeframe stay.
   offline=true;
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));

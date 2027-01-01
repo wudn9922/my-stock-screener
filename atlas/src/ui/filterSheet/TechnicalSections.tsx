@@ -2,7 +2,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import {
   AMBUSH_PRESET_LABEL, AMOUNT_PRESETS, SHARE_VOLUME_PRESETS,
   TREND_FLAGS, TREND_LABELS, VOLATILITY_FILTERS, VOLATILITY_EDITOR_BOUNDS, VOLUME_PRESETS,
-  amountThresholdOf, amountUnit, dailyLatentPreset, formatAmount, isCustomVolume, toggleVolume,
+  CAP_PRESETS, amountThresholdOf, amountUnit, dailyLatentPreset, formatAmount, formatCap, isCustomVolume, toggleVolume,
   trendFlagUnavailable, volumeThresholdOf, type FilterState,
 } from '../../pages/screenerFilters';
 import { CHART_PATTERN_LABELS, PATTERN_STAGES, PATTERN_STAGE_LABELS, patternsOf, type ChartPattern, type PatternStage } from '../../report/chartPatterns';
@@ -126,6 +126,11 @@ export function TechnicalSections(props: TechnicalSectionsProps) {
             }} /><span>{amountCurrency}</span>
         </label></div>
         {amountInvalid && <p className="fs-unavailable" role="alert">請輸入有效的非負金額（最多六位小數）。</p>}
+      </Section>
+      <Section title="市值" unavailable={availability.cap} hint="公司總市值，以原始市場幣別計算；沒有市值資料的股票（例如 ETF）會被排除。">
+        <Choice label="市值下限" value={draft.cap ?? null}
+          options={[{ value: null, label: '不限' }, ...CAP_PRESETS[market].map(value => ({ value, label: `≥${formatCap(value, market)}` }))]}
+          onChange={value => update({ cap: toggleVolume(draft.cap ?? null, value) })} />
       </Section>
       <Section
         title="波動收斂"

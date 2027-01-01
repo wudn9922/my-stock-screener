@@ -1,6 +1,6 @@
 ﻿import math
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pandas as pd
 import yfinance as yf
@@ -189,6 +189,17 @@ def get_daily_download_period(max_ma):
         return "5y"
 
     return "10y"
+
+
+def dividend_steps(frame):
+    closes = pd.to_numeric(frame["Close"], errors="coerce")
+    cash = pd.to_numeric(frame["Dividends"], errors="coerce").fillna(0)
+    before = closes.where(closes > 0).ffill().shift()
+    return [
+        (get_timestamp_local_date(stamp, "US"), 1 - float(cash[stamp]) / float(before[stamp]))
+        for stamp in frame.index
+        if cash[stamp] > 0 and before[stamp] > cash[stamp]
+    ]
 
 
 def with_split_events(frame):
@@ -648,6 +659,31 @@ class MarketDataProvider:
                     )
 
         return frames
+
+    def get_dividend_steps(self, tickers, first_day):
+        """
+        美股每次現金股利的還原係數：1 − 股利 ÷ 除息前一日收盤（富途前復權的算法）。
+
+        回傳 {代號: [(除息日, 係數)]}；沒有配息是空清單，讀不到的代號不列入。
+        只給畫線位置用，不寫入 K 線存檔，也不公開。
+        """
+        found = {}
+        for start in range(0, len(tickers), YAHOO_CHUNK_SIZE):
+            chunk = tickers[start:start + YAHOO_CHUNK_SIZE]
+            try:
+                downloaded = yf.download(
+                    tickers=chunk, start=(first_day - timedelta(days=10)).isoformat(), interval="1d",
+                    progress=False, threads=False, auto_adjust=False, actions=True,
+                    group_by="column", timeout=25,
+                )
+            except Exception as exc:
+                print(f"⚠️ 畫線用的美股配息下載失敗：{type(exc).__name__}")
+                continue
+            for ticker in chunk:
+                frame = None if downloaded.empty else extract_yfinance_ticker(downloaded, ticker)
+                if frame is not None and {"Close", "Dividends"} <= set(frame.columns) and frame["Close"].notna().any():
+                    found[ticker] = dividend_steps(frame)
+        return found
 
     def get_minute_frames(
         self,

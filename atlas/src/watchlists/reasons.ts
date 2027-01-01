@@ -1,10 +1,10 @@
 import { foreignSteadyPill, foreignSteadyStatus } from '../report/foreignRanking';
-import { insiderClusterStatus, insiderConditionStatus } from '../report/insiderBuys';
+import { insiderConditionStatus } from '../report/insiderBuys';
 import { matchingPatterns, patternDetail } from '../report/chartPatterns';
 import { monthlyYoYs } from '../report/monthlyRevenue';
 import type { GroupItem } from '../report/schema';
 import type { SavedWatchlist, WatchlistVisit } from './model';
-import { activeChips, applyFilters, formatAmount, qualityLabel, recentExcludedEps, epsAccelStatus, epsStreak, filterAvailability, gateTally, growthRecordFor, maDeviation, parseFilters, removeFilter, screenerMa, type FilterChip, type FilterContext, type FilterState } from '../pages/screenerFilters';
+import { activeChips, applyFilters, formatAmount, formatCap, qualityLabel, recentExcludedEps, epsAccelStatus, epsStreak, filterAvailability, gateTally, growthRecordFor, maDeviation, parseFilters, removeFilter, screenerMa, type FilterChip, type FilterContext, type FilterState } from '../pages/screenerFilters';
 import { screenerPeValue } from '../fundamentals/peFigures';
 import { formatMarketVolume, formatPercent, formatRatio } from '../ui/format';
 
@@ -41,6 +41,7 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
   if (chip.id === 'vr') return `較前一交易日成交量 ${number(metrics?.volVsPrev, ' 倍')}`;
   if (chip.id === 'vol') return `20 日平均成交量 ${formatMarketVolume(metrics?.volumeAvg20, context.market)}`;
   if (chip.id === 'amt') return `20 日平均成交金額 ${formatAmount(metrics?.turnover20, context.market)}`;
+  if (chip.id === 'cap') return `市值 ${formatCap(item.profile?.marketCap, context.market)}`;
   if (chip.id === 'atr') return `ATR% ${number(metrics?.atrPct, '%')}`;
   if (chip.id === 'rng') return `20 日區間寬度 ${number(metrics?.range20, '%')}`;
   if (chip.id === 'pe') {
@@ -51,9 +52,10 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
       : figures?.peTtmMissing ? figures.reason ?? '近四季 EPS 資料不足' : `本益比 ${shown}`;
   }
   if (chip.id === 'insider' && state.insider) {
-    const status = insiderConditionStatus(context.insiderBuys, item.symbol, state.insider);
-    if (status === null) return 'SEC 內部人申報未確認';
+    const status = insiderConditionStatus(context.insiderBuys, item, state.insider);
+    if (status === null) return state.insider === 'small' && insiderConditionStatus(context.insiderBuys, item, 'buy') ? '市值或近半年漲跌未提供' : 'SEC 內部人申報未確認';
     if (state.insider === 'buy') return status ? '近 90 天有董事或主管買進' : '近 90 天沒有董事或主管買進';
+    if (state.insider === 'small') return insiderConditionStatus(context.insiderBuys, item, 'buy') ? `近 90 天有董事或主管買進，市值 ${number(item.profile?.marketCap == null ? null : item.profile.marketCap / 1e8, ' 億美元')}，近半年 ${formatPercent(metrics?.r126)}` : '近 90 天沒有董事或主管買進';
     return status ? '近 30 天達集體買進' : '近 30 天未達集體買進';
   }
   if (chip.id === 'fbuy') return foreignSteadyPill(context.foreignRanking, item.symbol)?.title ?? '外資持股紀錄未滿 13 週';
@@ -108,7 +110,7 @@ export function explainWatchlistChanges(visit: WatchlistVisit, list: SavedWatchl
     if (!item) return { title: '已不在目前來源名單，無法判定原始指標原因', conditions: [] };
     const conditions = chips.map(chip => ({
       label: chip.label, value: chip.unavailable ?? actualValue(chip, item, state, context),
-      passed: (chip.id === 'insider' && insiderClusterStatus(context.insiderBuys, item.symbol) === null)
+      passed: (chip.id === 'insider' && !!state.insider && insiderConditionStatus(context.insiderBuys, item, state.insider) === null)
         || (chip.id === 'fbuy' && foreignSteadyStatus(context.foreignRanking, item) === null)
         ? null : passing.get(chip.id)?.has(symbol) ?? null,
     }));
