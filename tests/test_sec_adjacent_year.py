@@ -195,6 +195,81 @@ class AdjacentYear(unittest.TestCase):
         d["split"]["events"] = [["2022-06-06", 20]]
         self.assertEqual(calc(d, f)[2][0]["reason"], "share-class-or-split-basis")
 
+    def test_split_needs_ratio_receipt_and_independent_printed_companion(self):
+        # AMZN-like figures: both the stored -0.03 and 9.04b shares are on a 20:1 basis.
+        # No amount in the SEC payload is produced by multiplying income by, or dividing it by, shares.
+        for mode in ("proven", "no-SEC-ratio", "wrong-day", "disputed-ratio", "no-companion", "straddled"):
+            with self.subTest(mode=mode):
+                doc, facts = fixture(-0.6, 0.14, "EarningsPerShareDiluted", "epsDiluted", "USD/shares")
+                doc["split"] = {"adjusted": True, "events": [["2023-06-06", 20]]}
+                doc["quarterly"]["values"] = {
+                    "epsDiluted": [-0.03],
+                    "dilutedShares": [9040000000 if mode != "no-companion" else 9050000000],
+                }
+                sh, sf = fixture(
+                    452000000,
+                    450000000,
+                    "WeightedAverageNumberOfDilutedSharesOutstanding",
+                    "dilutedShares",
+                    "shares",
+                )
+                facts["facts"]["us-gaap"].update(sf["facts"]["us-gaap"])
+                if mode != "no-SEC-ratio":
+                    add(
+                        facts,
+                        "StockholdersEquityNoteStockSplitConversionRatio1",
+                        None,
+                        "2023-06-07" if mode == "wrong-day" else "2023-06-06",
+                        20,
+                        "0000000042-23-000003",
+                        "Q2",
+                        2023,
+                        "2023-08-01",
+                        "10-Q",
+                        "pure",
+                    )
+                if mode == "disputed-ratio":
+                    add(
+                        facts,
+                        "StockholdersEquityNoteStockSplitConversionRatio1",
+                        None,
+                        "2023-06-06",
+                        10,
+                        "0000000042-23-000004",
+                        "Q2",
+                        2023,
+                        "2023-08-02",
+                        "10-Q",
+                        "pure",
+                    )
+                if mode == "straddled":
+                    facts["facts"]["us-gaap"]["EarningsPerShareDiluted"]["units"]["USD/shares"][-1][
+                        "filed"
+                    ] = "2024-02-01"
+                result, saved, _ = calc(doc, facts)
+                if mode == "proven":
+                    self.assertEqual(
+                        result["quarterly"]["values"], {"epsDiluted": [0.007], "dilutedShares": [9000000000]}
+                    )
+                    r = next(r for r in saved if r["field"] == "epsDiluted")
+                    self.assertEqual(
+                        (r["rawOld"], r["rawNew"], r["old"], r["new"]), (-0.6, 0.14, -0.03, 0.007)
+                    )
+                    self.assertEqual(r["splitEvidence"][0]["accn"], "0000000042-23-000003")
+                    self.assertEqual(calc(result, facts)[0], result)
+                    self.assertEqual(
+                        len(
+                            reject_logged_comparatives(facts, result)["facts"]["us-gaap"][
+                                "EarningsPerShareDiluted"
+                            ]["units"]["USD/shares"]
+                        ),
+                        2,
+                    )
+                    keep_filed_loss_signs(doc, NOW, previous=result)
+                    self.assertEqual(doc, result)
+                else:
+                    self.assertEqual(result["quarterly"]["values"]["epsDiluted"], [-0.03])
+
     def test_income_eps_worsening_blocks_income_not_independent_sales(self):
         d, f = fixture()
         inc, ff = fixture(800, 400, "NetIncomeLoss", "netIncome")

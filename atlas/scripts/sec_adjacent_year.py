@@ -8,6 +8,8 @@ from collections import defaultdict
 from copy import deepcopy
 from math import isclose
 
+import sec_adjacent_split as splits
+
 from duplicate_filed_periods import (
     ACC,
     EPS,
@@ -181,7 +183,10 @@ class Index:
         return (
             original,
             peers[0],
-            max(displaced, key=lambda p: (p["filed"], p["accn"])),
+            {
+                **max(displaced, key=lambda p: (p["filed"], p["accn"])),
+                "comparatives": sorted({p["accn"] for p in displaced}),
+            },
         ), None
 
     def veto_original_values(self, candidates):
@@ -190,7 +195,7 @@ class Index:
         # companyfacts only includes structured values; never claim to have read the HTML.
         wanted = defaultdict(set)
         for r in candidates:
-            wanted[r["accn"], unit(r["field"])].add(r["old"])
+            wanted[r["accn"], unit(r["field"])].add(r.get("rawOld", r["old"]))
         present = set()
         if wanted:
             for concept in self.gaap.values():
@@ -229,7 +234,8 @@ def receipt(doc, cik, field, i, tag, proof, today):
         neighbourEnd=peer["end"],
         neighbourAccn=peer["accn"],
         comparativeAccn=bad["accn"],
-        accessions=[original["accn"], bad["accn"], peer["accn"]],
+        comparativeAccessions=bad["comparatives"],
+        accessions=[original["accn"], peer["accn"], *bad["comparatives"]],
         comparativeFiled=bad["filed"],
         reason="adjacent-original-in-later-10-K",
     )
@@ -240,13 +246,7 @@ def supported_basis(doc, field, end, shared):
         return True
     # companyfacts' per-share facts are not class-qualified. Do not cross share classes
     # or translate split presentations without a separately verified per-share basis.
-    split = doc.get("split")
-    return (
-        not shared
-        and isinstance(split, dict)
-        and isinstance(split.get("events"), list)
-        and all(isinstance(e, list) and len(e) >= 2 and day(e[0]) and e[0] <= end for e in split["events"])
-    )
+    return not shared and splits.saved_events(doc, end) == []
 
 
 def proposal(doc, idx, cik, today, shared):
@@ -262,23 +262,50 @@ def proposal(doc, idx, cik, today, shared):
                 continue
             proven = []
             veto = None
+            split_proofs = None
+            if field in PER_SHARE and not shared and not supported_basis(doc, field, finish, False):
+                split_proofs = splits.certified(doc, idx, finish, today)
+            raw_old = splits.translated(old, field, split_proofs, raw=True) if split_proofs else old
+            # Unverified events may explain why we are holding a candidate; never write using them.
+            hinted = splits.saved_events(doc, finish) if field in PER_SHARE and not split_proofs else None
             for tag in tags:
-                proof, reason = idx.raw_proof(tag, finish, fq, old)
+                proof, reason = idx.raw_proof(tag, finish, fq, raw_old)
+                if not proof and not reason and hinted:
+                    hypothetical = splits.translated(old, field, [{"ratio": v} for _, v in hinted], raw=True)
+                    if idx.raw_proof(tag, finish, fq, hypothetical)[0]:
+                        reason = "share-class-or-split-basis"
                 if reason:
                     veto = reason
                 if proof:
-                    proven.append(receipt(doc, cik, field, i, tag, proof, today))
+                    r = receipt(doc, cik, field, i, tag, proof, today)
+                    if split_proofs:
+                        # If editions straddle the effective date they may already be restated.
+                        if max(p["filed"] for p in proof) >= split_proofs[0]["end"] or not splits.companion(
+                            doc, idx, field, i, proof[1], split_proofs
+                        ):
+                            veto = "unproved-split-presentation"
+                        else:
+                            r.update(
+                                rawOld=r["old"],
+                                rawNew=r["new"],
+                                old=old,
+                                new=splits.translated(r["new"], field, split_proofs),
+                                splitEvidence=split_proofs,
+                            )
+                    proven.append(r)
             if not proven and not veto:
                 continue
             decision = dict(period="quarterly", end=q["end"][i], field=field, old=old)
             if source(q, field, i) != "sec":
                 veto = "source-not-SEC"
-            elif not supported_basis(doc, field, finish, shared):
+            elif not split_proofs and not supported_basis(doc, field, finish, shared):
                 veto = "share-class-or-split-basis"
             elif len({(r["accn"], r["new"]) for r in proven}) != 1:
                 veto = veto or "conflicting-concepts"
             elif any(
-                orig and orig["val"] != proven[0]["new"] for t in tags if (orig := idx.own(t, finish, fq))
+                orig and orig["val"] != proven[0].get("rawNew", proven[0]["new"])
+                for t in tags
+                if (orig := idx.own(t, finish, fq))
             ):
                 veto = "ambiguous-filing-scope"
             if not veto and proven:
@@ -298,7 +325,7 @@ def proposal(doc, idx, cik, today, shared):
     present = idx.veto_original_values(out)
     accepted = []
     for r in out:
-        if (r["accn"], unit(r["field"]), r["old"]) in present:
+        if (r["accn"], unit(r["field"]), r.get("rawOld", r["old"])) in present:
             held.append(dict(r, reason="stored-value-also-in-original"))
         else:
             accepted.append(r)
@@ -486,8 +513,8 @@ def protect(doc, previous):
                 continue
             from filed_review_arbitration import independently_filed
 
-            if independently_filed(q, i, field, r["secEnd"], r) or not supported_basis(
-                doc, field, r["secEnd"], False
+            if independently_filed(q, i, field, r["secEnd"], r) or not splits.protects(
+                doc, field, r["secEnd"], r
             ):
                 continue
             q["values"][field][i] = r["new"]
@@ -512,9 +539,10 @@ def reject_logged_comparatives(payload, current):
             and r.get("comparativeAccn")
             and r.get("neighbourAccn")
         ):
-            reject[r["concept"], unit(r["field"])].add(
-                (r["start"], r["secEnd"], r["comparativeAccn"], r["old"])
-            )
+            for bad_acc in r.get("comparativeAccessions") or [r["comparativeAccn"]]:
+                reject[r["concept"], unit(r["field"])].add(
+                    (r["start"], r["secEnd"], bad_acc, r.get("rawOld", r["old"]))
+                )
     clean = {}
     for (tag, u), bad in reject.items():
         item = gaap.get(tag, {})
