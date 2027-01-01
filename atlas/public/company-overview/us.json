@@ -121,5 +121,16 @@
         "href": "https://www.sas-globalwafers.com/profile-tw/"
       }
     }
+  },
+  "taiwan": {
+    "9933.TW": {
+      "kind": "tw-annual",
+      "issuerName": "中鼎工程股份有限公司",
+      "category": "統包工程",
+      "summary": "替業主建造工廠及基礎設施，負責設計、採購設備與施工，也提供試車和維護服務。",
+      "checkedAt": "2027-01-01",
+      "sourceLabel": "中鼎 2025 年報（第 4.1 節，2027/01/01 核對）",
+      "href": "https://www.ctci.com/www/ctci2022/upload/page/PG1304-F1.pdf#page=107"
+    }
   }
 }

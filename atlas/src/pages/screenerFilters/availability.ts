@@ -6,7 +6,7 @@ import type { GrowthFile, GrowthRecord } from '../../fundamentals/GrowthProvider
 import { peRiverPercentile } from '../../fundamentals/peRiverRank';
 import {
   VOLATILITY_FILTERS, recentExcludedEps, volatilityValue,
-  type FilterAvailability, type FilterContext, type TrendFlag, type VolatilityKey,
+  type FilterAvailability, type FilterContext, type FilterState, type TrendFlag, type VolatilityKey,
 } from './state';
 import { growthRecordFor, maDeviation, screenerMa } from './values';
 
@@ -95,6 +95,7 @@ export function filterAvailability(items: readonly GroupItem[], context: FilterC
     dayVol: (context.dailyAsOf ?? context.asOf) && items.some(item => item.asOf === (context.dailyAsOf ?? context.asOf) && item.volume != null && item.status !== 'failed')
       ? null : '此群組沒有同一資料日的完整日 K 成交量',
     amt: any((item) => item.metrics?.turnover20) ? null : '此群組沒有完整 20 日平均成交金額資料',
+    cap: any((item) => item.profile?.marketCap) ? null : '此群組沒有市值資料，請改用全市場',
     fq: fundamentals(record => record.quality !== null),
     fqeps: fundamentals(record => record.quality !== null || recentExcludedEps(record) !== 0),
     ...(Object.fromEntries(VOLATILITY_FILTERS.map(filter => [
@@ -131,6 +132,12 @@ export function trendFlagUnavailable(flag: TrendFlag, availability: FilterAvaila
   if (flag === 'a200') return availability.ma200;
   if (flag === 'stack') return availability.ma20 ?? availability.ma50 ?? availability.ma200;
   return availability.tr;
+}
+
+/** Only the full-market list carries market values and half-year returns; elsewhere the small-company condition would wrongly find nothing. */
+export function insiderMarketCapUnavailable(insider: FilterState['insider'], items: readonly GroupItem[]): string | null {
+  return insider === 'small' && items.length > 0 && !items.some(item => item.profile?.marketCap != null && item.metrics?.r126 != null)
+    ? '這份名單沒有市值或近半年漲跌資料，請改用美股全市場' : null;
 }
 
 export function insiderBuysUnavailable(context: Pick<FilterContext, 'market' | 'insiderBuys'>): string | null {

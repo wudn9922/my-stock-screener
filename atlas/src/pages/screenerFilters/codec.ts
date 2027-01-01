@@ -1,10 +1,13 @@
 import { CHART_PATTERNS, PATTERN_STAGES } from '../../report/chartPatterns';
+import type { InsiderCondition } from '../../report/insiderBuys';
 import { FILTER_PARAM_MAX } from './pattern';
 import {
   EMPTY_FILTERS, MAX_GATE_QUARTERS, MAX_GATE_YEARS, MAX_STREAK_YEARS, SHARE_DEFAULT, TREND_FLAGS,
   VOLATILITY_FILTERS, formatNumber, hasEpsCondition, needsGrowth, needsMonthlyRevenue, volatilityFilterByKey,
   type ExtraGrowthGate, type FilterRange, type FilterState, type GrowthGate, type YearGate,
 } from './state';
+
+const INSIDER_CODES = [['cluster', '1'], ['buy', '2'], ['small', '3']] as const satisfies readonly (readonly [InsiderCondition, string])[];
 
 /**
  * Screener filter conditions: state, the compact `f` URL encoding and the pure filter itself.
@@ -20,6 +23,7 @@ import {
  * - dayvol: minimum shares in the latest completed daily bar on the observation date.
  * - vol: 20-session average volume ≥ N (canonical integer shares; Taiwan input/display uses lots)
  * - amt:N: mean of close × volume over 20 complete sessions ≥ N (integer local currency; input in millions).
+ * - cap:N: company value ≥ N (integer local currency).
  * - fq:partial excludes limited; fq:good keeps good and unknown; fqeps:1 excludes recent four low-confidence EPS slots.
  *   Unknown financial quality is kept; unavailable group-wide data leaves the condition unapplied.
  * - atr:N: ATR% ≤ N (Wilder ATR14 ÷ close × 100, inclusive); rng:N: 20-day range width ≤ N% ((20-bar highest high −
@@ -132,7 +136,7 @@ export function parseFilters(value: string | null | undefined): FilterState {
     if (!key) continue;
     if (key === 'nonophigh' && parts.length === 1 && parts[0] === '1') { state.excludeHighNonOp = true; continue; }
     if (key === 'ib') {
-      state.insider = parts.length === 1 && parts[0] === '1' ? 'cluster' : parts.length === 1 && parts[0] === '2' ? 'buy' : null;
+      state.insider = parts.length === 1 ? INSIDER_CODES.find(([, code]) => code === parts[0])?.[0] ?? null : null;
       continue;
     }
     if (key === 'fb') {
@@ -176,6 +180,9 @@ export function parseFilters(value: string | null | undefined): FilterState {
     } else if (key === 'amt') {
       const amt = parts.length === 1 ? number(parts[0]) : null;
       if (amt !== null && Number.isSafeInteger(amt) && amt > 0) state.amt = amt;
+    } else if (key === 'cap') {
+      const cap = parts.length === 1 ? number(parts[0]) : null;
+      if (cap !== null && Number.isSafeInteger(cap) && cap > 0) state.cap = cap;
     } else if (key === 'fq' && parts.length === 1) {
       if (parts[0] === 'partial' || parts[0] === 'good') state.fq = parts[0];
     } else if (key === 'fqeps' && parts.length === 1 && parts[0] === '1') state.fqeps = true;
@@ -231,7 +238,8 @@ export function serializeFilters(state: FilterState): string {
   if (state.vol !== null) tokens.push(`vol:${state.vol}`);
   if (state.dayVol != null) tokens.push(`dayvol:${state.dayVol}`);
   if (state.amt != null) tokens.push(`amt:${state.amt}`);
-  if (state.insider) tokens.push(state.insider === 'cluster' ? 'ib:1' : 'ib:2');
+  if (state.cap != null) tokens.push(`cap:${state.cap}`);
+  if (state.insider) tokens.push(`ib:${INSIDER_CODES.find(([condition]) => condition === state.insider)![1]}`);
   if (state.fbuy) tokens.push('fb:13');
   if (state.fq) tokens.push(`fq:${state.fq}`);
   if (state.fqeps) tokens.push('fqeps:1');

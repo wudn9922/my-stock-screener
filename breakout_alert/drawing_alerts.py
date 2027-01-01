@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from breakout_alert.atlas_links import atlas_alert_links
-from breakout_alert.trend_levels import project_trend
+from breakout_alert.trend_levels import bar_date, project_trend
 from breakout_alert.web_push import Delivery, PushingNotifier, combined_delivery, discord_delivery
 
 
@@ -90,6 +90,10 @@ class AlertLine:
     drawing_type: str
     timeframe: str
     geometry: tuple | None = None
+    # 箱型的兩個角（時間, 成交價）；美股警報要換算成還原股利後的位置
+    corners: tuple | None = None
+    # 只有用還原股利後的位置判斷時才有值：同一條線以成交價計算的價位
+    traded_level: float | None = None
 
 
 @dataclass
@@ -414,13 +418,14 @@ def extract_alert_lines(
         top = max(first_price, second_price)
         bottom = min(first_price, second_price)
 
+        corners = ((first_time, first_price), (second_time, second_price))
         lines = [
-            make_line("top", top, "箱頂", "矩形上緣")
+            replace(make_line("top", top, "箱頂", "矩形上緣"), corners=corners)
         ]
 
         if top - bottom > LEVEL_EPSILON:
             lines.append(
-                make_line("bottom", bottom, "箱底", "矩形下緣")
+                replace(make_line("bottom", bottom, "箱底", "矩形下緣"), corners=corners)
             )
 
         return lines
@@ -610,6 +615,32 @@ def load_drawing_watchlist(store, now_ts=None):
     )
 
 
+def dividend_factor(steps, day):
+    """該日之後每次除息的還原係數相乘；與圖表的 dividendView.ts 相同。"""
+    product = 1.0
+    for ex_date, factor in steps:
+        if ex_date > day:
+            product *= factor
+    return product
+
+
+def restored_line(line, steps):
+    """
+    美股圖表預設還原股利：趨勢線與箱型的每個端點跟著當時的 K 棒調整。
+    警報用同樣的位置判斷，才會等於圖上看到的線；水平線與射線是固定價位，不變。
+    """
+    def price(stamp, value):
+        day = bar_date(datetime.fromtimestamp(stamp, timezone.utc), "US", "1D")
+        return value * dividend_factor(steps, day)
+
+    if line.geometry is not None:
+        t0, p0, t1, p1, span = line.geometry
+        return replace(line, geometry=(t0, price(t0, p0), t1, price(t1, p1), span))
+
+    pick = max if line.key.endswith("#top") else min
+    return replace(line, level=pick(price(*corner) for corner in line.corners))
+
+
 def classify_zone(price, level):
     price = safe_price(price)
     level = safe_price(level)
@@ -702,6 +733,12 @@ def advance_line(
     if line.geometry is not None:
         state["geometry"] = list(line.geometry)
 
+    if line.corners is not None:
+        state["corners"] = [list(corner) for corner in line.corners]
+
+    if line.traded_level is not None:
+        state["restored"] = True
+
     previous_side = (
         previous.get("side")
         if previous else None
@@ -716,8 +753,13 @@ def advance_line(
         previous is None
         or previous_side not in {"above", "below"}
         or previous_level is None
+        # 第一次改用還原後的位置時價位會跳一下，那不是突破
+        or (line.traded_level is not None and previous.get("restored") is not True
+            and abs(line.traded_level - line.level) > LEVEL_EPSILON)
         or (previous.get("geometry") != state["geometry"] or previous.get("tf") != line.timeframe
-            if line.geometry is not None else abs(previous_level - line.level) > LEVEL_EPSILON)
+            if line.geometry is not None
+            else previous.get("corners") != state["corners"] if previous.get("corners") and line.corners
+            else abs(previous_level - line.level) > LEVEL_EPSILON)
     ):
         if zone == "middle":
             side = (
@@ -733,7 +775,7 @@ def advance_line(
         return state, "baseline"
 
     # 價位沒有實質變動時保留原值，避免無意義的寫入
-    if line.geometry is None:
+    if line.geometry is None and line.corners is None:
         state["level"] = previous_level
 
     if zone == "middle" or zone == previous_side:
@@ -983,15 +1025,42 @@ class DrawingAlertEngine:
         self,
         store,
         notifier,
-        cash_reader=None
+        cash_reader=None,
+        dividend_steps=None
     ):
         self.cash_reader = cash_reader
+        # (代號, 最早日期) → {代號: [(除息日, 係數)]}；未提供時沿用成交價
+        self.dividend_steps = dividend_steps
+        self.us_steps = {}
         self.store = store
         self.notifier = notifier
         self.fallback_state = None
 
     def set_cash_evidence(self, reader):
         self.cash_reader = reader
+
+    def needs_dividends(self, entry, line):
+        return (self.dividend_steps is not None and entry.market == "US"
+                and (line.geometry is not None or line.corners is not None))
+
+    def load_dividends(self, entries):
+        """一次取得所有需要的美股配息係數；失敗的代號為 None，該次略過那些線。"""
+        first_days = {}
+        for entry in entries:
+            stamps = [stamp for line in entry.lines if self.needs_dividends(entry, line)
+                      for stamp in ((line.geometry[0],) if line.geometry else [t for t, _ in line.corners])]
+            if stamps:
+                first_days[entry.ticker] = bar_date(
+                    datetime.fromtimestamp(min(stamps), timezone.utc), "US", "1D")
+        self.us_steps = {}
+        if not first_days:
+            return
+        try:
+            found = self.dividend_steps(list(first_days), min(first_days.values()))
+        except Exception as exc:
+            print(f"⚠️ 畫線用的美股配息讀取失敗：{type(exc).__name__}")
+            found = {}
+        self.us_steps = {ticker: found.get(ticker) for ticker in first_days}
 
     def load_states(self, now=None):
         """
@@ -1256,18 +1325,29 @@ class DrawingAlertEngine:
 
         evaluated = []
         for line in entry.lines:
+            level = line.level
+            traded_level = None
+            quoted_at = getattr(quote, "quoted_at", None)
             if line.geometry is not None:
-                level = safe_price(project_trend(line.geometry, entry.market, line.timeframe,
-                                                 getattr(quote, "quoted_at", None)))
-                if level is None:
-                    previous = copy.deepcopy(previous_lines.get(line.key))
-                    if isinstance(previous, dict):
-                        previous["pending"] = None
-                        lines[line.key] = previous
-                    summary["skipped"] = summary.get("skipped", 0) + 1
-                    continue
-                line = replace(line, level=level)
-            evaluated.append(line)
+                level = safe_price(project_trend(line.geometry, entry.market, line.timeframe, quoted_at))
+            if self.needs_dividends(entry, line):
+                traded_level = level
+                steps = self.us_steps.get(entry.ticker)
+                if steps is None:
+                    # 抓不到配息就這次先不判斷，不能改用另一種價位而誤報
+                    level = None
+                elif steps and level is not None:
+                    shown = restored_line(line, steps)
+                    level = shown.level if line.geometry is None else safe_price(
+                        project_trend(shown.geometry, entry.market, line.timeframe, quoted_at))
+            if level is None:
+                previous = copy.deepcopy(previous_lines.get(line.key))
+                if isinstance(previous, dict):
+                    previous["pending"] = None
+                    lines[line.key] = previous
+                summary["skipped"] = summary.get("skipped", 0) + 1
+                continue
+            evaluated.append(replace(line, level=level, traded_level=traded_level))
 
         evaluated_entry = replace(entry, lines=evaluated)
         for line in evaluated:
@@ -1364,6 +1444,7 @@ class DrawingAlertEngine:
 
             return summary
 
+        self.load_dividends(entries)
         plans = []
         alert_budget = MAX_ALERTS_PER_RUN
 

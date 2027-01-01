@@ -16,8 +16,13 @@ export interface SitePreferences {
   screenerDensity?: ScreenerDensity;
   /** `tw`: 紅漲綠跌 (default); `us`: 綠漲紅跌. */
   colors: ColorConvention;
+  /** The reader's own choice of dividend-restored charts, by market. Unset follows `restoresDividends`. */
+  dividends?: Partial<Record<string, boolean>>;
   recent: RecentSearch[];
 }
+
+/** US charts open with dividends restored, as Futu does; Taiwan charts open at traded prices. */
+export const restoresDividends = (market: string, choice: SitePreferences['dividends']) => choice?.[market] ?? market === 'US';
 
 const KEY = storageName('atlas-site-preferences');
 const defaults: SitePreferences = { colors: 'tw', recent: [] };
@@ -30,6 +35,7 @@ function read(): SitePreferences {
     return {
       colors: data.colors === 'us' ? 'us' : 'tw',
       ...(data.screenerDensity === 'compact' ? { screenerDensity: 'compact' } : {}),
+      ...(data.dividends && typeof data.dividends === 'object' ? { dividends: Object.fromEntries(Object.entries(data.dividends).filter(([, on]) => typeof on === 'boolean')) } : {}),
       recent: Array.isArray(data.recent)
         ? normalizedRecent(data.recent.filter(item => !!item && typeof item.symbol === 'string')
             .map(item => ({ symbol: item.symbol, name: typeof item.name === 'string' ? item.name : '' })))
@@ -91,6 +97,9 @@ export const sitePreferences = {
   },
   setColors(colors: ColorConvention) {
     write({ ...preferences(), colors });
+  },
+  setDividends(market: string, on: boolean) {
+    write({ ...preferences(), dividends: { ...preferences().dividends, [market]: on } });
   },
   addRecent(entry: RecentSearch, directory: readonly RecentSearch[] = []) {
     const previous = preferences();

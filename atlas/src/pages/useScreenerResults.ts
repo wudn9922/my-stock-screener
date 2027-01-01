@@ -22,6 +22,7 @@ import {
   chartPatternsUnavailable,
   foreignSteadyUnavailable,
   insiderBuysUnavailable,
+  insiderMarketCapUnavailable,
   filterAvailability,
   growthQualityAvailability,
   growthRecordFor,
@@ -95,8 +96,10 @@ export function useScreenerResults({
   const monthlyRevenueBlocked = market === 'TW' && needsMonthlyRevenue(filters) && !monthlyRevenue;
   const [insiderAttempt, setInsiderAttempt] = useState(0);
   const insiderBuys = useInsiderBuys(market === 'US' && (sheetOpen || !!filters.insider), insiderAttempt);
-  const insiderSourceStatus = insiderBuysUnavailable({ market, insiderBuys });
-  const insiderBlocked = !!filters.insider && insiderSourceStatus !== null;
+  const insiderStatusFor = useCallback((state: FilterState) => state.insider
+    ? insiderBuysUnavailable({ market, insiderBuys }) ?? insiderMarketCapUnavailable(state.insider, viewItems) : null, [market, insiderBuys, viewItems]);
+  const insiderSourceStatus = insiderStatusFor(filters);
+  const insiderBlocked = insiderSourceStatus !== null;
   const [foreignAttempt, setForeignAttempt] = useState(0);
   const foreignRanking = useForeignRanking(market === 'TW' && (sheetOpen || !!filters.fbuy), foreignAttempt);
   const foreignStatus = foreignSteadyUnavailable({ market, foreignRanking });
@@ -167,10 +170,10 @@ export function useScreenerResults({
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(
     (draft: FilterState) => (market === 'TW' && needsMonthlyRevenue(draft) && !monthlyRevenue) ||
-      (draft.insider && insiderSourceStatus !== null) || (draft.fbuy && foreignStatus !== null) || (draft.kp && patternsStatus !== null) || growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
+      insiderStatusFor(draft) !== null || (draft.fbuy && foreignStatus !== null) || (draft.kp && patternsStatus !== null) || growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
       ? null
       : filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
-    [market, monthlyRevenue, insiderSourceStatus, foreignStatus, patternsStatus, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
+    [market, monthlyRevenue, insiderStatusFor, foreignStatus, patternsStatus, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
   );
   const coverage = useCallback(
     (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => ({

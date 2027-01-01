@@ -52,6 +52,14 @@ it('seeds only completed traded session bars, then replaces duplicate timestamps
   expect(sessionPath([], [{ time: open - 1, price: 10 }], { day, open, close }).line).toBe('');
 });
 
+it('counts only distinct valid trade times; a duplicate quote and seed do not make a line', () => {
+  const bounds = { day, open, close };
+  const first = { time: open + 300, price: 12 };
+  expect(sessionPath([], [], bounds).count).toBe(0);
+  expect(sessionPath([first, { time: open + 299, price: NaN }], [first], bounds).count).toBe(1);
+  expect(sessionPath([first], [{ time: open + 301, price: 12 }], bounds).count).toBe(2);
+});
+
 const unix = (date: string) => Date.parse(date) / 1000;
 const usOpen = unix('2026-12-14T14:30:00Z'), usClose = unix('2026-12-14T21:00:00Z');
 const usNow = unix('2026-12-15T08:38:00Z');

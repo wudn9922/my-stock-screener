@@ -174,7 +174,11 @@ export class StaticSeriesProvider implements MarketDataProvider {
   }
 
   async hasSymbol(symbol: string, signal?: AbortSignal): Promise<boolean> {
-    return (await this.listSymbols(signal)).has(normalizeSymbol(symbol));
+    const normalized = normalizeSymbol(symbol);
+    const symbols = await this.listSymbols(signal);
+    // The publisher always gives the official OTC index its own public file. A
+    // failed directory read must not reroute its guest chart to an auth-only feed.
+    return symbols.has(normalized) || (normalized === '^TWOII' && this.index?.ok === false);
   }
 
   async getSymbolTimeframes(): Promise<readonly Timeframe[]> {
@@ -199,6 +203,8 @@ export class StaticSeriesProvider implements MarketDataProvider {
       adjusted: false,
       priceBasis: 'unadjusted',
       ...(quote ? { quote } : {}),
+      ...(timeframe === '1D' && data.symbol === '^TWOII' && data.source === 'TPEx 櫃買中心'
+        ? { officialTpexCloseDay: new Date(bars.at(-1)!.time * 1000).toISOString().slice(0, 10) } : {}),
       asOf: data.asOf,
       latestBarAt: bars.at(-1)!.time,
       dataState: 'delayed',

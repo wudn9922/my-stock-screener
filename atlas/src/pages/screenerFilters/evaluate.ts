@@ -98,13 +98,14 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
   // Same rule as P/E: a missing river file or a stock without a current river position is excluded, never kept.
   if (state.per) tests.push(item => item.status !== 'failed' && inRange(peRiverPercentile(context.peRiver, item.symbol), state.per!));
   if (state.amt != null && !available.amt) tests.push(item => (item.metrics?.turnover20 ?? -Infinity) >= state.amt!);
+  if (state.cap != null && !available.cap) tests.push(item => (item.profile?.marketCap ?? -Infinity) >= state.cap!);
   const record = (item: GroupItem) => growthRecordFor(item, context.growth);
   if (state.fq) tests.push(item => {
     const quality = record(item)?.quality;
     return quality == null || (state.fq === 'good' ? quality === 'good' : quality !== 'limited');
   });
   const insider = state.insider;
-  if (insider) tests.push(item => context.market === 'US' && item.status !== 'failed' && insiderConditionStatus(context.insiderBuys, item.symbol, insider) === true);
+  if (insider) tests.push(item => context.market === 'US' && item.status !== 'failed' && insiderConditionStatus(context.insiderBuys, item, insider) === true);
   if (state.fbuy) tests.push(item => context.market === 'TW' && item.status !== 'failed' && foreignSteadyStatus(context.foreignRanking, item) === true);
   if (state.kp) {
     const kp = state.kp;

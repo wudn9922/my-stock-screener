@@ -1,3 +1,4 @@
+import { retainedMarketNotice } from '../report/marketDate';
 import { foreignSteadyNotice } from '../report/foreignRanking';
 import { insiderCoverageNotice } from '../report/insiderBuys';
 import { monthlyRevenueCoverageNotice } from '../report/monthlyRevenue';
@@ -200,6 +201,7 @@ function ScreenerView({
     ? `${formatDateTime(groupDates[0]!, false)}${groupDates.length > 1 ? ` ～ ${formatDateTime(groupDates.at(-1)!, false)}` : ''}`
     : null;
   const headDate = universeMarketData?.asOf ? formatDateTime(universeMarketData.asOf, false) : (groupDateText ?? formatDateTime(report.reportDate, false));
+  const retainedNotice = retainedMarketNotice(report, market);
   const fixedDailyGroup = !manualList && !isHot && !universeMarket && group.kind === 'fixed';
   const scopedResults = fixedDailyGroup || !!universeMarket;
   // A fixed group can be empty, so its report date cannot depend on the rows' data dates.
@@ -239,6 +241,7 @@ function ScreenerView({
         sourceNotes={<><ScreenerSourceMeta data={universeMarketData} />
           <ScreenerSourceNote data={universeMarketData} open={noteOpen} setOpen={setNoteOpen} /></>}
       />
+      {retainedNotice && <p className="screener-source-caption" role="status">{retainedNotice}</p>}
       {tools}
       <ScreenerResultSummary tablet={tablet} density={density}
         source={source} results={results} compact={compact} filters={filters} setFilters={setFilters}
