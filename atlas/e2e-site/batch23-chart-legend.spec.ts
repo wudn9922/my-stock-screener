@@ -90,6 +90,7 @@ for (const [market, name, url] of scenarios) {
     if (market !== 'mexc') await expect(legend.locator('[data-volume-average]')).toHaveText(/\d/);
     await expect(legend).toContainText(market === 'index' ? /[ES]MA ?\d+/ : /EMA ?20/);
     if (market === 'tw') await settleTaiwanInspectionHeader(page);
+    if (name === 'TWII') await settleTaiwanInspectionHeader(page, 'index');
     const base = await candlePaint(page);
     const quiet = await legendText(legend);
     expect(quiet.bad).toEqual([]);

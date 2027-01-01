@@ -226,22 +226,26 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
   await expect(page.getByText("87.33%").first()).toBeVisible();
   await page.getByTestId("chips-part-institutions").click();
   const institutional = page.getByRole("region", { name: "籌碼", exact: true }).getByRole("region", { name: "法人買賣超", exact: true });
-  await expect(institutional.locator(".research-provenance").first()).toContainText("2026-10-22");
+  await expect(institutional.locator(".research-provenance").first()).toContainText("2026/10/22");
   // No separate unit switch; each reading uses the shared whole-lot/odd-lot convention.
   await expect(institutional.getByRole("combobox")).toHaveCount(2);
   await expect(institutional.locator('option[value="shares"], option[value="lots"]')).toHaveCount(0);
   const stat = (label: string) => institutional.locator(".research-stat").filter({
     has: page.getByText(label, { exact: true }),
   }).locator("dd");
-  await expect(stat("資料日買進").getByTitle("原始股數：12,403,967 股")).toContainText("12,404 張");
-  await expect(stat("資料日買賣超").getByTitle("原始股數：-12,694,626 股")).toContainText("-12,695 張");
-  await expect(stat("資料日買賣超").locator(".sr-only")).toHaveText("（原始股數：-12,694,626 股）");
+  await expect(stat("10/22 賣出")).toHaveCount(1);
+  await expect(stat("10/22 買進").getByTitle("原始股數：12,403,967 股")).toContainText("12,404 張");
+  await expect(stat("10/22 買賣超").getByTitle("原始股數：-12,694,626 股")).toContainText("-12,695 張");
+  await expect(stat("10/22 買賣超").locator(".sr-only")).toHaveText("（原始股數：-12,694,626 股）");
   await expect(stat("外資淨買超／當日成交量")).toHaveText("-42.6%");
   const caption = institutional.locator("figcaption");
+  await expect(caption).toContainText("2026/10/22");
+  await expect(institutional.getByRole("slider")).toHaveAttribute("aria-valuetext", "2026/10/22");
+  await expect(institutional.locator(".research-plot > small")).toHaveText(/^\d{4}\/\d{2}\/\d{2} – 2026\/10\/22$/);
   await expect(caption.getByTitle("原始股數：-12,694,626 股")).toContainText("-12,695 張");
-  await expect(institutional.locator("svg rect title").last()).toHaveText("2026-10-22 -12,695 張（原始股數：-12,694,626 股）");
+  await expect(institutional.locator("svg rect title").last()).toHaveText("2026/10/22 -12,695 張（原始股數：-12,694,626 股）");
   await institutional.getByLabel("法人", { exact: true }).selectOption("trust");
-  await expect(stat("資料日買賣超").getByTitle("原始股數：1,349,951 股")).toContainText("1,350 張");
+  await expect(stat("10/22 買賣超").getByTitle("原始股數：1,349,951 股")).toContainText("1,350 張");
   await expect(caption.getByTitle("原始股數：1,349,951 股")).toContainText("1,350 張");
   await institutional.getByLabel("法人", { exact: true }).selectOption("foreign");
   await expect(institutional).toContainText("法人買超日價格區間（估計）");
@@ -310,14 +314,41 @@ test("institutional flow keeps signed odd lots and zero in shares across all rea
     has: page.getByText(label, { exact: true }),
   }).locator("dd");
   await institutional.getByLabel("法人", { exact: true }).selectOption("dealer");
-  await expect(stat("資料日買賣超")).toHaveText("-295 股");
+  await expect(stat("10/22 買賣超")).toHaveText("-295 股");
   await expect(institutional.locator("figcaption")).toContainText("-295 股");
-  await expect(institutional.locator("svg rect title").last()).toHaveText("2026-10-22 -295 股");
+  await expect(institutional.locator("svg rect title").last()).toHaveText("2026/10/22 -295 股");
   await institutional.getByText("每日明細與法人分類", { exact: true }).click();
   await expect(institutional.getByRole("cell", { name: "-295 股", exact: true })).toBeVisible();
   await institutional.getByLabel("法人", { exact: true }).selectOption("trust");
-  await expect(stat("資料日買賣超")).toHaveText("0 股");
+  await expect(stat("10/22 買賣超")).toHaveText("0 股");
   await expect(institutional.locator("figcaption")).toContainText("0 股");
+});
+test("institutional flow uses 當日 when the source provides no date", async ({ page }) => {
+  await setup(page);
+  const symbol = "2330.TW";
+  const role = { windows: {} };
+  const body = Buffer.from(JSON.stringify({
+    symbol, market: "TW", currency: "TWD", unit: "shares",
+    methodVersion: "research-v1", source: "臺灣證券交易所 T86",
+    sourceUrl: "https://www.twse.com.tw/rwd/zh/fund/T86",
+    asOf: null, status: "unavailable", fetchedAt: null, publishedAt: null, missingReason: null,
+    rows: [], summary: { foreign: role, trust: role, dealer: role },
+    costs: { foreign: {}, trust: {}, dealer: {} }, priceBasis: "close",
+  }));
+  await page.route("**/report/research/institutions.json", route => route.fulfill({
+    json: { generatedAt: "2026-10-22T10:00:00Z", storage: { format: "research-market-v1",
+      markets: { TW: { path: "institutions/TW.json", records: { [symbol]: [0, body.length, 0] }, shapes: {} } } } },
+  }));
+  await page.route("**/report/research/institutions/TW.json*", route => route.fulfill({
+    status: 206, contentType: "application/json", body,
+    headers: { "Content-Range": `bytes 0-${body.length - 1}/${body.length}` },
+  }));
+  await page.goto("./?page=chart&symbol=2330.TW&tf=1D&view=chips");
+  const institutional = page.getByRole("region", { name: "法人買賣超", exact: true });
+  for (const label of ["當日 買進", "當日 賣出", "當日 買賣超"]) {
+    const value = institutional.locator(".research-stat").filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
+    await expect(value).toHaveText("N/A");
+  }
 });
 for (const mode of ["versioned-range", "bounded-full-file", "wrong-symbol"] as const) {
   test(`stock research byte range recovery: ${mode}`, async ({ page }) => {
@@ -451,8 +482,9 @@ test('price-volume provenance exposes the actual K-line date but not the cached 
   await source.locator('summary').click();
   await expect(source.getByText('日 K：既有已收盤資料', { exact: false })).toBeVisible();
   await expect(source.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}$/);
+  await expect(source.locator('time')).toHaveText(/^\d{4}\/\d{2}\/\d{2}$/);
   await expect(source.getByRole('link')).toHaveCount(0);
-  await expect(source).not.toContainText(/OHLCV|cached completed|原快取未提供|來源未提供/);
+  await expect(source).not.toContainText(/OHLCV|cached completed|來源沒有提供|來源未提供/);
   if (info.project.name === 'desktop-chromium') {
     await source.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath('pwa-atlas-b15-013-600.png') });

@@ -87,7 +87,7 @@ export function VolumeAnalysis({ data, confirmed = false }: { data: VolumeResear
             label="異常量 RVOL20"
             value={<>
               {num(data.latest.rvol)} · {abnormalState}<br />
-              <small>日 K 資料日 <time dateTime={data.latest.date}>{data.latest.date}</time>
+              <small>日 K 資料日 <time dateTime={data.latest.date}>{formatDateTime(data.latest.date, false)}</time>
                 {confirmed ? '（已確認收盤）' : data.status === "stale" && "（沿用快照）"}
                 {(data.status === "error" || data.status === "unavailable") && "（來源不可用）"}
               </small>
@@ -156,19 +156,20 @@ export function VolumeSource({ data, confirmedDay }: {
   confirmedDay?: string;
 }) {
   const date = data.asOf;
+  const shownDay = confirmedDay ?? date;
   const stamps = volumeSourceTimestamps(data);
   return (
     <details className="source-note research-provenance research-note" data-testid="volume-kline-source">
-      <summary>資料來源 · {confirmedDay ?? date ?? '資料日未確認'}</summary>
+      <summary>資料來源 · {shownDay ? formatDateTime(shownDay, false) : '資料日未確認'}</summary>
       <p>
         日 K：既有已收盤資料
-        {date && <> · 資料至 <time dateTime={date}>{date}</time></>}
+        {date && <> · 資料至 <time dateTime={date}>{formatDateTime(date, false)}</time></>}
         {data.status === 'stale' && '（沿用最近可用資料）'}
         {(data.status === 'error' || data.status === 'unavailable') && '（來源目前不可用）'}
         {stamps.length > 0 && <><br />{stamps.join(' · ')}</>}
       </p>
       {confirmedDay && confirmedDay !== date && (
-        <p>另含已確認收盤：<time dateTime={confirmedDay}>{confirmedDay}</time></p>
+        <p>另含已確認收盤：<time dateTime={confirmedDay}>{formatDateTime(confirmedDay, false)}</time></p>
       )}
     </details>
   );

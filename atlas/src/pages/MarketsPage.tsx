@@ -1,3 +1,4 @@
+import { retainedMarketNotice } from '../report/marketDate';
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
 import { OfficialAlerts } from '../ui/research/OfficialAlerts';
@@ -95,7 +96,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
         <div className={`index-card-quote ${tone}`}>
           <b>{formatPrice(index.close)}</b>
           <span className="index-card-change"><i className="index-card-sign">{changeSign}</i>{changeValue}</span>
-          {observation && <small id={observationId} className="index-card-live index-card-observation" data-testid="index-observation" title={day ? `資料日 ${day}` : undefined}>{observation}</small>}
+          {observation && <small id={observationId} className="index-card-live index-card-observation" data-testid="index-observation" title={day ? `資料日 ${formatDateTime(day, false)}` : undefined}>{observation}</small>}
         </div>
       </div>
       <TrendBadge trend={index.trend} label={index.trendLabel} />
@@ -144,6 +145,7 @@ function sourceSummary(indices: readonly IndexStatus[]) {
 function MarketView({ report, market, openChart }: { report: Report; market: MarketKey } & Pick<PageProps, 'openChart'>) {
   const data = report.markets.find((entry) => entry.key === market);
   const meta = MARKET_META[market];
+  const retainedNotice = retainedMarketNotice(report, market);
   const compact = useCompactLayout();
   const [overview, setOverview] = useState<HTMLElement | null>(null);
   const [inactiveWarning, setInactiveWarning] = useState(false);
@@ -188,6 +190,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
             </span>
           )}
         </div>
+        {retainedNotice && <p className="page-sub" role="status">{retainedNotice}</p>}
         {data.indices.length ? (
           <div className="index-grid">
             {data.indices.map((index) => (

@@ -90,10 +90,16 @@ class YahooSplitsTest(unittest.TestCase):
         with TemporaryDirectory():
             net = bu.Network()
             net.get_json = Mock(return_value={})
-            net.chart("FCHL", "2y")
-            net.chart_period("FCHL", datetime(2026, 12, 2, tzinfo=timezone.utc),
-                             datetime(2026, 12, 4, tzinfo=timezone.utc))
-            self.assertEqual([c.args[1]["events"] for c in net.get_json.call_args_list], ["splits", "splits"])
+            for symbol, expected in (("FCHL", "div,splits"), ("2330.TW", "splits"), ("6488.TWO", "splits")):
+                with self.subTest(symbol=symbol):
+                    net.get_json.reset_mock()
+                    net.chart(symbol, "2y")
+                    net.chart_period(symbol, datetime(2026, 12, 2, tzinfo=timezone.utc),
+                                     datetime(2026, 12, 4, tzinfo=timezone.utc))
+                    events = [c.args[1]["events"] for c in net.get_json.call_args_list]
+                    self.assertEqual(events, [expected, expected])
+                    for value in events:
+                        self.assertEqual(value.split(",").count("splits"), 1)
 
 
 if __name__ == "__main__":

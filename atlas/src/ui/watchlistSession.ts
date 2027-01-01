@@ -73,7 +73,7 @@ export function sessionPath(seed: readonly Sample[], prints: readonly Sample[], 
   const points = [
     ...new Map(
       [...seed, ...prints]
-        .filter((p) => p.time >= bounds.open && p.time <= bounds.close)
+        .filter((p) => Number.isSafeInteger(p.time) && p.time >= bounds.open && p.time <= bounds.close && Number.isFinite(p.price) && p.price > 0)
         .map((p) => [p.time, p]),
     ).values(),
   ].sort((a, b) => a.time - b.time);
@@ -87,6 +87,7 @@ export function sessionPath(seed: readonly Sample[], prints: readonly Sample[], 
     ].map((n) => n.toFixed(2)),
   );
   return {
+    count: points.length,
     line: xy.map((pair) => pair.join(',')).join(' '),
     last: xy.at(-1),
     trend: (prices.at(-1) ?? 0) - (prices[0] ?? 0),

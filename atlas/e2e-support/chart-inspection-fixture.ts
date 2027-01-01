@@ -28,12 +28,12 @@ export async function chartExamples(page: Page) {
 
 /** A Taiwan candle can paint before security classification, valuation and the
  * quote fill the header. Its height then changes independently of any gesture.
- * Take the reference from the actual 2330 header, not that transient layout. */
-export async function settleTaiwanInspectionHeader(page: Page) {
+ * Wait for a quoted index or the full 2330 header before measuring the plot. */
+export async function settleTaiwanInspectionHeader(page: Page, kind: 'stock' | 'index' = 'stock') {
   const quote = page.getByTestId('header-quote');
   await expect(quote.locator('b')).toHaveText(/\d/);
   await expect(quote).not.toContainText('報價載入中…');
-  await expect(page.getByTestId('valuation').locator('dd')).toHaveText([/\d/, /\d/]);
+  if (kind === 'stock') await expect(page.getByTestId('valuation').locator('dd')).toHaveText([/\d/, /\d/]);
   await settleLayout(page);
   // Native autoSize floors the host height to an even CSS pixel, then paints.
   // In WebKit the new header can already be visible while the native table
@@ -42,5 +42,5 @@ export async function settleTaiwanInspectionHeader(page: Page) {
     const height = host.getBoundingClientRect().height;
     const table = host.querySelector<HTMLTableElement>('.tv-lightweight-charts table');
     return height > 0 && table?.style.height === `${2 * Math.floor(height / 2)}px`;
-  }), { message: 'native candle table has fitted the settled stock header' }).toBe(true);
+  }), { message: 'native candle table has fitted the settled Taiwan header' }).toBe(true);
 }

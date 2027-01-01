@@ -122,6 +122,37 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual((row["status"], row["days"]), ("broken", 2))
 
 
+class QuotedHitTests(unittest.TestCase):
+    def level(self, raw, market="TW"):
+        return build.quoted_hit(cp.Hit("box", raw, 7, "fixture"), market).level
+
+    def test_tick_ladder_exact_levels_and_upward_crossings(self):
+        for same in [9.99, 10, 49.95, 50, 99.9, 100, 499.5, 500, 999, 1000, 1005]:
+            with self.subTest(same=same):
+                self.assertEqual(self.level(same), same)
+        for raw, expected in [(9.991, 10), (10.001, 10.05), (24.025, 24.05), (49.951, 50),
+                              (50.001, 50.1), (99.901, 100), (100.001, 100.5), (174.25, 174.5),
+                              (499.51, 500), (500.01, 501), (958.5, 959), (999.01, 1000), (1000.01, 1005)]:
+            with self.subTest(raw=raw):
+                self.assertEqual(self.level(raw), expected)
+                self.assertGreaterEqual(self.level(raw), raw)
+        self.assertEqual(self.level(64.795, "US"), 64.80)
+        self.assertEqual(self.level(64.8, "US"), 64.80)
+        self.assertEqual(self.level(cp.median_price([24.10, 24.20])), 24.15)
+        self.assertEqual(self.level(10.00000000000001), 10.05)
+        self.assertIsNone(self.level(None))
+
+    def test_scanner_uses_quoted_price_for_distance_and_half_atr_boundary(self):
+        data = frame([23.54] * 101, spread=0.5)
+        raw = cp.Hit("box", 24.025, 23, "")
+        with mock.patch.object(cp, "scan_frame", return_value={"box": raw}):
+            row = build.daily_rows(data, "TW")[0]
+        self.assertEqual(row["level"], 24.05)
+        self.assertEqual(row["close"], 23.54)
+        self.assertEqual(row["distPct"], round((24.05 / 23.54 - 1) * 100, 2))
+        self.assertFalse(row["near"])  # 23.54 is within half an ATR of the raw median only.
+
+
 class TrackTests(unittest.TestCase):
     HIT = cp.Hit("w", 110.0, 100.0, "")
 

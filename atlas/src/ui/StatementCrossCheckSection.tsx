@@ -1,9 +1,11 @@
 import type { StatementCrossCheck } from "../report/statementCrossCheck";
 import { HelpDisclosure } from "./HelpDisclosure";
+import { DataStatusStockLink, type DataStatusNavigate } from "./DataStatusStockLink";
+import { formatCalendarDates } from "./format";
 
 const number = (value: number) => value.toLocaleString("zh-TW");
 
-export function StatementCrossCheckSection({ result }: { result: StatementCrossCheck }) {
+export function StatementCrossCheckSection({ result, navigate }: { result: StatementCrossCheck; navigate: DataStatusNavigate }) {
   return (
     <section className="console-card" aria-label="數字核對">
       <h3>數字核對</h3>
@@ -22,7 +24,7 @@ export function StatementCrossCheckSection({ result }: { result: StatementCrossC
             {check.largest.length > 0 && <HelpDisclosure label={check.off > check.largest.length
               ? `市值最大的 ${check.largest.length} 檔` : `不同的股票（${check.off} 檔）`}>
               <ul className="financials-audit-stuck">
-                {check.largest.map(([symbol, text]) => <li key={symbol}><b>{symbol}</b><span>{text}</span></li>)}
+                {check.largest.map(([symbol, text]) => <li key={symbol}><DataStatusStockLink symbol={symbol} page="financials" navigate={navigate} /><span>{formatCalendarDates(text)}</span></li>)}
               </ul>
             </HelpDisclosure>}
           </li>

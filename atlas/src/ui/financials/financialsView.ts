@@ -14,6 +14,7 @@ import {
   contextOf,
   metricSeries,
   periodLabels,
+  yearAgoIndex,
   windowAverage,
   windowCagr,
   yoy,
@@ -191,6 +192,42 @@ export interface KeySummary {
   tiles: KeyTile[];
 }
 
+/** Annual filers can have one or two interim balance sheets but no usable quarterly income statement. */
+export function annualHeadlines(history: FinancialHistory): boolean {
+  const q = history.quarterly;
+  return history.foreignReporter && q.end.length <= 2 &&
+    !q.end.some((_, i) => q.values.revenue[i] != null && q.values.netIncome[i] != null);
+}
+
+export function overviewPeriod(history: FinancialHistory, current: FinancialsView, annual: FinancialsView): FinancialsView {
+  return current.kind === 'quarterly' && annualHeadlines(history) &&
+    (annual.metrics.revenue.latestIndex !== null || annual.metrics.netIncome.latestIndex !== null) ? annual : current;
+}
+
+/** Summarise the actual usable years, not all of the issuer's annual statements as if they had ROIC. */
+export function annualRoicSummary(history: FinancialHistory, annual: FinancialsView) {
+  const metric = annual.metrics.roic;
+  if (!annualHeadlines(history)) {
+    const count = metric.average?.count ?? 0;
+    return { value: metric.average?.value ?? null, note: count ? `年度 · ${count} 年平均` : '不適用或無資料' };
+  }
+  const reasons = new Map<string, number>();
+  const data = history.annual.values;
+  const valid = metric.window.filter(i => {
+    const prev = yearAgoIndex(history.annual.end, i);
+    const needed = [data.operatingIncomeReported[i] == null && data.operatingIncome[i] == null ? '營業利益' : '',
+      data.equity[i] == null ? '股東權益' : '',
+      data.totalDebt[i] == null || (prev != null && data.equity[prev] != null && data.totalDebt[prev] == null) ? '有息負債（期初或期末）' : ''].filter(Boolean);
+    const reason = needed.length ? `缺${needed.join('、')}` : metric.values[i] == null
+      ? (metric.results[i]?.reason?.includes('投入資本') ? '投入資本非正' : '無可用數值') : '';
+    if (reason) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+    return !reason;
+  });
+  const result = windowAverage(metric.values, valid);
+  const why = [...reasons].map(([reason, n]) => `${n} 年${reason}`).join('；');
+  return { value: result.value, note: `年度 · ${metric.window.length} 年中 ${result.count} 年可計算${why ? `；${why}` : ''}` };
+}
+
 /** All tiles show the same period so the headline row never mixes quarters: the newest period with data. */
 function latestMetricIndex(view: FinancialsView, ids: readonly MetricId[]): number | null {
   let index: number | null = null;
@@ -235,26 +272,26 @@ export function changeCellText(change: ChangeResult | null): ChipText {
   if (!change) return { text: '—', tone: 'flat' };
   if (change.label) return signText(change.label);
   if (change.value === null) return { text: '—', tone: 'flat' };
-  return { text: signed(change.value, 1, change.mode === 'diff' ? ' 百分點' : '%'), tone: toneClass(change.value) };
+  return { text: signed(change.value, 1, change.mode === 'diff' ? ' 個百分點' : '%'), tone: toneClass(change.value) };
 }
 
-/** 「年增 +12.3%」 for money and EPS, 「年增 +1.3 百分點」 for margins; 轉盈 / 續虧 / 轉虧 when the base sign flips. */
+/** 「年增 +12.3%」 for money and EPS, 「年增 +1.3 個百分點」 for margins; 轉盈 / 續虧 / 轉虧 when the base sign flips. */
 export function keyChangeText(change: ChangeResult | null): ChipText {
   if (!change) return { text: '年增 —', tone: 'flat' };
   if (change.value === null && change.label) return signText(change.label);
   if (change.value === null) return { text: '年增 —', tone: 'flat' };
   const tone = toneClass(change.value);
-  if (change.mode === 'diff') return { text: `年增 ${signed(change.value, 1, ' 百分點')}`, tone };
+  if (change.mode === 'diff') return { text: `年增 ${signed(change.value, 1, ' 個百分點')}`, tone };
   if (change.label === '轉虧') return { text: `轉虧 ${signed(change.value, 1, '%')}`, tone };
   return { text: `年增 ${signed(change.value, 1, '%')}`, tone };
 }
 
 // ------------------------------------------------------------------ latest quarter strip and fold summaries
 
-/** Strip-sized 年增 text: 「年增 +12.3%」, margins 「年增 +1.3pp」 (short enough for a phone cell). */
+/** The strip head names the year-over-year comparison, so narrow margin cells can omit that repeated prefix. */
 export function stripChangeText(change: ChangeResult | null): ChipText {
   if (!change || change.value === null) return keyChangeText(change);
-  if (change.mode === 'diff') return { text: `年增 ${signed(change.value, 1, 'pp')}`, tone: toneOf(change.value) };
+  if (change.mode === 'diff') return { text: signed(change.value, 1, ' 個百分點'), tone: toneOf(change.value) };
   return keyChangeText(change);
 }
 
@@ -268,7 +305,7 @@ export interface StripCell {
   value: string;
   /** Unit (「美元」「億美元」「%」); empty when there is no value. Shown after the label, or after the value for %. */
   unit: string;
-  /** 「年增 +12.3%」, 「年增 +1.3 百分點」, 「轉盈」… or 「年增 —」. Same-quarter comparison, actual values only. */
+  /** 「年增 +12.3%」, 「年增 +1.3 個百分點」, 「轉盈」… or 「年增 —」. Same-quarter comparison, actual values only. */
   change: ChipText;
   /** Why the value is missing (tooltip). */
   reason: string | null;
@@ -369,12 +406,11 @@ export function metricPeriodText(view: FinancialsView, id: MetricId): string | n
 }
 
 /** Folded-card line for the summary chips: 「營收 CAGR +6.1% · EPS CAGR +7.0% · 平均 ROIC 22.4%」 (annual window). */
-export function summaryChipsLine(annual: FinancialsView): string {
+export function summaryChipsLine(annual: FinancialsView, roic = annual.metrics.roic.average?.value): string {
   const growth = (id: MetricId) => {
     const result = annual.metrics[id].cagr;
     return result?.value === null || !result ? '—' : signed(result.value, 1, '%');
   };
-  const roic = annual.metrics.roic.average?.value;
   return `營收 CAGR ${growth('revenue')} · EPS CAGR ${growth('eps')}${cagrPeriods(annual.metrics.eps.cagr, annual.labels) ? `（${cagrPeriods(annual.metrics.eps.cagr, annual.labels)}）` : ''} · 平均 ROIC ${roic === null || roic === undefined ? '—' : `${formatNumber(roic, 1)}%`}`;
 }
 
@@ -494,12 +530,12 @@ const signed = (value: number, digits: number, suffix: string) => `${value > 0 ?
 const toneOf = (value: number | null): ChipText['tone'] =>
   value === null || Math.abs(value) < 1e-9 ? 'flat' : value > 0 ? 'up' : 'down';
 
-/** 「YoY +2.1%」, 「YoY +1.3pp」, 「轉盈」… */
+/** 「YoY +2.1%」, 「YoY +1.3 個百分點」, 「轉盈」… */
 export function yoyText(change: ChangeResult | null, unit: MetricUnit): ChipText {
   if (!change) return { text: 'YoY —', tone: 'flat' };
   if (change.value === null && change.label) return signText(change.label);
   if (change.value === null) return { text: 'YoY —', tone: 'flat' };
-  const suffix = change.mode === 'growth' ? '%' : unit === 'pct' ? 'pp' : unit === 'times' ? '倍' : '';
+  const suffix = change.mode === 'growth' ? '%' : unit === 'pct' ? ' 個百分點' : unit === 'times' ? '倍' : '';
   const text = `YoY ${signed(change.value, unit === 'times' ? 2 : 1, suffix)}`;
   return { text: change.label === '轉虧' ? `轉虧 ${text.slice(4)}` : text, tone: toneOf(change.value) };
 }
@@ -549,7 +585,7 @@ export const ISSUE_TEXT: Record<string, string> = {
   'currency-changed': '財報幣別曾經變更，較早期別與最新期別的幣別可能不同，跨期比較請小心。',
   ifrs: '外國發行人以 IFRS 申報（SEC 20-F／40-F），科目由 SEC 事實對照而來；淨利與權益以歸屬母公司為準，缺欄位留空、不推算。',
   'ifrs-fallback': '部分期別缺歸屬母公司的淨利或權益，改用含非控制權益的合併數，跨期比較請小心。',
-  'foreign-gaap': '外國發行人以美國一般公認會計原則（US GAAP）申報（SEC 20-F／40-F 年報、6-K 或 10-Q 季報），科目由 SEC 事實對照而來；淨利與權益以歸屬母公司為準，缺欄位留空、不推算。',
+  'foreign-gaap': '外國發行人以美國一般公認會計原則（US GAAP）申報（SEC 20-F／40-F 年報、6-K 或 10-Q 季報），科目由 SEC 事實對照而來；淨利與權益以歸屬母公司為準。部分科目不一定能和其他公司直接比較，缺欄位留空、不推算。',
   'foreign-gaap-fallback': '部分期別缺歸屬母公司的淨利或權益，改用含非控制權益的合併數，跨期比較請小心。',
   'adr-eps-rescaled': 'SEC 的每股 EPS 與股數已依 ADR 換算（與 Yahoo 同為每 ADR 基準），口徑見財報頁說明。',
   'eps-yahoo-only': 'SEC 的每股 EPS 與 Yahoo 的每 ADR EPS 無法確認換算比例，EPS 與股數只採 Yahoo（每 ADR），較早年度沒有 EPS。',

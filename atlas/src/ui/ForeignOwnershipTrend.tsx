@@ -8,7 +8,7 @@ import './foreignOwnershipTrend.css';
 import { useCompactForeignFlow, useNarrowForeignFlow } from './mobileForeignFlow';
 import type { ForeignNet } from './DailyForeignFlow';
 import type { ForeignSession } from './foreignSessionSelection';
-import { bandAxisFormat, foreignBands, formatLots, inForeignBand, nothingShown, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
+import { bandAxisFormat, foreignBands, formatLots, holdingLegendLots, inForeignBand, nothingShown, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
 import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadStockChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
 
 const title = '外資及陸資總持股（張）';
@@ -157,7 +157,7 @@ export function OwnershipPlot({ symbol, timeframe, bars, chart, net, legend, sel
       const time = selection.get();
       const point = time === undefined ? points.at(-1) : byTime.get(time);
       legend?.setHolding({ text: point
-        ? `持股 ${formatLots(point.value)}${holding?.asOf === point.date && holding.pct != null ? `（${holding.pct.toFixed(2)}%）` : ''}`
+        ? `持股 ${holdingLegendLots(point.value)}${holding?.asOf === point.date && holding.pct != null ? `（${holding.pct.toFixed(2)}%）` : ''}`
         : '持股 無紀錄', date: point?.date, color: palette.text, swatch: lineColor });
       if (readout.current) readout.current.value = point ? `${point.date} · ${formatLots(point.value)}` : `該${timeframe === '1D' ? '交易日' : FLOW_UNIT[timeframe]}無總持股紀錄`;
     });

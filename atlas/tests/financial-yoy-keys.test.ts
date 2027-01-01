@@ -194,7 +194,7 @@ describe('key metrics', () => {
     const margin = summary.tiles.find((tile) => tile.id === 'netMargin')!;
     expect(keyChangeText(revenue.change)).toEqual({ text: '年增 +10.0%', tone: 'up' });
     expect(margin.change?.mode).toBe('diff');
-    expect(keyChangeText(margin.change).text).toMatch(/^年增 [+-]?\d+\.\d 百分點$/);
+    expect(keyChangeText(margin.change).text).toMatch(/^年增 [+-]?\d+\.\d 個百分點$/);
   });
 
   it('a missing value at the latest period shows the reason, never NaN', () => {

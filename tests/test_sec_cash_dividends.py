@@ -14,7 +14,7 @@ import pandas as pd
 
 from breakout_alert.cash_evidence_reader import PublicCashReader
 from breakout_alert.us_cash import NY, normal_ex, terms, timeline
-from scripts.analytical_cash_series import local_ledger, metric_frame, signal_frame
+from scripts.analytical_cash_series import local_ledger, metric_frame, signal_frame, scaled, span
 from scripts.collect_us_cash import collect, empty, ingest, pilot
 from scripts import collect_us_cash, build_breakouts
 from scripts.sec_cash_dividends import extract
@@ -230,6 +230,7 @@ class RuleAndConsumers(unittest.TestCase):
             index=pd.to_datetime(["2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"]),
         )
         bars.attrs["splitEvents"] = []
+        bars["Dividends"] = [0, 0, 0, 5]
         provider.get_daily_frames = Mock(return_value={"AAPL": bars})
         provider.get_minute_frames = Mock(return_value={})
         cfg = dict(ticker="AAPL", market="US", group_id="g", group_name="group", ma_list=[3])
@@ -245,6 +246,14 @@ class RuleAndConsumers(unittest.TestCase):
         analysis = provider.build_analytics([cfg], quotes, {"US": session})["AAPL"]
         self.assertEqual(analysis.ma_values, {"3": 95.0})
         self.assertEqual(bars.Close.tolist(), [100.0, 100.0, 100.0, 91.0])
+        bars.loc[bars.index[-1], "Dividends"] = 3
+        with self.assertLogs("breakout_alert.yahoo_cash", level="INFO"):
+            changed = provider.build_analytics([cfg], quotes, {"US": session})["AAPL"]
+        self.assertEqual(changed.ma_values, {"3": 97.0})
+        provider.get_daily_frames.return_value = {"AAPL": bars.drop(columns="Dividends")}
+        missing = provider.build_analytics([cfg], quotes, {"US": session})["AAPL"]
+        self.assertEqual(missing.ma_values, {"3": 100.0})
+        self.assertEqual(missing.metadata["cashDecision"]["3"]["status"], "除息未確認")
 
     def test_live_download_carries_its_own_splits_and_no_yahoo_dividend(self):
         # The deployed alert image has no docs/, so the bars must bring their splits.
@@ -263,7 +272,10 @@ class RuleAndConsumers(unittest.TestCase):
         with patch(target, return_value=table) as download:
             bars = MarketDataProvider(cash_reader=None).get_daily_frames(cfg, "US")["AAPL"]
             self.assertIs(download.call_args.kwargs["actions"], True)
-        self.assertEqual(bars.attrs, {"splitEvents": [("2026-12-23", 2.0)]})
+        from breakout_alert.yahoo_cash import ATTR
+        self.assertEqual(bars.attrs[ATTR]["factors"], {"2026-12-22": "0.64"})
+        self.assertEqual({k: v for k, v in bars.attrs.items() if k != ATTR},
+                         {"splitEvents": [("2026-12-23", 2.0)]})
         self.assertEqual(list(bars), ["Close", "Volume"])
         with patch("pathlib.Path.read_bytes", side_effect=FileNotFoundError):
             # The close before the ex-date traded at 50 before the 2-for-1 split.
@@ -307,12 +319,25 @@ class RuleAndConsumers(unittest.TestCase):
             {"Close": [100.0, 95.0, 96.0], "Volume": [1, 2, 3]}, index=pd.date_range(PREV, periods=3)
         )
         raw.attrs["splitEvents"] = []
-        adj, info = metric_frame(raw.iloc[:2], "AAPL", "us", ledger)
+        # The SEC timeline remains auditable, but cannot supply a missing Yahoo
+        # dividend or cancel the Yahoo adjustment after the close.
+        unadjusted, status = metric_frame(raw.iloc[:2], "AAPL", "us", ledger)
+        self.assertEqual(unadjusted.Close.tolist(), [100, 95])
+        self.assertEqual(status["status"], "除息未確認")
+        with_cash = raw.assign(Dividends=[0, 5, 0])
+        self.assertEqual(metric_frame(with_cash, "AAPL", "us", ledger)[0].Close.tolist(), [95, 95, 96])
+        self.assertEqual(signal_frame(with_cash, "AAPL", "us", ledger)[1], ())
+        # Exercise the original point-in-time revision contract separately.
+        fs, pending = ledger.for_close("AAPL", PREV, DAY, frame=raw.iloc[:2])
+        self.assertEqual(pending, [])
+        adj = scaled(raw.iloc[:2], fs, forward=False)
         self.assertEqual(adj.Close.tolist(), [95.0, 95.0])
-        self.assertEqual(info["effectiveSessions"], [DAY.isoformat()])
+        self.assertEqual(list(fs), [DAY])
+        self.assertFalse(ledger.for_close("AAPL", *span(raw), frame=raw)[0])
         self.assertIs(metric_frame(raw, "AAPL", "US", ledger)[0], raw)
-        stream, cuts = signal_frame(raw, "AAPL", "US", ledger)
-        self.assertEqual(cuts, (pd.Timestamp("2026-12-23"),))
+        fs, cuts = ledger.as_traded("AAPL", *span(raw), frame=raw)
+        self.assertEqual(cuts, [date(2026, 12, 23)])
+        stream = scaled(raw, fs, forward=True)
         self.assertAlmostEqual(stream.Close.iloc[1], 100)
         self.assertEqual(stream.Volume.tolist(), [1, 2, 3])
         self.assertEqual(raw.Close.tolist(), [100.0, 95.0, 96.0])
@@ -573,12 +598,18 @@ class DecisionRegression(unittest.TestCase):
         )
         frames = {k: bars for k in ("KO", "AAPL", "MSFT", "PG", "JNJ")}
         ledger = Ledger()
-        for symbol in frames:
-            for stamp in days[[-196, -131, -66, -2]]:
-                ledger.add(symbol, stamp.date(), stamp.to_pydatetime().replace(tzinfo=NY), None)
-            self.assertEqual(signal_frame(bars, symbol, "us", ledger)[1], ())
-            self.assertEqual(len(metric_frame(bars, symbol, "us", ledger)[1]["unconfirmed"]), 4)
+        bad_days = days[[-196, -131, -66, -2]]
         baseline = build_breakouts.build_market(frames, "pilot", "us", cash_ledger=Ledger())
+        bars["Dividends"] = 0.
+        bars.loc[bad_days, "Dividends"] = -1.
+        for symbol in frames:
+            for stamp in bad_days:
+                ledger.add(symbol, stamp.date(), stamp.to_pydatetime().replace(tzinfo=NY), None)
+            pending = set()
+            self.assertEqual(signal_frame(bars, symbol, "us", ledger, pending=pending)[1], ())
+            self.assertEqual(pending, set(bad_days.date))
+            self.assertEqual(len(ledger.for_close(symbol, *span(bars), frame=bars)[1]), 4)
+            self.assertEqual(metric_frame(bars, symbol, "us", ledger)[1]["status"], "除息未確認")
         actual = build_breakouts.build_market(frames, "pilot", "us", cash_ledger=ledger)
         self.assertEqual(actual["evaluated"], 5)
         self.assertEqual(actual["windows"], baseline["windows"])
@@ -598,7 +629,10 @@ class DecisionRegression(unittest.TestCase):
         pending = set()
         result, cuts = signal_frame(raw, "AAPL", "us", ledger, pending=pending)
         self.assertIs(result, raw)
-        self.assertEqual((cuts, pending), ((), {DAY}))
+        self.assertEqual((cuts, pending), ((), {span(raw)[1]}))
+        pending.clear()
+        self.assertEqual(ledger.as_traded("AAPL", *span(raw), frame=raw, pending=pending), ({}, []))
+        self.assertEqual(pending, {DAY})
         ledger.add("AAPL", DAY, datetime(2026, 12, 23, 9, tzinfo=NY), D(1))
         self.assertEqual(signal_frame(raw, "AAPL", "us", ledger)[1], ())
 

@@ -75,7 +75,7 @@ from typing import NamedTuple
 
 from build_financials import (
     ISSUES, KEEP_ANNUAL, KEEP_QUARTERLY, SAME_PERIOD_DAYS, VERSION, assign_fiscal_labels,
-    clean_value, fiscal_label_eligible_ends,
+    cap_basis_quality, clean_value, fiscal_label_eligible_ends,
     financials_key, fy_end_month, market_of, parse_day, period, quality, write_section,
 )
 from build_valuation_us import finite_number, read_json, write_atomic
@@ -436,6 +436,7 @@ def apply_gate(grade, annual):
     field caps the level at partial (limited with fewer than 2 years or a quarter-annual mismatch). Also used by
     seed_financials_sec's --upgrade on the merged periods.
     """
+    cap_basis_quality(grade)
     short = any(sum(1 for item in annual if item["values"].get(name) is not None) < GATE_YEARS for name in GATE_FIELDS)
     if short:
         gate = "limited" if len(annual) < 2 or "quarter-annual-mismatch" in grade["issues"] else "partial"

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { institutionsSchema } from "../../report/research";
-import { formatMarketVolume, formatMarketVolumeDetail } from "../format";
+import { formatCalendarDates, formatMarketVolume, formatMarketVolumeDetail } from "../format";
 import {
   HistoryPlot,
   num,
@@ -44,9 +44,11 @@ function InstitutionData({ symbol }: { symbol: string }) {
   const last = data.rows.at(-1),
     summary = data.summary[role],
     cost = data.costs[role][window];
+  const day = last?.date ?? data.asOf;
+  const dayLabel = day ? formatCalendarDates(day).slice(5) : "當日";
   return (
     <>
-      <Provenance data={data} />
+      <Provenance data={data} formatDates={formatCalendarDates} />
       <div className="research-controls">
         <label>
           法人
@@ -64,24 +66,19 @@ function InstitutionData({ symbol }: { symbol: string }) {
         </label>
       </div>
       <dl className="research-stats">
-        <Stat label="資料日買進" value={amount(last?.[role].buy)} />
-        <Stat label="資料日賣出" value={amount(last?.[role].sell)} />
+        <Stat label={`${dayLabel} 買進`} value={amount(last?.[role].buy)} />
+        <Stat label={`${dayLabel} 賣出`} value={amount(last?.[role].sell)} />
         {[1, 5, 10, 20, 60].map((w) => {
           const v = summary.windows[w];
           return (
             <Stat
               key={w}
-              label={`${w === 1 ? "資料日" : `近 ${w} 日`}買賣超`}
+              label={w === 1 ? `${dayLabel} 買賣超` : `近 ${w} 日買賣超`}
               value={amount(v?.net)}
               note={`${v?.observations ?? 0}/${w} 筆${v?.complete ? "" : " · 歷史不足"}`}
             />
           );
         })}
-        <Stat
-          label={summary.streak >= 0 ? "連續買超" : "連續賣超"}
-          value={`${Math.abs(summary.streak)} 日`}
-          note="截至實際資料日，觀測連續性依官方報表"
-        />
         {role === "foreign" && (
           <Stat
             label="外資淨買超／當日成交量"
@@ -96,7 +93,7 @@ function InstitutionData({ symbol }: { symbol: string }) {
         pointReading={pointReading}
         bars
       />
-      {data.marketPriceSource && <Provenance data={data.marketPriceSource} label="收盤價來源" />}
+      {data.marketPriceSource && <Provenance data={data.marketPriceSource} label="收盤價來源" formatDates={formatCalendarDates} />}
       <details>
         <summary>每日明細與法人分類</summary>
         <div className="research-table">
@@ -158,9 +155,9 @@ function InstitutionData({ symbol }: { symbol: string }) {
               value={`${num(cost.low)}～${num(cost.high)}`}
             />
             <Stat
-              label="最新快取收盤距參考價"
+              label="最新收盤距參考價"
               value={pct(cost.distancePct)}
-              note={`價格日 ${cost.currentAsOf ?? "未提供"} · ${num(cost.currentClose)} TWD`}
+              note={`價格日 ${formatCalendarDates(cost.currentAsOf ?? "未提供")} · ${num(cost.currentClose)} TWD`}
             />
             <Stat
               label="有效／正買超日"

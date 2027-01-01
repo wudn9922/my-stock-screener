@@ -13,7 +13,7 @@ describe('stock digest', () => {
     } });
     const visible = visibleDigest(data, 'AAPL', '2026-11-28');
     expect(visible).toHaveLength(1);
-    expect(digestText(visible[0]!)).toBe('2026Q3 毛利率 42.1% → 38.6%（-3.5pp）');
+    expect(digestText(visible[0]!)).toBe('2026Q3 毛利率 42.1% → 38.6%（-3.5 個百分點）');
     expect(visibleDigest(data, 'MSFT', '2026-11-28')).toEqual([]);
     expect(visibleDigest(data, '2330.TW', '2026-11-28')).toEqual([]);
     expect(stockDigestSchema.safeParse({ ...data, version: 2 }).success).toBe(false);
@@ -31,8 +31,8 @@ describe('stock digest', () => {
     const data = stockDigestSchema.parse(report);
     expect(data.stocks['3105.TWO']).toEqual([]);
     expect(visibleDigest(data, '2382.TW', date).map(digestText)).toEqual([
-      '2026Q3 毛利率 42.0% → 39.0%（-3.0pp）',
-      '2026Q3 營益率 7.0% → 11.0%（+4.0pp）',
+      '2026Q3 毛利率 42.0% → 39.0%（-3.0 個百分點）',
+      '2026Q3 營益率 7.0% → 11.0%（+4.0 個百分點）',
     ]);
     expect(visibleDigest(data, 'AAPL', date).map(digestText)).toEqual(['SEC 財報重編：2025-12-31 期間']);
     expect(stockDigestSchema.safeParse({ ...report, stocks: { '3105.TWO': [{ ...legacy[0], direction: 'unknown' }] } }).success).toBe(false);

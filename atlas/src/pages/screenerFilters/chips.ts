@@ -1,15 +1,15 @@
 import { CHART_PATTERN_LABELS, PATTERN_STAGE_LABELS, type PatternFilter } from '../../report/chartPatterns';
-import { FOREIGN_STEADY_LABEL } from '../../report/foreignRanking';
+import { foreignBuyingLabel } from '../../report/foreignRanking';
 import { INSIDER_CONDITION_LABELS } from '../../report/insiderBuys';
 import { formatMarketVolume, formatMarketVolumeDetail } from '../../ui/format';
 import { trendFlagUnavailable } from './availability';
 import {
-  SHARE_DEFAULT, TREND_FLAGS, TREND_LABELS, VOLATILITY_FILTERS, formatAmount, formatNumber, hasEpsCondition,
+  SHARE_DEFAULT, TREND_FLAGS, TREND_LABELS, VOLATILITY_FILTERS, formatAmount, formatCap, formatNumber, hasEpsCondition,
   volatilityFilterByKey, type FilterAvailability, type FilterKey, type FilterRange, type FilterState, type GrowthGate,
   type TrendFlag, type YearGate,
 } from './state';
 
-export type ChipId = Exclude<FilterKey, 'tr'> | `tr:${TrendFlag}` | `growth:${number}` | 'turn';
+export type ChipId = Exclude<FilterKey, 'tr'> | `tr:${TrendFlag}` | `growth:${number}` | 'turn' | 'excludeHighNonOp';
 export interface FilterChip {
   id: ChipId;
   key: FilterKey;
@@ -94,14 +94,16 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
   });
   if (state.dayVol != null) chips.push({ id: 'dayVol', key: 'dayVol', label: `最新日 K 成交量 ≥${formatMarketVolume(state.dayVol, market)}` });
   if (state.amt != null) chips.push({ id: 'amt', key: 'amt', label: `20 日均額 ≥${formatAmount(state.amt, market)}` });
+  if (state.cap != null) chips.push({ id: 'cap', key: 'cap', label: `市值 ≥${formatCap(state.cap, market)}` });
   if (state.insider) chips.push({ id: 'insider', key: 'insider', label: INSIDER_CONDITION_LABELS[state.insider] });
-  if (state.fbuy) chips.push({ id: 'fbuy', key: 'fbuy', label: FOREIGN_STEADY_LABEL });
+  if (state.fbuy) chips.push({ id: 'fbuy', key: 'fbuy', label: foreignBuyingLabel(state.fbuy) });
   if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：良好或未知' : '財報品質：排除有限' });
   if (state.fqeps) chips.push({ id: 'fqeps', key: 'fqeps', label: '排除近4季低信心 EPS' });
   for (const { key, title, chipSuffix } of VOLATILITY_FILTERS) {
     const bound = state[key];
     if (bound != null) chips.push({ id: key, key, label: `${title} ≤${formatNumber(bound)}${chipSuffix}` });
   }
+  if (state.excludeHighNonOp) chips.push({ id: 'excludeHighNonOp', key: 'pe', label: '排除業外占比高的' });
   if (state.pe) chips.push({ id: 'pe', key: 'pe', label: `本益比 ${formatPeRange(state.pe)}` });
   if (state.per) chips.push({ id: 'per', key: 'per', label: `河流分位 ${formatPeRiverRange(state.per)}` });
   if (state.eps) chips.push({ id: 'eps', key: 'eps', label: gateLabel('EPS', state.eps) });
@@ -147,9 +149,9 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
     } else next[id] = null;
   } else if (id === 'chg' || id === 'ema20' || id === 'epss' || id === 'pe' || id === 'per') next[id] = null;
   else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol') next[id] = null;
-  else if (id === 'amt' || id === 'dayVol' || id === 'fq' || id === 'kp') next[id] = null;
+  else if (id === 'amt' || id === 'cap' || id === 'dayVol' || id === 'fq' || id === 'kp') next[id] = null;
   else if (id === 'insider') next.insider = null;
-  else if (id === 'fqeps' || id === 'fbuy') next[id] = false;
+  else if (id === 'excludeHighNonOp' || id === 'fqeps' || id === 'fbuy') next[id] = false;
   else if (id === 'mrev' || id === 'mrev3') next[id] = null;
   else if (id === 'accel') next.accel = false;
   else if (id === 'accelY') next.accelY = false;

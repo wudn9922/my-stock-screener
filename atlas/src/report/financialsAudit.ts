@@ -15,7 +15,7 @@ const lane = z.object({
   groups: z.object({ stuck: count, queued: count, none: count, complete: count, short: count.optional() }).nullable(),
   reasons: z.object({ stuck: reasons, queued: reasons, none: reasons }).nullable(),
   shortHistory: z.array(z.tuple([z.string().regex(/^[A-Z0-9-]{1,12}$/), count, count])).optional(),
-  stuck: z.array(z.tuple([z.string().regex(/^[A-Z0-9-]{1,12}$/), text])).max(50),
+  stuck: z.array(z.tuple([z.string().regex(/^(?:[A-Z0-9-]{1,12}|[0-9]{4,6}[A-Z]?\.TWO?)$/), text])).max(50),
   warnings: z.array(z.object({ level: z.enum(["late", "stale"]), text })).max(10),
   before: z.object({ date: day, queued: count }).nullish(),
 }).refine(({ checkedOn, total, groups, reasons: why, stuck, shortHistory, id }) => {

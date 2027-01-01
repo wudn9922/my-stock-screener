@@ -54,6 +54,7 @@ class Verdict:
     text: str
     work: bool = False
     depth: tuple[int, int] | None = None
+    detail: str | None = None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -171,6 +172,8 @@ TW = {
     "filing-open": "申報期還沒結束",
     "refetch": "等下一輪重新抓取",
     "mops-unread": "等讀取公開資訊觀測站的報表",
+    "income-refresh": "等官方損益表重新核對",
+    "income-unverified": "缺少能核實損益數字的正式報表",
     "provisional": "官方數字還是初版，等定案",
     "filed-not-in-finmind": "官方已有報表，但資料商沒有收錄",
     "differs-from-mops": "已存的數字和官方差超過 2%",
@@ -188,7 +191,7 @@ TW = {
     "corrected-cell": "這個數字以前更正過，系統不自動改",
 }
 TW_GROUPS = {tw_gaps.NONE: NONE, tw_gaps.PENDING: QUEUED, tw_gaps.PERSON: STUCK}
-TW_WORK = ("refetch", "mops-unread")
+TW_WORK = ("refetch", "mops-unread", "income-refresh")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -198,10 +201,25 @@ def by_frequency(counts, verdict):
     return [verdict(code) for code, _ in sorted(counts.items(), key=lambda item: (-item[1], str(item[0])))]
 
 
-def us_gap(code):
+US_GAP_FIELDS = {
+    "revenue": "營收", "netIncome": "淨利", "epsBasic": "基本每股盈餘", "epsDiluted": "稀釋每股盈餘",
+    "totalAssets": "總資產", "equity": "股東權益", "operatingCashFlow": "營業現金流",
+}
+
+
+def gap_cell_text(target):
+    """An exact blank cell, not a whole column, duplicate pair or unassigned period."""
+    kind, _, rest = target.partition(":")
+    end, _, field = rest.partition(":")
+    if kind in ("q", "a") and field in US_GAP_FIELDS and fin.parse_day(end):
+        return end, f"差 {end} {'單季' if kind == 'q' else '全年'}{US_GAP_FIELDS[field]}"
+    return "", None
+
+
+def us_gap(code, detail=None):
     if code is None:
         return Verdict(QUEUED, NOT_CHECKED, True)
-    return Verdict(US_GAP_GROUPS.get(code, STUCK), US_GAPS.get(code, UNKNOWN))
+    return Verdict(US_GAP_GROUPS.get(code, STUCK), US_GAPS.get(code, UNKNOWN), detail=detail)
 
 
 def us_quarter(code):
@@ -237,7 +255,17 @@ def us_stock(key, document, item, entry, filed, today):
         else:       # every reporting season brings many of these at once: not a stalled queue
             found.append(Verdict(QUEUED, "SEC 有新季報，等系統補"))
     known = history_heal.codes_of(entry, document)
-    return found + by_frequency(Counter(known.get(target) for target in history_heal.gaps(document, recent=True)), us_gap)
+    current = history_heal.gaps(document, recent=True)
+    details = {}
+    for target in current:
+        code = known.get(target)
+        if US_GAP_GROUPS.get(code) != STUCK:
+            continue
+        end, text = gap_cell_text(target)
+        if text and end > details.get(code, ("", None))[0]:
+            details[code] = end, text
+    return found + by_frequency(Counter(known.get(target) for target in current),
+                                lambda code: us_gap(code, details.get(code, ("", None))[1]))
 
 
 def foreign_stock(document, entry, today):
@@ -274,14 +302,16 @@ def tw_gap(code):
     return Verdict(TW_GROUPS.get(tw_gaps.REASONS.get(code), STUCK), TW.get(code, UNKNOWN), code in TW_WORK)
 
 
-def tw_stock(code, document, rows, evidence):
+def tw_stock(symbol, document, rows, evidence):
+    code = symbol.rsplit(".", 1)[0]
     fetched = evidence.state["fetch"].get(code)
     if document is None:
         return [tw_gap("no-source" if fetched and fetched[2] == "empty" else "refetch")]
     if not fetched:
         return [tw_gap(None)]
     found = []
-    stored, sources = tw_gaps.quarters_of(document)
+    scan = tw_gaps.Scan({code: (symbol, document)}, evidence, evidence.state["mopsPages"])
+    stored = scan.stored[code]
     due = fmo.due_season(evidence.today)
     if max(stored, default="") < due:
         if evidence.filed(code, due) is False:
@@ -298,7 +328,7 @@ def tw_stock(code, document, rows, evidence):
         known |= cells
         counts[reason] += len(cells)
     counts[None] = sum((period, field) not in known for found_rows in (
-        tw_gaps.quarter_rows(code, evidence, stored, sources, {}, ()), tw_gaps.year_rows(code, evidence, document, {}))
+        tw_gaps.quarter_rows(code, scan, {}, ()), tw_gaps.year_rows(code, evidence, document, {}))
         for period, field, _ in found_rows)
     return found + by_frequency(+counts, tw_gap)
 
@@ -340,7 +370,8 @@ def lane(lane_id, day, stocks, warnings):
     groups = Counter(verdict.group for _, verdict in stocks.values())
     reasons = {group: Counter(verdict.text for _, verdict in stocks.values() if verdict.group == group)
                for group in GROUPS[:-1]}
-    stuck = sorted((-cap, key, verdict.text) for key, (cap, verdict) in stocks.items() if verdict.group == STUCK)
+    stuck = sorted((-cap, key, f"{verdict.text} · {verdict.detail}" if verdict.detail else verdict.text)
+                   for key, (cap, verdict) in stocks.items() if verdict.group == STUCK)
     short = sorted((-cap, key, *verdict.depth) for key, (cap, verdict) in stocks.items() if verdict.depth)
     return {
         "id": lane_id, "checkedOn": day.isoformat(), "total": len(stocks),
@@ -349,7 +380,7 @@ def lane(lane_id, day, stocks, warnings):
            if groups["short"] else {}),
         "reasons": {group: [[text, count] for text, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
                     for group, counts in reasons.items()},
-        "stuck": [[key.rsplit(".", 1)[0] if lane_id == "tw" else key, text] for _, key, text in stuck[:MAX_STUCK]],
+        "stuck": [[key, text] for _, key, text in stuck[:MAX_STUCK]],
         "warnings": warnings,
         "work": sum(verdict.work for _, verdict in stocks.values()),
     }
@@ -436,7 +467,7 @@ def tw_lane(report, universe, today):
         status, stored = fin.load_document(str(report / "financials" / f"{key}.json"), key)
         code = key.rsplit(".", 1)[0]
         verdicts = ([Verdict(STUCK, UNREADABLE)] if status == "corrupt"
-                    else tw_stock(code, stored, state["gaps"].get(code), evidence))
+                    else tw_stock(key, stored, state["gaps"].get(code), evidence))
         stocks[key] = cap, chosen(verdicts)
     listed = {key.rsplit(".", 1)[0] for key in keys}
     gaps = {code: rows for code, rows in state["gaps"].items() if code in listed}
@@ -471,7 +502,9 @@ def trend(entry, rows):
     drop = max(MIN_DROP, MIN_DROP_SHARE * peak)
     if len(runs) < TREND_RUNS or min(runs[0][2], entry["work"]) <= floor or entry["work"] <= peak - drop:
         return before, []
-    return before, [warning("late", f"該補的清單最近 {TREND_RUNS} 次檢查幾乎沒有變少（{runs[0][2]:,} 檔 → {entry['work']:,} 檔）。")]
+    start, end = runs[0][2], entry["work"]
+    change = "反而變多" if end > start else "沒有變少" if end == start else "僅小幅減少"
+    return before, [warning("late", f"該補的清單最近 {TREND_RUNS} 次檢查{change}（{start:,} 檔 → {end:,} 檔）。")]
 
 
 def judged(entry, rows, sessions_behind):

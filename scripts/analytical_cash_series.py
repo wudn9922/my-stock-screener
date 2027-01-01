@@ -1,9 +1,7 @@
 """Local-only, issuer-indexed cash receipts for daily decision prices.
 
-No fetching, imputation, archive writes or FX conversions. Inputs are the
-licensed, time-stamped observations restored by the existing producer, not
-retrospective financials or Yahoo's corporate actions. No positive evidence
-means legacy price-only analysis (not proof of zero distributions).
+No fetching or archive writes. TW uses its official receipts. US prices use
+private Yahoo factors only, with SEC retained for comparison.
 """
 from __future__ import annotations
 
@@ -20,7 +18,8 @@ import pandas as pd
 
 from breakout_alert.cash_evidence_reader import ORIGIN, STOCK, parse_action
 from breakout_alert.cash_dividend_basis import ONE, ZONE
-from breakout_alert import us_cash
+from breakout_alert import us_cash, yahoo_cash
+from scripts import us_decision_cache
 
 DIR = Path(__file__).resolve().parents[1] / "docs/report/cash-decision"
 TZ = ZoneInfo(ZONE["TWSE"])
@@ -50,6 +49,23 @@ class Ledger:
             for _, ex, at, factor, _, _ in us_cash.timeline(doc, symbol_only=symbol, frame=frame):
                 rows.setdefault(ex, []).append((at, factor))
         return rows
+
+    def decision_factors(self, symbol, frame):
+        first, last = span(frame)
+        if "Dividends" in frame:
+            record = yahoo_cash.from_frame(frame)
+        elif yahoo_cash.ATTR in frame.attrs:
+            record = frame.attrs[yahoo_cash.ATTR]
+        else:
+            record = us_decision_cache.lookup(symbol)
+        factors, pending = yahoo_cash.select(record, first, last)
+        if symbol in self.us or symbol in self.rows:
+            try:
+                verified, _ = self.for_close(symbol, first, last, frame=frame)
+                yahoo_cash.compare(symbol, factors, verified.items())
+            except (ArithmeticError, AttributeError, KeyError, ValueError, TypeError, OSError, ImportError):
+                print(f"US cash comparison unavailable: {symbol}")
+        return factors, pending
 
     def historical(self, key, row):
         """11633 imports never impersonate the live two-source collection."""
@@ -294,6 +310,13 @@ def signal_frame(frame, symbol, market, ledger=None, *, pending=None):
     if not subject(symbol, market) or frame.empty:
         return frame, ()
     ledger = published_ledger() if ledger is None else ledger
+    if not STOCK.fullmatch(symbol):
+        fs, missing = ledger.decision_factors(symbol, frame)
+        if pending is not None:
+            pending.update(missing)
+        # Causal forward units keep every historical prefix unchanged. Ratios
+        # within each decision window are identical to backward-adjusted OHLC.
+        return scaled(frame, fs, forward=True), ()
     fs, cuts = ledger.as_traded(symbol, *span(frame), frame=frame, pending=pending)
     return scaled(frame, fs, forward=True), tuple(pd.Timestamp(d) for d in cuts)
 
@@ -302,11 +325,14 @@ def metric_frame(frame, symbol, market, ledger=None):
     if not subject(symbol, market) or frame.empty:
         return frame, None
     ledger = published_ledger() if ledger is None else ledger
-    # TW receipts and the paired audit already provide factors in session units.
-    if STOCK.fullmatch(symbol):
-        fs, pending = ledger.for_close(symbol, *span(frame))
-    else:
-        fs, pending = ledger.for_close(symbol, *span(frame), frame=frame)
+    if not STOCK.fullmatch(symbol):
+        fs, missing = ledger.decision_factors(symbol, frame)
+        # No action dates, amounts or factors in published report metadata.
+        return scaled(frame, fs, forward=False), {
+            "status": "除息未確認" if missing else "已核實現金除息",
+            "relativeStrength": "price-vs-price",
+        }
+    fs, pending = ledger.for_close(symbol, *span(frame))
     info = None if not (fs or pending) else {
         "method": "verified-cash-only", "scope": "positive-evidence-only",
         "status": "除息未確認" if pending else "已核實現金除息",

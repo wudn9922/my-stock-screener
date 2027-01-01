@@ -1,4 +1,9 @@
 ﻿import math
+import hashlib
+
+from breakout_alert import yahoo_cash
+from breakout_alert.cash_dividend_basis import Basis
+from breakout_alert.cash_evidence_reader import SymbolEvidence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 
@@ -16,6 +21,9 @@ from breakout_alert.price_provider import (
 
 
 YAHOO_CHUNK_SIZE = 20
+# Limit parallel network waits within one history batch. Never overlap
+# batches, live quote validation, state writes or notifications.
+HISTORY_WORKERS = 3
 
 
 @dataclass(frozen=True)
@@ -203,17 +211,12 @@ def dividend_steps(frame):
 
 
 def with_split_events(frame):
-    """Attach the share splits that came with the same bars.
-
-    The deployed image has no docs/ folder, so without this every US
-    dividend would stay unconfirmed. Yahoo's Dividends column is dropped
-    unread: dividend amounts only come from SEC filings.
-    """
+    """Keep the split evidence for SEC comparisons and only ephemeral cash factors."""
     result = frame.drop(
         columns=["Dividends", "Stock Splits", "Capital Gains"],
         errors="ignore"
     )
-    result.attrs = {}
+    result.attrs = {yahoo_cash.ATTR: yahoo_cash.from_frame(frame)}
 
     if "Stock Splits" not in frame.columns:
         result.attrs["splitBasisUnknown"] = True
@@ -616,7 +619,7 @@ class MarketDataProvider:
                     period=period,
                     interval="1d",
                     progress=False,
-                    threads=False,
+                    threads=HISTORY_WORKERS if len(chunk) > 1 else False,
                     auto_adjust=False,
                     actions=market == "US",
                     group_by="column",
@@ -727,7 +730,7 @@ class MarketDataProvider:
                     interval="1m",
                     prepost=False,
                     progress=False,
-                    threads=False,
+                    threads=HISTORY_WORKERS if len(chunk) > 1 else False,
                     auto_adjust=False,
                     group_by="column",
                     timeout=25
@@ -797,7 +800,9 @@ class MarketDataProvider:
                     market
                 )
 
-                if not ticker:
+                # The engine skips a symbol without a verified quote. Filter
+                # before downloading either history, using the same symbol key.
+                if not ticker or not quotes.get(ticker):
                     continue
 
                 unique_configs[ticker] = config
@@ -810,6 +815,9 @@ class MarketDataProvider:
                 combined_ma_lists[ticker].update(
                     config.get("ma_list") or []
                 )
+
+            if not unique_configs:
+                continue
 
             daily_request_configs = []
 
@@ -857,11 +865,6 @@ class MarketDataProvider:
             for ticker, _config in (
                 unique_configs.items()
             ):
-                quote = quotes.get(ticker)
-
-                if not quote:
-                    continue
-
                 daily_frame = daily_frames.get(
                     ticker
                 )
@@ -880,12 +883,29 @@ class MarketDataProvider:
                 days = []
                 reader = getattr(self, "cash_reader", None)
                 read_cash = getattr(reader, {"TW": "read", "US": "read_us"}.get(market, ""), None)
-                if (read_cash is not None and not ticker.startswith("^")
+                if ((read_cash is not None or market == "US") and not ticker.startswith("^")
                         and not completed_closes.empty):
                     days = [get_timestamp_local_date(v, market) for v in completed_closes.index]
                     if all(d is not None for d in days):
-                        cash_evidence = read_cash(ticker, local_datetime, min(days),
-                                                  **({"frame": daily_frame} if market == "US" else {}))
+                        if market == "US":
+                            first = min(days)
+                            record = daily_frame.attrs.get(yahoo_cash.ATTR)
+                            if "Dividends" in daily_frame:
+                                record = yahoo_cash.from_frame(daily_frame)
+                            factors, missing = yahoo_cash.select(record, first, current_session_date)
+                            cash_evidence = SymbolEvidence(
+                                Basis(current_session_date, first, tuple(sorted(factors.items())), tuple(missing)),
+                                None, "Yahoo",
+                            )
+                            if read_cash:
+                                try:
+                                    sec = read_cash(ticker, local_datetime, first, frame=daily_frame)
+                                    if sec:
+                                        yahoo_cash.compare(ticker, factors, sec.basis.events)
+                                except Exception as exc:
+                                    print(f"US cash comparison unavailable: {ticker} ({type(exc).__name__})")
+                        else:
+                            cash_evidence = read_cash(ticker, local_datetime, min(days))
                 decision_closes = completed_closes
                 if cash_evidence is not None and cash_evidence.basis.events:
                     decision_closes = pd.Series(
@@ -906,6 +926,11 @@ class MarketDataProvider:
                     ma_values[key] = ma_value
                     if cash_evidence is not None and len(days) >= int(ma_period) > 0:
                         info = cash_evidence.on(days[-int(ma_period)])
+                        if market == "US":
+                            # No raw factors or distribution schedule in persisted alert state.
+                            tag = info["tag"]
+                            info["tag"] = hashlib.sha256(tag.encode()).hexdigest() if tag else ""
+                            info["status"] = "除息未確認" if info.pop("pending") else "已核實現金除息"
                         info["previousSession"] = days[-1].isoformat()
                         info["previousToCurrent"] = str(cash_evidence.basis.factor(days[-1]))
                         cash_info[key] = info

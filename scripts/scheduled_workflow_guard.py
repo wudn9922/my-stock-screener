@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 import json
@@ -320,11 +321,47 @@ def saturday_uncertain(run, jobs):
     return run["event"] == "schedule" or run.get("display_title") == "Saturday US publication"
 
 
+DAILY_RECOVERY = "Retry retained daily market"
+
+
+def retained_in_slot(report, slot):
+    """Only the current day's proven partial publication, never an older rejection."""
+    published = parse_timestamp(report["generatedAt"])
+    # Opted-in dispatch can arrive three minutes early. At the late end,
+    # a different real slot must never authorize a repair of this one.
+    if not (slot - EARLY_DISPATCH <= published and DAILY.containing_slot(max(slot, published)) == slot):
+        return None
+    updates = report.get("marketUpdates", {})
+    if not isinstance(updates, dict):
+        raise ValueError("Invalid daily market status")
+    held = [m for m in ("TW", "US") if updates.get(m, {}).get("status") == "retained"]
+    if not held:
+        return None
+    if len(held) != 1 or updates[held[0]].get("asOf") != report["scanCoverage"][held[0]]["asOf"]:
+        raise ValueError("Unverified retained market")
+    return held[0]
+
+
+def published_daily_report(fetch, branch):
+    item = fetch(f"contents/docs/report/latest.json?ref={branch}")
+    if item.get("type") != "file" or item.get("size", 0) > 8 * 1024 * 1024:
+        raise ValueError("Invalid published daily report")
+    if item.get("encoding") == "none":  # Contents API omits inline files above 1 MiB.
+        sha = item.get("sha", "")
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError("Missing published daily blob")
+        item = fetch(f"git/blobs/{sha}")
+    if item.get("encoding") != "base64":
+        raise ValueError("Invalid published daily blob")
+    return json.loads(base64.b64decode(item["content"]))
+
+
 def published_run(fetch, workflow, clock, publication, run_id, run_attempt, event_schedule=None,
-                  *, opted_in_dispatch=False):
+                  *, opted_in_dispatch=False, daily_repairs=None):
     slot = delivery_slot(fetch, clock, run_id, event_schedule, opted_in_dispatch=opted_in_dispatch)
     saturday = workflow == SATURDAY
     uncertain = None
+    published_by = None
     events = {"schedule", "workflow_dispatch"}
     created_since = (slot - EARLY_DISPATCH).strftime("%Y-%m-%dT%H:%M:%SZ")
     # A later contender may have acquired the workflow lock first.
@@ -350,10 +387,21 @@ def published_run(fetch, workflow, clock, publication, run_id, run_attempt, even
         for attempt in range(attempts, 0, -1):
             path = f"actions/runs/{other_id}/attempts/{attempt}/jobs"
             jobs = paginate(fetch, path, "jobs", verify_count=saturday)
-            if saturday:
+            if saturday or daily_repairs is not None:
                 jobs = list(jobs)
+            if daily_repairs is not None:
+                # Even an unsuccessful repair used its one attempt. A deploy,
+                # maintainer preview or skipped marker is not evidence.
+                for job in jobs:
+                    if job.get("name") == "build" and any(
+                        step.get("name") == f"{DAILY_RECOVERY} {slot.isoformat()}"
+                        and step.get("conclusion") == "success" for step in job.get("steps", ())
+                    ):
+                        daily_repairs.add(other_id)
             if publication.present(jobs, slot, receipt_slots=receipt_slots, external=external):
-                return slot, other_id
+                if daily_repairs is None:
+                    return slot, other_id
+                published_by = published_by or other_id
             if saturday and saturday_uncertain(run, jobs):
                 uncertain = other_id, attempt
     if uncertain:
@@ -362,7 +410,7 @@ def published_run(fetch, workflow, clock, publication, run_id, run_attempt, even
             "has no verified receipt and a publish cannot be ruled out. "
             "Check main and generated before retry; automatic republish blocked."
         )
-    return slot, None
+    return slot, published_by
 
 
 def main():
@@ -375,7 +423,7 @@ def main():
     # Old manual commands must not mint a slot or a publication receipt.
     policy.add_argument("--record-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    result = slot = None
+    result = slot = retry_market = None
     event_name = os.environ.get("GITHUB_EVENT_NAME")
     on_main = os.environ.get("GITHUB_REF") == "refs/heads/main"
     if args.delivery and (event_name != "workflow_dispatch" or not on_main):
@@ -392,9 +440,16 @@ def main():
                 with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
                     event_schedule = json.load(event).get("schedule")
             run_id = int(os.environ["GITHUB_RUN_ID"])
+            daily_repairs = set() if args.workflow == "schedule.yml" else None
             slot, result = published_run(fetch, args.workflow, clock, POLICIES[args.workflow],
                                          run_id, int(os.environ["GITHUB_RUN_ATTEMPT"]),
-                                         event_schedule=event_schedule, opted_in_dispatch=args.delivery)
+                                         event_schedule=event_schedule, opted_in_dispatch=args.delivery, daily_repairs=daily_repairs)
+            if result is not None and daily_repairs == set():
+                branch = "generated" if os.environ.get("GENERATED_BRANCH_MODE") == "1" else "main"
+                retry_market = retained_in_slot(published_daily_report(fetch, branch), slot)
+                if retry_market:
+                    print(f"{retry_market} retained in published slot {slot.isoformat()}; retry this market once.")
+                    result = None
         except SaturdayUnverified as error:
             raise SystemExit(str(error)) from None
         except Exception as error:
@@ -408,6 +463,8 @@ def main():
                 print(f"Delivery slot {slot.isoformat()}: publication confirmed by Actions run {result}.")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write(f"skip={str(result is not None).lower()}\n")
+        if retry_market:
+            output.write(f"retry_market={retry_market}\n")
         if slot is not None:
             output.write(f"slot={slot.isoformat()}\n")
             output.write(f"cron={cron_for_slot(args.workflow, slot)}\n")

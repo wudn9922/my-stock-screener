@@ -9,7 +9,7 @@ const patterns = { version: 1, markets: {
     { symbol: '2303.TW', ...near, pattern: 'box', level: 572.08, distPct: 2 },
     { symbol: '2308.TW', ...near, near: false, level: 900, distPct: 20 },
   ] },
-  US: { asOf: '2026-10-07', rows: [{ symbol: 'AAPL', ...near, level: 156, distPct: -0.6 }] },
+  US: { asOf: '2026-10-08', rows: [{ symbol: 'AAPL', ...near, level: 156, distPct: -0.6 }] },
 } };
 
 test('the near-breakout list opens from 選股, sorts, switches market and steps through its charts', async ({ page, isMobile }) => {
@@ -42,7 +42,7 @@ test('the near-breakout list opens from 選股, sorts, switches market and steps
 
   const taiwan = page.getByRole('region', { name: '台股快突破' }), us = page.getByRole('region', { name: '美股快突破' });
   await expect(taiwan.getByRole('link')).toHaveCount(2);
-  await expect(taiwan.getByRole('link').first()).toContainText('1301台塑W底／ABC · RS 56924.53-2.33%0.8%突破價 931.9');
+  await expect(taiwan.getByRole('link').first()).toContainText('1301台塑W底／ABC · RS 56924.53-2.33%0.8%突破價 932');
   await page.getByRole('group', { name: '排序' }).getByRole('button', { name: '最強勢' }).click();
   await expect(taiwan.getByRole('link').first()).toContainText('2303');
   await page.getByRole('group', { name: '排序' }).getByRole('button', { name: '最接近' }).click();
@@ -54,12 +54,12 @@ test('the near-breakout list opens from 選股, sorts, switches market and steps
     await expect(us).toHaveCount(0);
     await switcher.getByRole('button', { name: '美股 1' }).click();
     await expect(page).toHaveURL(/view=near&market=us$/);
-    await expect(us.getByRole('link')).toContainText('已到價');
+    await expect(us.getByRole('link')).toContainText('已突破 +0.6%');
     expect(await usRowFits()).toBe(true);
     await switcher.getByRole('button', { name: '台股 2' }).click();
   } else {
     expect(isMobile).toBeFalsy();
-    await expect(us.getByRole('link')).toContainText('已到價');
+    await expect(us.getByRole('link')).toContainText('已突破 +0.6%');
     expect(await usRowFits()).toBe(true);
   }
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);

@@ -187,15 +187,15 @@ test('stock OHLC, default EMA and volume remain readable on narrow charts', asyn
     return route.fulfill({ json: payload });
   });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-  await inspectCandle(page, 'C 2,010.00', true);
+  await inspectCandle(page, 'C 2,010', true);
   const legend = page.getByRole('group', { name: '2330.TW 圖例' });
-  await expect(legend.getByTestId('ohlc-header')).toContainText('C 2,010.00');
+  await expect(legend.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText('C 2,010');
   await expect(legend.getByTestId('default-ma-chip')).toContainText(/\d,\d{3}\.\d{2}/);
   await expectInspectionVolume(page, legend.locator('[data-volume-value]'), '37,534 張', '3.75萬張');
   for (const width of [375, 390, 600]) {
     await page.setViewportSize({ width, height: 844 });
     await settleLayout(page);
-    await inspectCandle(page, 'C 2,010.00', true);
+    await inspectCandle(page, 'C 2,010', true);
     const clipped = await legend.evaluate(el => {
       const bounds = el.getBoundingClientRect();
       const chips = el.querySelector('.indicator-chips')!.getBoundingClientRect();

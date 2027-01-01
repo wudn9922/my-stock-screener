@@ -1,3 +1,4 @@
+import { profitQualityText } from '../fundamentals/peFigures';
 import type { PatternRow } from '../report/chartPatterns';
 import { stockDisplayName } from '../ui/format';
 import { ScreenerSparkline } from './ScreenerSparkline';
@@ -87,6 +88,7 @@ export function Row({
   foreign?: PillContent | null;
 }) {
   const [growthDetail, setGrowthDetail] = useState<PillContent['growth']>();
+  const [showProfit, setShowProfit] = useState(false);
   const tone = toneClass(item.changePct);
   const status = itemStatusOf(item);
   const ticker = <b>{displayTicker(item.symbol)}</b>;
@@ -110,16 +112,18 @@ export function Row({
   const ttmMissing = pe?.peTtmMissing;
   const hasPe = !!pe && (ttmMissing || pe.pe !== null || pe.peTtm !== null || pe.peTtmLoss || pe.peLoss);
   const peBasis = ttmMissing || pe?.peTtmLoss || pe?.peTtm != null ? '近四季' : '年度';
+  const quality = pe?.profitQuality ? profitQualityText(pe.profitQuality) : null;
   const peDescription = pe && (ttmMissing ? pe.reason ?? '近四季 EPS 資料不足' : hasPe ? [
     `近四季本益比：${pe.peTtmLoss ? '虧損，不適用' : pe.peTtm === null ? '暫無資料' : formatRatio(pe.peTtm)}`,
     `${pe.fiscalYear == null ? '' : `${pe.fiscalYear} `}年度本益比：${pe.peLoss ? '虧損，不適用' : pe.pe === null ? '暫無資料' : formatRatio(pe.pe)}`,
-  ].join('；') : pe.reason);
+    quality?.info,
+  ].filter(Boolean).join('；') : pe.reason);
   const unresolvedPeText = pePending ? '本益比載入中' : peEligible && !hasPe ? peDescription ?? '本益比暫無資料' : null;
   const id = useId();
   const hasGrowthButton = shownPills.some(({ pill }) => pill.growth);
   // With a sparkline inside the link, the AX tree exposes both the link name
   // and its text nodes. Reference one hidden metrics label for the whole card.
-  const cardLink = cards && !simple && !hasGrowthButton;
+  const cardLink = cards && !simple && !hasGrowthButton && !quality;
   const maLabel = distances.length ? `距 ${distances.map(({ period, distance }) => `MA${period} ${formatPercent(distance, 1)}`).join('、')}` : '';
   const compactTitle = compact ? [cards ? '' : maLabel, note].filter(Boolean).join(' · ') : '';
   const rowProps = {
@@ -227,7 +231,9 @@ export function Row({
             ) : (
               <span className="pe-value" aria-hidden="true">{formatRatio(pe.peTtm ?? pe.pe)}</span>
             )}
-            <small className="pe-basis" aria-hidden="true">{peBasis}</small>
+            {(!quality || !pe.peLoss) && <small className="pe-basis" aria-hidden="true">{peBasis}</small>}
+            {quality && <button type="button" className="row-profit-warning" title={quality.info} aria-label={quality.label}
+              onClick={() => setShowProfit(true)}>{pe.peLoss ? '近四季 ⓘ' : pe.profitQuality?.nonOp ? '業外占比高' : '淨利率偏高'}</button>}
             {pe.peTtm !== null && pe.peLoss && (
               <small className="pe-other-basis" aria-hidden="true">年度虧損</small>
             )}
@@ -256,7 +262,7 @@ export function Row({
       {hotLine}
     </>
   );
-  if (!hasGrowthButton) return (
+  if (!hasGrowthButton && !quality) return (
     <a {...rowProps} {...linkProps} aria-labelledby={cardLink ? `${id} ${id}-price ${id}-data ${id}-metrics${hot ? ` ${id}-hot` : ''}` : undefined}>
       {identity}{cells}
       {cardLink && <span hidden id={`${id}-metrics`}>
@@ -269,6 +275,12 @@ export function Row({
     <div {...rowProps}>
       <a {...linkProps} className="screener-row-link" aria-label={`開啟 ${displayTicker(item.symbol)} ${visibleName} 圖表`}>{identity}</a>
       {cells}
+      {showProfit && quality && (
+        <ConsoleDialog title={quality.label} onClose={() => setShowProfit(false)}>
+          <p>{quality.info}</p>
+          <button type="button" className="ghost-button" onClick={() => setShowProfit(false)}>關閉</button>
+        </ConsoleDialog>
+      )}
       {growthDetail && (
         <ConsoleDialog title={`${displayTicker(item.symbol)} 成長率資料`} onClose={() => setGrowthDetail(undefined)}>
           {growthDetail.details.map((line, index) => <p key={index}>{line}</p>)}

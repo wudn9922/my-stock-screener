@@ -66,14 +66,14 @@ import type { StrategyResult } from '../strategy';
 import type { FilingEvent } from '../events/FilingEvents';
 import { coloredVolume, setVolumeColors, volumeSma } from '../indicators/Volume';
 import { averageTrueRange } from '../indicators/AverageTrueRange';
-import { calendarDate, getMarketProfile, isPublishedIndex, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
+import { calendarDate, getMarketProfile, isPublishedIndex, TAIWAN_INDEX_EXCHANGES, TAIWAN_SYMBOL_REGEX, US_SYMBOL_REGEX, type MarketProfile } from '../market-data/MarketProfile';
 import { chartReadoutSession } from '../ui/foreignSessionSelection';
 import { PressInspectionGate } from './PressInspection';
 import { PinnedCrosshairTouch, type PinSpot } from './PinnedCrosshair';
 import { RightEdgeTicks } from './RightEdgeTicks';
 import { chartTimeZone, marketTimeOptions, taipeiChartLabel } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice, CrosshairTickMask } from './AxisAppearance';
-import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, formatVolumeAxis, marketVolumeUnit, TURNOVER_UNIT } from '../ui/format';
+import { formatCandleChange, formatDateTime, formatPrice, formatStockMove, formatStockPrice, type StockPriceMarket, formatMarketVolume, formatMarketVolumeDetail, formatVolumeAxis, marketVolumeUnit, TURNOVER_UNIT } from '../ui/format';
 import { hasUnverifiedChartVolume } from './RutVolumePresentation';
 export interface InspectedPriceStudy { name: string; text: string; color: string }
 export interface ChartCallbacks {
@@ -168,6 +168,7 @@ export class ChartEngine {
   private symbol = '';
   private pricePrecision = 2;
   private priceFormatter?: (price: number) => string;
+  private stockReadoutMarket?: { symbol: string; market: StockPriceMarket | null };
   private timeframe: Timeframe = '1D';
   private bars: Bar[] = [];
   private atr: number | null = null;
@@ -343,6 +344,8 @@ export class ChartEngine {
         return digits !== null ? formatPrice(value, digits) : (formatter ?? price.format)(value);
       },
       tickmarksFormatter: (values: readonly number[]) => this.crosshairTicks.format(values, value => {
+        // Pane margins can extend below zero. Hide impossible stock-price ticks without moving the volume overlay.
+        if (value < 0 && (US_SYMBOL_REGEX.test(this.symbol) || TAIWAN_SYMBOL_REGEX.test(this.symbol))) return '';
         // Suppress the whole tick, rather than painting over half its text.
         const y = this.compactScale() ? this.candles.priceToCoordinate(value) : null;
         return y !== null && this.nearLatestAxis(y) ? '' : compactAxisPrice((formatter ?? price.format)(value));
@@ -481,6 +484,7 @@ export class ChartEngine {
     if (this.turnover === view) return;
     this.turnover = view;
     this.redrawTraded();
+    this.syncVolumePane(this.indicatorInstances);
   }
   private shownDrawings(drawings: readonly Drawing[]) {
     const visible = drawings.filter(d => drawingVisible(d, this.symbol, this.timeframe));
@@ -650,6 +654,10 @@ export class ChartEngine {
     const result = this.displayed(traded);
     const bars = result.bars;
     if (!this.mapper || !this.controller || bars.length !== this.bars.length || bars.some((bar, i) => bar.time !== this.bars[i]!.time)) return false;
+    // A compact daily index gets a pane only for known volume. The official
+    // turnover file can resolve after the candles without changing any times.
+    const volumeAvailabilityChanged = this.timeframe === '1D' && this.compactScale() && isPublishedIndex(this.symbol)
+      && this.bars.some(bar => bar.volume > 0) !== bars.some(bar => bar.volume > 0);
     const following = this.ohlcBar !== null && this.ohlcBar.time === this.bars.at(-1)?.time;
     const view = this.visibleRange();
     this.tradedResult = traded;
@@ -664,6 +672,7 @@ export class ChartEngine {
     this.refreshDrawings();
     this.syncVolumeData(bars);
     this.syncIndicators(this.indicatorInstances, bars, this.timeframe);
+    if (volumeAvailabilityChanged) this.syncVolumePane(this.indicatorInstances);
     this.loadedResult = result;
     this.refreshMaReturns();
     if (view) this.setRange(view);
@@ -721,7 +730,7 @@ export class ChartEngine {
     const stateText = state === 'simulated' ? '模擬' : state === 'live' ? '即時' : '延遲';
     const twInterval = isTaiwanNativeInterval(market, this.timeframe);
     const foreignDay = this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, result.bars.at(-1)?.time) : null;
-    const cacheText = { fresh: twInterval || foreignDay ? '本次取得' : '最新', cached: '快取', stale: '舊資料' }[result.sourceStale ? 'stale' : result.cacheStatus ?? 'fresh'];
+    const cacheText = { fresh: twInterval || foreignDay ? '本次取得' : '最新', cached: '較早取得', stale: '舊資料' }[result.sourceStale ? 'stale' : result.cacheStatus ?? 'fresh'];
     const basisText = { 'split-adjusted': '分割已調整', unadjusted: '未調整', unknown: '調整方式未知' }[result.priceBasis ?? 'unknown'];
     const intraday = !['1D', '1W', '1M'].includes(this.timeframe);
     const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-TW', { hour12: false, timeZone: 'Asia/Taipei' }) + (twInterval ? ' 台北' : '');
@@ -841,7 +850,8 @@ export class ChartEngine {
       && (!i.scope.timeframe || i.scope.timeframe === this.timeframe));
     this.placeDailyVolume(visibleVolume && this.timeframe === '1D'
       && (this.symbol.endsWith('.TWO') || this.indicators.candlesOnlyScale
-        // An index without any volume (such as ^VIX) gets no empty pane.
+        // An index only gets a pane when its displayed volume has a positive value.
+        // Raw source quantities do not count while waiting for Taiwan's official turnover.
         || (this.compactScale() && (!isPublishedIndex(this.symbol) || this.bars.some(bar => bar.volume > 0)))
         || this.mapper?.calendar === 'continuous-utc'));
   }
@@ -1400,6 +1410,14 @@ export class ChartEngine {
     this.syncInspectionBounds();
     this.scheduleVisualFrame();
   };
+  setStockReadoutMarket(symbol: string, market: StockPriceMarket | null) {
+    if (this.stockReadoutMarket?.symbol === symbol && this.stockReadoutMarket.market === market) return;
+    this.stockReadoutMarket = { symbol, market };
+    // React calls this from a layout effect, sometimes while a ResizeObserver is
+    // delivering. Repaint the legend on the next frame so its new width cannot
+    // resize an observed element inside that delivery (WebKit reports a loop).
+    if (this.symbol === symbol) this.scheduleVisualFrame();
+  }
   private renderHeader() {
     // The floating legend must never tint price badges or axis ticks. Axis
     // sizes vary as price formats, pane series and crosshair labels change.
@@ -1430,14 +1448,17 @@ export class ChartEngine {
     const index = this.barIndices.get(b.time) ?? -1,
       previous = index > 0 ? this.bars[index - 1].close : b.open,
       change = b.close - previous;
-    const price = this.priceFormatter ?? ((value: number) => formatPrice(value, this.pricePrecision));
+    const market = this.stockReadoutMarket?.symbol === this.symbol ? this.stockReadoutMarket.market : null;
+    const price = market ? (value: number) => formatStockPrice(value, market, b.close)
+      : this.priceFormatter ?? ((value: number) => formatPrice(value, this.pricePrecision));
+    const movePrice = market ? (value: number) => formatStockMove(value, market, b.close, previous) : price;
     const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time)
       ?? (this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, b.time) : null);
-    const dateLabel = candleDay ? candleDay + ' 日K' : this.mapper?.market.market === 'TW'
+    const dateLabel = candleDay ? formatDateTime(candleDay, false) + ' 日K' : this.mapper?.market.market === 'TW'
       ? taipeiChartLabel(b.time as UTCTimestamp, this.timeframe)
       : this.timeframe === '1D' && this.mapper ? calendarDate(b.time, this.mapper.market).replaceAll('-', '/') : '';
     const prices = [`O ${price(b.open)}`, `H ${price(b.high)}`, `L ${price(b.low)}`, `C ${price(b.close)}`];
-    const move = formatCandleChange(change, previous, price);
+    const move = formatCandleChange(change, previous, movePrice);
     let note = '';
     if (b.volumeSuspect) {
       const clock = new Date(b.time * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' });
@@ -1483,7 +1504,8 @@ export class ChartEngine {
       const volumeSymbol = turnover ? TURNOVER_UNIT : this.symbol;
       const taiwanLots = format === 'volume' && marketVolumeUnit(volumeSymbol) === '張';
       const name = target.parentElement?.querySelector('[data-indicator-volume-label]');
-      if (format === 'volume' && !average && name) {
+      // Before a candle loads, React knows the selected source but the engine may not know its symbol yet.
+      if (format === 'volume' && !average && name && bar) {
         const label = turnover ? '成交金額' : taiwanWeighted ? TWII_VOLUME_LABEL : '成交量';
         if (name.textContent !== label) name.textContent = label;
       }

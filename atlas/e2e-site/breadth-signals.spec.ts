@@ -182,10 +182,11 @@ test('historical breadth date selection exposes each moving average sample size'
   const card = page.getByRole('region', { name: '美股市場寬度', exact: true });
   await card.scrollIntoViewIfNeeded();
   const selector = card.getByLabel('歷史寬度樣本日期');
-  await expect(selector).toHaveAttribute('aria-valuetext',history.dates.at(-1)!);
+  await expect(selector).toHaveAttribute('aria-valuetext',history.dates.at(-1)!.replaceAll('-', '/'));
   await selector.press('ArrowLeft');
-  await expect(selector).toHaveAttribute('aria-valuetext',history.dates.at(-2)!);
+  await expect(selector).toHaveAttribute('aria-valuetext',history.dates.at(-2)!.replaceAll('-', '/'));
   await selector.press('Home');
+  await expect(card.locator('.breadth-marker-select output')).toHaveText(history.dates[0]!.replaceAll('-', '/'));
   await expect(card.locator('[aria-live="polite"]')).toContainText('（90／500 檔）');
   await expect(card.locator('[aria-live="polite"]')).toContainText('（189／450 檔）');
   await expect(card.locator('[aria-live="polite"]')).toContainText('站上均線檔數／當日有成交且具足夠日 K 的可計算檔數');

@@ -4,15 +4,24 @@ import { METRICS, comparableValues, contextOf, metricSeries, yoy, type MetricId 
 
 export const MAX_PEERS = 4;
 
-/** An industry match is required; a shared broad sector alone is not a peer match. */
-export function industryPeers(symbol: string, items: readonly GroupItem[]): GroupItem[] {
-  const current = items.find((item) => item.symbol === symbol);
-  const industry = current?.profile?.industry;
-  if (!industry) return [];
-  return items
-    .filter((item) => item.symbol !== symbol && item.profile?.industry === industry)
-    .sort((a, b) => (b.profile?.marketCap ?? 0) - (a.profile?.marketCap ?? 0))
-    .slice(0, MAX_PEERS);
+type PeerTheme = { name: string; constituents: readonly { symbol: string }[] };
+
+/** Themes subdivide a matched industry, not license to compare different industries or markets. */
+export function industryPeers(symbol: string, items: readonly GroupItem[], themes: readonly PeerTheme[] = []) {
+  const industry = items.find(item => item.symbol === symbol)?.profile?.industry;
+  const broad = industry ? items.filter(item => item.symbol !== symbol && item.profile?.industry === industry)
+    .sort((a, b) => (b.profile?.marketCap ?? 0) - (a.profile?.marketCap ?? 0) || a.symbol.localeCompare(b.symbol)) : [];
+  const matches = themes.filter(theme => theme.constituents.some(item => item.symbol === symbol))
+    // If a company belongs to several baskets, prefer the most specific, not today's momentum rank.
+    .sort((a, b) => a.constituents.length - b.constituents.length || a.name.localeCompare(b.name, 'zh-TW'));
+  for (const theme of matches) {
+    const members = new Set(theme.constituents.map(item => item.symbol));
+    const fine = broad.filter(item => members.has(item.symbol));
+    if (!fine.length) continue;
+    return { peers: [...fine, ...broad.filter(item => !members.has(item.symbol))].slice(0, MAX_PEERS),
+      basis: `優先依「${theme.name}」題材挑選，不足時再從「${industry}」補選` };
+  }
+  return { peers: broad.slice(0, MAX_PEERS), basis: `依「${industry}」產業分類挑選` };
 }
 
 export const PEER_COLUMNS = [

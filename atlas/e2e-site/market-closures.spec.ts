@@ -52,7 +52,7 @@ for (const mode of ['audited-offline', 'published-evidence', 'gap-with-trading']
       await page.goto(`./?page=chart&symbol=2330.TW&tf=${tf}`);
       await expect(page.getByTestId('chart')).toBeVisible();
       await expect(page.locator('.chart-loading.error')).toHaveCount(0);
-      await expect(page.getByTestId('ohlc-header')).toContainText(traded ? '101.00' : '100.00');
+      await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText(traded ? 'C 101.0' : 'C 100.0');
       await expect(page.getByTestId('source-label')).toContainText(`顯示至 ${cutoff} 收盤`);
       await expect(page.getByTestId('archive-availability')).toContainText(cutoff);
       expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
@@ -99,7 +99,7 @@ test('physically removed placeholder keeps chart dates and prices aligned', asyn
     await page.goto(`./?page=chart&symbol=2330.TW&tf=${tf}`);
     await expect(page.getByTestId('chart')).toBeVisible();
     await expect(page.locator('.chart-loading.error')).toHaveCount(0);
-    await expect(page.getByTestId('ohlc-header')).toContainText('101.00');
+    await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText('C 101.0');
     await expect(page.getByTestId('source-label')).toContainText('顯示至 2026-10-27 收盤');
     await expect(page.getByTestId('archive-availability')).toContainText('2026-10-27');
     expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);

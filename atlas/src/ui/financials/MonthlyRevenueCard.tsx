@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { offsetMonth, monthlyRevenueCoverageNotice } from '../../report/monthlyRevenue';
+import { formatDateTime } from '../format';
 import { useMonthlyRevenue } from '../useMonthlyRevenue';
 import { BarChart } from './BarChart';
 
@@ -20,6 +21,7 @@ export function MonthlyRevenueCard({ symbol }: { symbol: string }) {
     </section>;
   }
   const months = Array.from({ length: 24 }, (_, i) => offsetMonth(file.asOf, i - 23));
+  const monthLabels = months.map(month => formatDateTime(month, false));
   const rows = months.map(month => item?.rows.find(row => row.month === month));
   const values = rows.map(row => row ? row.revenue / 1e8 : null);
   const yoy = rows.map(row => row?.yoy ?? null);
@@ -29,14 +31,14 @@ export function MonthlyRevenueCard({ symbol }: { symbol: string }) {
   return <section className="card fin-monthly-card" aria-label="台股月營收" data-reserve>
     <h2>月營收（億元）</h2>
     {notice && <p>{notice}</p>}
-    <p>{months[active]}：{format(values[active])} 億元 · 月增 {percent(rows[active]?.mom)} · 年增 {percent(yoy[active])}</p>
+    <p>{monthLabels[active]}：{format(values[active])} 億元 · 月增 {percent(rows[active]?.mom)} · 年增 {percent(yoy[active])}</p>
     {rows[active]?.flags?.length ? <p>本月{rows[active]?.flags?.includes('negative-revenue') ? '營收為負' : '增幅超過 1,000%'}，不列入成長率篩選。</p> : null}
     <p>近三月累計年增：{percent(item.yoy3)}</p>
     <BarChart title="月營收與年增率" values={values} texts={values.map(value => value === null ? null : format(value))}
       axis={months.map(month => ({ main: month.slice(5), sub: month.endsWith('-01') ? month.slice(0, 4) : undefined, startSub: month.slice(0, 4) }))}
-      ariaLabels={months.map((month, i) => `${month} 營收 ${format(values[i])} 億元，年增 ${percent(yoy[i])}`)}
+      ariaLabels={monthLabels.map((month, i) => `${month} 營收 ${format(values[i])} 億元，年增 ${percent(yoy[i])}`)}
       labelMode="extremes" selected={active} onSelect={setSelected} overlay={{ values: yoy, label: '年增率' }}
-      initialVisibleCount={12} periodLabels={months} periodUnit="月" />
+      initialVisibleCount={12} periodLabels={monthLabels} periodUnit="月" />
     <p className="fin-monthly-source">來源：TWSE／TPEx、公開資訊觀測站官方月營收。未取得月份留空。</p>
   </section>;
 }

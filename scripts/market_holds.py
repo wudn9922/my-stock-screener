@@ -84,6 +84,7 @@ US_REVISION_DETAILS = {
                     "archive-session-mismatch", "session-coverage-incomplete", "no-completed-new-sessions"},
     "split-evidence": {"split-in-range", "missing-split-evidence", "unexplained-price-gap"},
     "source-evidence": {"missing-source-evidence", "source-identity-mismatch", "missing-session-evidence",
+                        "insufficient-overlap",
                         "malformed-source-packet", "accepted-frame-disagrees-with-yahoo-packet",
                         "source-outside-completed-sessions"},
 }

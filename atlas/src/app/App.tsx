@@ -1,10 +1,11 @@
+import { profitQualityText } from '../fundamentals/peFigures';
 import { useTabletLayout } from '../ui/useCompactLayout';
 import { afterChartInteraction } from '../chart/afterInteraction';
 import { isKnownFund } from '../market-data/fundIdentity';
 import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
-import { archivedTaiwanClose, archiveHasLatestClose, atTaiwanClose, chartClosingVolume, newestStockQuote, taiwanCloseDue, usDailyClose } from '../market-data/stockClosingQuote';
+import { archivedTaiwanClose, archiveHasLatestClose, atTaiwanClose, chartClosingVolume, matchingDailyPreviousClose, newestStockQuote, taiwanCloseDue, usDailyClose } from '../market-data/stockClosingQuote';
 import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } from '../ui/StockHeaderIdentity';
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
@@ -141,9 +142,9 @@ import {
 } from '../market-data/SymbolCatalog';
 import { getStockPeFigures, type PeFigures } from '../fundamentals/peFigures';
 import { restoresDividends, sitePreferences, upDownColors } from './sitePreferences';
-import { displayTicker, formatDateTime, formatHeaderChange, formatPercent, formatPe, formatPrice, toneClass } from '../ui/format';
+import { displayTicker, formatDateTime, formatHeaderChange, formatPercent, formatPe, formatPrice, formatSignedPriceChange, formatStockMove, formatStockPrice, percentOfPriceChange, toneClass } from '../ui/format';
 import type { ChartRequest } from './chartRequest';
-import { marketVolumeUnit } from '../ui/format';
+import { formatCalendarDates, marketVolumeUnit } from '../ui/format';
 import { worldAssetFor } from '../market-data/worldAssets';
 import { worldQuoteStamp } from '../market-data/WorldAssetProvider';
 import type { LocalSymbol } from '../ui/SymbolSearch';
@@ -855,7 +856,17 @@ export function App({
   // Only the interactive forecast needs the compact 44px tab-row position; the old ratio is passive.
   const volumeInCompactTabs = mobile && !chartFocus.isFocused && !!onOpenFinancials && !isIndex && showStockForecast;
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
+  // The calendar store has no subscription; render again once it is read so a holiday or closed
+  // session is known before the first layout instead of appearing on an unrelated later render.
+  const [, calendarLoaded] = useState(0);
+  useEffect(() => {
+    let mounted = true;
+    void marketCalendar.ensure(Date.now()).then(() => { if (mounted) calendarLoaded(version => version + 1); });
+    return () => { mounted = false; };
+  }, [todaySessionDate]);
   const currentSession = marketCalendar.session(market, Date.now());
+  // Only a covered exchange holiday counts; unavailable calendars do not imply a closure.
+  const stockVolumeHoliday = showStockForecast && currentSession === null;
   const marketClosed = currentSession !== null &&
     Date.now() / 1000 >= (currentSession?.close ?? marketDateTime(todaySessionDate, market.sessionCloseMinutes, market));
   // A confirmed permission refusal restores just the old Yahoo comparison, never feeds Yahoo bars
@@ -1071,8 +1082,6 @@ export function App({
   const pendingUsDaily = closedUsDaily && usStockCandleGap(symbol, tf, result?.bars.at(-1)?.time, chosenQuote);
   const headerQuote = showTaiwanQuoteLoading || pendingStockClose ? null : closedUsDaily?.headline ?? chosenQuote;
   const inactiveTaiwan = providerId !== 'demo' && currentSeries ? taiwanTradingStatus(symbol, tf, currentSeries.bars) : null;
-  const headerChange = inactiveTaiwan || staleStockClose || closedUsDaily?.hasPrevious === false ? null : taiwanHeadline ? taiwanHeadline.change : headerQuote?.change ?? null;
-  const headerChangePercent = inactiveTaiwan || staleStockClose || closedUsDaily?.hasPrevious === false ? null : taiwanHeadline ? taiwanHeadline.changePercent : headerQuote?.changePercent ?? null;
   // Live US pre/post-market price of the open stock chart: Yahoo delayed data, polled once a minute only
   // in New York's extended windows while the tab is visible (signed in, Edge proxy; never TW/index/world/Demo).
   const liveExtended = useLiveExtendedQuote(symbol, active && symbolReady && providerId === 'market' && !!defaultMarketProxyUrl()
@@ -1087,6 +1096,23 @@ export function App({
     <small className="ws-world-snapshot" data-testid="world-quote-stamp">{worldQuoteStamp(asset.sourceSymbol, headerQuote.researchSession)}</small>
   ) : null;
   const headerPrice = inactiveTaiwan ? inactiveTaiwan.reference : pendingStockClose ? null : taiwanHeadline?.price ?? headerQuote?.price ?? null;
+  const stockPriceMarket = providerId === 'market' && !isIndex && !asset
+    && (market.market === 'US' || catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock')) ? market.market : null;
+  useLayoutEffect(() => {
+    engine.current?.setStockReadoutMarket(symbol, stockPriceMarket);
+  }, [symbol, stockPriceMarket, currentSeries]);
+  const hideHeaderChange = inactiveTaiwan || staleStockClose || closedUsDaily?.hasPrevious === false;
+  const previousCandleClose = stockPriceMarket && !hideHeaderChange && !dividendView && stockView === 'chart' && currentSeries
+    ? matchingDailyPreviousClose(symbol, tf, result, headerQuote) : null;
+  const headerChange = hideHeaderChange ? null : previousCandleClose !== null
+    ? result!.bars.at(-1)!.close - previousCandleClose : taiwanHeadline ? taiwanHeadline.change : headerQuote?.change ?? null;
+  const headerChangePercent = hideHeaderChange ? null : previousCandleClose !== null && headerChange !== null
+    ? percentOfPriceChange(headerChange, previousCandleClose) : taiwanHeadline ? taiwanHeadline.changePercent : headerQuote?.changePercent ?? null;
+  const headlinePrice = stockPriceMarket && headerPrice !== null ? formatStockPrice(headerPrice, stockPriceMarket, headerPrice)
+    : formatPrice(headerPrice, asset?.precision);
+  const headlineMovePrice = (change: number) => stockPriceMarket && headerPrice !== null && headerChange !== null
+    ? formatStockMove(change, stockPriceMarket, headerPrice, previousCandleClose ?? headerPrice - headerChange)
+    : formatHeaderChange(change, market.market);
   const valuationDay = headerPrice !== null && (taiwanHeadline ? taiwanHeadline.tradeQuote?.asOf ?? currentSeries?.bars.at(-1)?.time ?? headerQuote?.asOf : headerQuote?.asOf);
   const priceDay = inactiveTaiwan ? inactiveTaiwan.lastTradedDay : valuationDay ? calendarDate(valuationDay, market) : null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
@@ -1679,11 +1705,16 @@ export function App({
   const annualPeLabel = fiscalYear == null ? '年度本益比'
     : <span title={`上個完整年度（FY${fiscalYear}）本益比`}><span className="ws-pe-basis-full">上個完整年度（FY{fiscalYear}）</span><span className="ws-pe-basis-short">FY{fiscalYear}</span></span>;
   const annualPeHelp = fiscalYear == null ? '本益比（年度 EPS）' : `本益比（上個完整年度 FY${fiscalYear}${peFigures?.annualEpsUsed == null ? '' : `，EPS ${peFigures.annualEpsUsed.toLocaleString('zh-TW', { maximumFractionDigits: 6 })} ${market.currency}`}）`;
-  const peTitle = (label: string, value: number | null, ttm = false) =>
-    value !== null
+  const profitHint = stockTtmReady && peFigures?.profitQuality ? profitQualityText(peFigures.profitQuality) : null;
+  const peTitle = (label: string, value: number | null, ttm = false) => {
+    const explanation = ttm ? peFigures?.ttmExplanation : peFigures?.annualExplanation;
+    if (explanation && (ttm ? peFigures?.ttmShareReview : peFigures?.annualShareReview || peFigures?.annualFiledStatus))
+      return formatCalendarDates(`${label} · ${explanation}`);
+    return value !== null
       ? `${label} · ${(ttm ? peFigures?.ttmExplanation : peFigures?.annualExplanation) ?? [peFigures?.source, peFigures?.asOf].filter(Boolean).join(' · ')}`
       : `${label}：${(ttm ? peFigures?.peTtmLoss : peFigures?.peLoss) ? '虧損，本益比不適用'
         : peFigures?.peTtmMissing && !ttm ? '暫無 EPS 資料' : peFigures?.reason ?? '暫無資料'}`;
+  };
   const ticker = asset?.ticker ?? symbol;
   const compactTicker = ticker.startsWith(displayTicker(symbol)) ? displayTicker(symbol) : ticker;
   const clockNow = Date.now();
@@ -1869,9 +1900,9 @@ export function App({
             {/* The compact timestamp already supplies the visual label. Keep the basis
                 associated with the announced price even after the timestamp arrives. */}
             {stampIncludesQuoteState && <span className="sr-only" data-testid="chart-data-state">{compactQuoteState}</span>}
-            <b>{formatPrice(headerPrice, asset?.precision)}</b>
+            <b>{headlinePrice}</b>
             <span>
-              {headerChange !== null ? `${headerChange > 0 ? '▲ ' : headerChange < 0 ? '▼ ' : ''}${formatHeaderChange(Math.abs(headerChange), market.market)} (${formatPercent(headerChangePercent)})` : ''}
+              {headerChange !== null ? `${formatSignedPriceChange(headerChange, headlineMovePrice, true)} (${formatPercent(headerChangePercent)})` : ''}
             </span>
             <small className={asset ? 'ws-quote-unit' : 'ws-quote-unit sr-only'}>{unit}</small>
           </div>
@@ -1900,17 +1931,18 @@ export function App({
                 <dl className="ws-valuation" data-testid="valuation">
                   <div>
                     <dt>{annualPeLabel}</dt>
-                    <dd className={peFigures?.peLoss ? 'pe-loss' : undefined}>{formatPe(peFigures?.pe, !!peFigures?.peLoss)}</dd>
+                    <dd className={peFigures?.peLoss ? 'pe-loss' : undefined}>{peFigures?.annualShareReview ? '股數待核對' : formatPe(peFigures?.pe, !!peFigures?.peLoss)}{peFigures?.annualEstimated && peFigures.pe != null && '（推算）'}</dd>
                   </div>
                   <div>
                     <dt>TTM</dt>
-                    <dd className={stockTtmReady && peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{stockTtmReady ? formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss) : '—'}</dd>
+                    <dd className={stockTtmReady && peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{stockTtmReady ? peFigures?.ttmShareReview ? '股數待核對' : formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss) : '—'}</dd>
                   </div>
                 </dl>
-                <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={14} />}>
+                <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" className={profitHint ? 'pe-quality-help' : undefined} trigger={<>{profitHint && <small title={profitHint.info}>{profitHint.label}</small>}<Info size={14} /></>}>
                   {(open) => <>
                     <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
                     <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
+                    {profitHint && <p>{profitHint.info}</p>}
                     {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
                     {open && <FinancialBasisNote key={symbol} symbol={symbol} />}
                   </>}
@@ -1931,7 +1963,7 @@ export function App({
             />
           </div>
           {volumeInCompactTabs && stockView === 'chart' && volumeReadoutVisible && (
-            <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={stockForecast} dailyClose={dailyClosingVolume} />
+            <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={stockForecast} dailyClose={dailyClosingVolume} holiday={stockVolumeHoliday} />
           )}
         </div>
       )}
@@ -1945,9 +1977,9 @@ export function App({
       {mobile ? compactHeader : <header className="ws-header" inert={inertBackground} aria-hidden={inertBackground}>
         <StockHeaderSymbol chart ticker={ticker} name={companyName} market={marketLabel} onSearch={onOpenSearch} />
         <div className="ws-price-block"><div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote" title={closedUsDaily ? `紐約交易日 ${closedUsDaily.day} 收盤` : undefined}>
-          <b>{formatPrice(headerPrice, asset?.precision)}</b>
+          <b>{headlinePrice}</b>
           <span>
-            {headerChange !== null ? `${headerChange > 0 ? '+' : ''}${formatHeaderChange(headerChange, market.market)}` : ''}
+            {headerChange !== null ? formatSignedPriceChange(headerChange, headlineMovePrice) : ''}
             {headerChangePercent !== null ? ` (${formatPercent(headerChangePercent)})` : ''}
           </span>
           <small>{unit}</small>
@@ -1973,17 +2005,18 @@ export function App({
             <dl className="ws-valuation" data-testid="valuation">
               <div>
                 <dt>{annualPeLabel}</dt>
-                <dd className={peFigures?.peLoss ? 'pe-loss' : undefined}>{formatPe(peFigures?.pe, !!peFigures?.peLoss)}</dd>
+                <dd className={peFigures?.peLoss ? 'pe-loss' : undefined}>{peFigures?.annualShareReview ? '股數待核對' : formatPe(peFigures?.pe, !!peFigures?.peLoss)}{peFigures?.annualEstimated && peFigures.pe != null && '（推算）'}</dd>
               </div>
               <div>
                 <dt>TTM</dt>
-                <dd className={stockTtmReady && peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{stockTtmReady ? formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss) : '—'}</dd>
+                <dd className={stockTtmReady && peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{stockTtmReady ? peFigures?.ttmShareReview ? '股數待核對' : formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss) : '—'}</dd>
               </div>
             </dl>
-            <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={13} />}>
+            <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" className={profitHint ? 'pe-quality-help' : undefined} trigger={<>{profitHint && <small title={profitHint.info}>{profitHint.label}</small>}<Info size={13} /></>}>
               {(open) => <>
                 <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
                 <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
+                {profitHint && <p>{profitHint.info}</p>}
                 {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
                 {open && <FinancialBasisNote key={symbol} symbol={symbol} />}
               </>}
@@ -2214,7 +2247,7 @@ export function App({
                   {indexTurnover && <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={indexTurnover} />}
                   {!indexTurnover && officialTurnover && <OfficialTurnoverChip key={symbol} day={officialTurnover} />}
                   {!indexTurnover && !officialTurnover && !volumeInCompactTabs && !unverifiedChartVolume && volumeReadoutVisible && (
-                    <SameTimeVolumeChip symbol={symbol} dailyClose={dailyClosingVolume} ratio={sameTime} forecast={volumeResearch.forecast} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
+                    <SameTimeVolumeChip symbol={symbol} dailyClose={dailyClosingVolume} holiday={stockVolumeHoliday} ratio={sameTime} forecast={volumeResearch.forecast} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}
           </div>

@@ -150,6 +150,7 @@
 .financials-audit-counts dt { color: var(--text-3); font-size: 12px; }
 .financials-audit-counts dd { margin: 0; font-size: 18px; font-variant-numeric: tabular-nums; }
 @media (max-width: 480px) { .financials-audit-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.data-status-stock-link { color: var(--accent-text); font-weight: 600; text-decoration: underline; overflow-wrap: anywhere; }
 .financials-audit-stuck { list-style: none; margin: 0; padding: 0; font-size: 12px; line-height: 1.7; }
 .financials-audit-stuck li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
 

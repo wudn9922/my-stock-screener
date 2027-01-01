@@ -42,6 +42,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from scripts import us_market_cap_basis as cap_basis  # noqa: E402
 from scripts import jsonio  # noqa: E402
+from atlas.scripts import us_annual_pe
 from atlas.scripts.us_ttm_evidence import sign_evidence  # noqa: E402
 
 QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
@@ -370,7 +371,8 @@ def newer_annual(record, quote, document):
         return None
     section = document.get("annual") or {}
     ends, values = section.get("end") or [], section.get("values") or {}
-    if not ends:
+    if (not ends or not us_annual_pe.AnnualRow(document, len(ends) - 1).full_period()
+            or not us_annual_pe.valid_split_entries(document.get('split') or {})):
         return None
 
     def last(name):
@@ -419,14 +421,35 @@ def apply_newer_annuals(items, quotes, financials_dir):
     """Annual EPS from the site's own financials where newer_annual has one, in place. → symbols no longer on
     Yahoo's figure since this run."""
     replaced = []
+    ratios = read_json(os.path.join(os.path.dirname(__file__), "../../config/us-ads-ratios.json")) or {}
     for symbol, record in items.items():
         document = read_json(os.path.join(financials_dir, symbol.replace(".", "-") + ".json"))
-        annual = newer_annual(record, quotes.get(symbol) or {}, document)
-        if annual is None:
-            continue
-        if annual[1] != record["annualPeriodEnd"] or record.get("annualSource") != SEC_ANNUAL_SOURCE:
-            replaced.append(symbol)
-        record.update(epsAnnual=annual[0], annualPeriodEnd=annual[1], fiscalYear=annual[2], annualSource=SEC_ANNUAL_SOURCE)
+        old_decision = record.get("annualAssessment") or {}
+        seed = old_decision.get("input") or {}
+        original = {**record, **seed}
+        quote = quotes.get(symbol) or {}
+        annual = newer_annual(original, quote, document)
+        decision = us_annual_pe.review(original | {"annualAssessment": old_decision}, quote, document,
+                                       annual, ratios.get("ratios", {}).get(symbol))
+        if decision is not None:
+            if any(record.get(k) != v for k, v in decision.items()):
+                replaced.append(symbol)
+            record.update(decision)
+        elif annual is not None:
+            if annual[1] != record.get("annualPeriodEnd") or record.get("annualSource") != SEC_ANNUAL_SOURCE or old_decision:
+                replaced.append(symbol)
+            record.pop("annualAssessment", None)
+            record.update(epsAnnual=annual[0], annualPeriodEnd=annual[1], fiscalYear=annual[2], annualSource=SEC_ANNUAL_SOURCE)
+        elif old_decision and document and quote.get("price") and seed:
+            # Re-evaluate from the original observation, not an estimate/held value from yesterday.
+            if old_decision.get("reason") == "range" and not us_annual_pe.out_of_range(seed.get("epsAnnual"), quote["price"]):
+                record.pop("annualAssessment")
+                for k, v in seed.items():
+                    if v is not None:
+                        record[k] = v
+                    else:
+                        record.pop(k, None)
+                replaced.append(symbol)
     return replaced
 
 
@@ -465,6 +488,16 @@ def reconcile_ttm_signs(items, financials_dir, observation):
     return changed
 
 
+def hold_extreme_ttm(items, quotes):
+    # Preserve the rejected input separately so every consumer agrees why the P/E is absent.
+    changed = []
+    for symbol, record in items.items():
+        if us_annual_pe.out_of_range(record.get("epsTtm"), (quotes.get(symbol) or {}).get("price")):
+            record["ttmRangeEps"], record["epsTtm"] = record["epsTtm"], None
+            changed.append(symbol)
+    return changed
+
+
 def reconcile_retained_ttm():
     """The ordinary scheduled job also checks retained quotes if Yahoo fails before producing a file."""
     out_dir = os.environ.get("ATLAS_VALUATION_OUT_DIR") or "public/valuation"
@@ -477,10 +510,22 @@ def reconcile_retained_ttm():
     if not isinstance(items, dict):
         return
     # Retain the vendor's original asOf and document timestamp, even when a conflict is newly recognized.
-    changed = reconcile_ttm_signs(items, financials_dir, datetime.now(timezone.utc).date().isoformat())
-    if changed:
+    observation = datetime.now(timezone.utc).date().isoformat()
+    universe = read_json(os.path.join(os.path.dirname(financials_dir), "universe.json")) or {}
+    market = (universe.get("markets") or {}).get("US") or {}
+    quotes = {}
+    for raw in market.get("rows") or []:
+        row = dict(zip(universe.get("fields") or [], raw, strict=False))
+        if isinstance(row.get("symbol"), str) and row.get("asOf") == market.get("asOf"):
+            quotes[row["symbol"]] = {"price": row.get("close"), "marketCap": row.get("marketCap"),
+                                      "priceDate": row.get("asOf")}
+    annual_changes = apply_newer_annuals(items, quotes, financials_dir)
+    changed = reconcile_ttm_signs(items, financials_dir, observation)
+    range_changes = hold_extreme_ttm(items, quotes)
+    if changed or annual_changes or range_changes:
         write_atomic(path, doc)
-    print(json.dumps({"retainedTtmSignConflicts": changed}))
+    print(json.dumps({"retainedTtmSignConflicts": changed, "reviewedAnnual": len(annual_changes),
+                      "withheldTtmRange": len(range_changes)}))
 
 
 def build_record(eps_ttm, annual, previous, today_iso, annual_checked, adr=False):
@@ -501,6 +546,8 @@ def build_record(eps_ttm, annual, previous, today_iso, annual_checked, adr=False
         record["annualPeriodEnd"] = previous["annualPeriodEnd"]
     if annual is None and previous.get("annualSource"):
         record["annualSource"] = previous["annualSource"]
+    if annual is None and previous.get("annualAssessment"):
+        record["annualAssessment"] = previous["annualAssessment"]
     if annual is not None:
         eps, period_end = annual
         record["epsAnnual"] = eps
@@ -692,6 +739,7 @@ def main():
     financials_dir = os.environ.get("ATLAS_FINANCIALS_DIR") or "../docs/report/financials"
     newer = apply_newer_annuals(items, quotes, financials_dir)
     sign_conflicts = reconcile_ttm_signs(items, financials_dir, today_iso)
+    hold_extreme_ttm(items, quotes)
     unsupported = drop_unsupported_ttm(items, quotes, financials_dir)
 
     check_shrink(items, previous_items)
@@ -705,7 +753,9 @@ def main():
             "epsTtm refreshed every run; epsAnnual = latest fiscal year, re-checked after the period "
             "is over ~13 months old; a newer complete year from the site's SEC financials replaces it "
             "(annualSource), and so does the same year when reported diluted EPS differs by over 5% "
-            "and its share basis is verified. Foreign-currency reporters (ADRs, method field): EPS per ADR = "
+            "and its share basis is verified. annualAssessment retains the input and decision; latest SEC losses "
+            "need no guessed EPS, and estimates are for valuation only. Implausible annual and TTM multiples "
+            "are withheld pending share-basis verification. Foreign-currency reporters (ADRs, method field): EPS per ADR = "
             "net income in USD at today's rate / (market cap / price); epsTtm kept only when Yahoo's "
             "quote agrees within 35%. An epsTtm above the price that no reported EPS supports is null. "
             "ttmSign records a sign disagreement, using validated filed EPS or no figure. asOf = data date."

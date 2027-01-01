@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -180,6 +181,15 @@ class Hit:
     broke: int = 0  # 小箱在幾根之前已被突破（0 = 沒有）
 
 
+def median_price(values):
+    """The midpoint of two quoted highs must not drift one binary ulp over a legal tick."""
+    prices = sorted(values)
+    mid = len(prices) // 2
+    if len(prices) % 2:
+        return float(prices[mid])
+    return float((Decimal(str(prices[mid - 1])) + Decimal(str(prices[mid]))) / 2)
+
+
 # ---------------------------------------------------------------- 箱型
 def detect_box(df: pd.DataFrame, a: np.ndarray, T: int, P=PARAMS) -> Hit | None:
     k = P["box_fractal"]
@@ -204,7 +214,7 @@ def detect_box(df: pd.DataFrame, a: np.ndarray, T: int, P=PARAMS) -> Hit | None:
                 if j - sep[-1] >= P["box_min_gap"]:
                     sep.append(j)
             if len(sep) >= 2:
-                level = float(np.median([vals[j] for j in sep]))
+                level = median_price(vals[j] for j in sep)
                 out.append((level, tuple(sep)))
         return list({o[1]: o for o in out}.values())
 

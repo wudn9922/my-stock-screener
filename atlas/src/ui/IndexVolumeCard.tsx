@@ -52,7 +52,7 @@ export function IndexVolumeCard({ indices }: { indices: readonly IndexStatus[] }
       {!features.some(feature => feature.returnPct !== null) && <p className="source-note" role="status">有效成交量或相鄰交易日不足，暫無可計算比例。</p>}
       <ResearchNote title="行情來源">
         <p>{result.source}</p>
-        <p>{current?.proxied && proxy ? `價格沿用指數日線來源，成交量為 ${proxy.label}。` : '價格與成交量沿用指數日線來源；成交量口徑可能因指數而異。'}{result.cacheStatus === 'stale' ? '目前沿用較舊快取。' : '延遲行情。'}</p>
+        <p>{current?.proxied && proxy ? `價格沿用指數日線來源，成交量為 ${proxy.label}。` : '價格與成交量沿用指數日線來源；成交量口徑可能因指數而異。'}{result.cacheStatus === 'stale' ? '目前沿用較早取得的資料。' : '延遲行情。'}</p>
       </ResearchNote>
     </> : <div className="index-volume-status">
       <p className="source-note" role="status">{current?.error ? '此指數價量資料暫時無法取得，請稍後重試。' : '載入指數價量資料…'}</p>

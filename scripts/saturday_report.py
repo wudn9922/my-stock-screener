@@ -35,7 +35,7 @@ def merge_us(previous, current):
     return report
 
 
-def scan_us(today, owner, configs, index_configs, metadata, *, now=None):
+def build_us(today, configs, index_configs, metadata, *, now=None, repair=False):
     import report_metrics
     from custom_groups import process_group_for_data_dict
     from group_config import get_sorted_custom_group_keys
@@ -43,12 +43,10 @@ def scan_us(today, owner, configs, index_configs, metadata, *, now=None):
     from market_scan import collect_market_frames, latest_completed_us_session, scan_candidate_dates, us_latent_report
     from report_universe import same_session_us_rank_source
     from screener_config import US_LATENT_SCAN_RULE
-    from report_json import build_report_payload, write_report_json
+    from report_json import build_report_payload
     from sector_weekly import process_sector_weekly_charts
     from ticker_lists import get_us_tickers
 
-    # Refuse an incomplete first publication: this is a refresh of an existing report.
-    previous = json.loads((Path(REPORT_DIR) / "latest.json").read_text(encoding="utf-8"))
     tickers = get_us_tickers()
     frames = collect_market_frames(tickers)
     session = latest_completed_us_session(now)
@@ -76,11 +74,20 @@ def scan_us(today, owner, configs, index_configs, metadata, *, now=None):
     unmatched = {}
     for group in groups:
         process_group_for_data_dict(data, configs, metadata, group, unmatched_by_group=unmatched)
-    report = build_report_payload(
+    return build_report_payload(
         today, data, metadata, ["us_all", *groups], indices, {"us": US_INDICES},
         captured, {"us": "\n".join(lines).rstrip()}, {}, extra_index_configs=[],
         metrics_lookup=lookup, unmatched_by_group=unmatched, scan_candidates={"TW": (0, {}), "US": coverage},
+        completed_us_session=session if repair else None,
     )
+
+
+def scan_us(today, owner, configs, index_configs, metadata, *, now=None):
+    from report_json import write_report_json
+
+    # Refuse an incomplete first publication: this is a refresh of an existing report.
+    previous = json.loads((Path(REPORT_DIR) / "latest.json").read_text(encoding="utf-8"))
+    report = build_us(today, configs, index_configs, metadata, now=now)
     write_report_json(merge_us(previous, report), source_user_id=owner)
 
 

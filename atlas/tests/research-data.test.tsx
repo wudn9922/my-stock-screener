@@ -89,6 +89,11 @@ describe("public research contracts", () => {
         .rows.some((r) => r.foreign.net < 0),
     ).toBe(true);
   }, 30000);
+  it("accepts institutional summaries without the retired streak metric", () => {
+    const source = institutionsSchema.parse(json("institutions/2330.TW.json"));
+    expect(Object.keys(source.summary.foreign)).toEqual(["windows"]);
+    expect(institutionsSchema.parse(source).summary).toEqual(source.summary);
+  });
   it("validates every daily price-volume shard", () => {
     expect(marketIndexSchema.safeParse(rawJson("volume.json")).success).toBe(
       true,
@@ -265,7 +270,7 @@ describe("accessible summaries", () => {
       }} />).match(/<dt>異常量 RVOL20<\/dt><dd>(.*?)<\/dd>/s)?.[1];
     const stale = render(true, 1.25, "stale");
     expect(stale).toContain("1.25 · 門檻範圍內");
-    expect(stale).toContain('日 K 資料日 <time dateTime="2026-12-03">2026-12-03</time>（沿用快照）');
+    expect(stale).toContain('日 K 資料日 <time dateTime="2026-12-03">2026/12/03</time>（沿用快照）');
     expect(stale).not.toContain("2026-12-04");
     expect(render(false, null, "unavailable")).toContain("N/A · 當日無可用價量");
     expect(render(true, null, "ok")).toContain("N/A · 有效歷史不足");
@@ -285,6 +290,8 @@ describe("accessible summaries", () => {
     const html = renderToStaticMarkup(<Provenance data={data} />);
     expect(html).toContain(data.asOf);
     expect(html).toContain("資料較舊");
+    const missing = renderToStaticMarkup(<Provenance data={{ ...data, fetchedAt: null }} />);
+    expect(missing).toContain("擷取 來源沒有提供");
   });
   it("chart can be inspected with date range input, no fake missing points", () => {
     const html = renderToStaticMarkup(
@@ -298,7 +305,9 @@ describe("accessible summaries", () => {
       />,
     );
     expect(html).toContain('type="range"');
-    expect(html).toContain("2026-10-03");
+    expect(html).toContain('aria-valuetext="2026/10/03"');
+    expect(html).toContain('2026/10/01 – 2026/10/03');
+    expect(html).not.toContain('2026-10-03');
   });
   it("disposition past advertised end is never declared released", () => {
     const row = alertsSchema
@@ -317,8 +326,9 @@ it('renders legacy volume provenance without the internal link, unknown timestam
     fetchedAt: null, publishedAt: '2026-12-15T05:31:00Z',
   }} />);
   expect(view).toContain('日 K：既有已收盤資料');
-  expect(view).toContain('資料至 <time dateTime="2026-12-15">2026-12-15</time>');
+  expect(view).toContain('資料來源 · 2026/12/15');
+  expect(view).toContain('資料至 <time dateTime="2026-12-15">2026/12/15</time>');
   expect(view).toContain('沿用最近可用資料');
   expect(view).toContain('發布 2026/12/15 13:31 台北');
-  expect(view).not.toMatch(/github\.com|OHLCV|cached completed|擷取 原快取未提供/);
+  expect(view).not.toMatch(/github\.com|OHLCV|cached completed|擷取 來源沒有提供/);
 });

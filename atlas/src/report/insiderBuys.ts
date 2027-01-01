@@ -60,11 +60,13 @@ export const INSIDER_BUY_LABEL = '近 90 天董事或主管買進';
 export const INSIDER_MIN_AMOUNT = 25_000;
 /** US$2 billion: from 2011 to 2026 only smaller companies went on to beat similar stocks after their insiders bought. */
 export const INSIDER_SMALL_CAP = 2_000_000_000;
+/** Percent over 126 sessions: buying into a rising price was the use that held up both before and after 2019. */
+export const INSIDER_RISING = 10;
 /** `cluster`: the producer's three independent groups in 30 days; `buy`: one director or officer in the 90-day file;
- *  `small`: `buy` at a company worth at most INSIDER_SMALL_CAP. */
+ *  `small`: `buy` at a company worth at most INSIDER_SMALL_CAP whose stock rose at least INSIDER_RISING. */
 export type InsiderCondition = 'cluster' | 'buy' | 'small';
 export const INSIDER_CONDITION_LABELS: Record<InsiderCondition, string> = {
-  buy: INSIDER_BUY_LABEL, small: '小公司董事或主管買進（市值 20 億美元以下）', cluster: INSIDER_CLUSTER_LABEL };
+  buy: INSIDER_BUY_LABEL, small: '上漲中的小公司，董事或主管買進', cluster: INSIDER_CLUSTER_LABEL };
 
 export function parseInsiderBuys(raw: unknown): InsiderBuys | null {
   const result = report.safeParse(raw);
@@ -114,15 +116,16 @@ export function isInsiderManager({ name, title }: Pick<InsiderPurchases['insider
 export const managerPurchases = (stock: InsiderPurchases) =>
   stock.insiders.filter(person => person.amount >= INSIDER_MIN_AMOUNT && isInsiderManager(person));
 
-/** null: the filings are in doubt, or `small` meets a purchase at a company whose market value is unknown. */
-export function insiderConditionStatus(file: InsiderBuys | null | undefined, { symbol: ticker, profile }: Pick<GroupItem, 'symbol' | 'profile'>, condition: InsiderCondition): boolean | null {
+/** null: the filings are in doubt, or `small` meets a purchase at a company whose market value or half-year return is unknown. */
+export function insiderConditionStatus(file: InsiderBuys | null | undefined, { symbol: ticker, profile, metrics }: Pick<GroupItem, 'symbol' | 'profile' | 'metrics'>, condition: InsiderCondition): boolean | null {
   const cluster = insiderClusterStatus(file, ticker);
   if (cluster === null || condition === 'cluster') return cluster;
   const stock = insiderBuysFor(file, ticker);
   const bought = !!stock && managerPurchases(stock).length > 0;
   if (!bought || condition === 'buy') return bought;
-  const marketCap = profile?.marketCap ?? null;
-  return marketCap === null ? null : marketCap <= INSIDER_SMALL_CAP;
+  const marketCap = profile?.marketCap ?? null, rise = metrics?.r126 ?? null;
+  if ((marketCap !== null && marketCap > INSIDER_SMALL_CAP) || (rise !== null && rise < INSIDER_RISING)) return false;
+  return marketCap === null || rise === null ? null : true;
 }
 
 export function insiderCoverageNotice(file: InsiderBuys | null | undefined): string | null {

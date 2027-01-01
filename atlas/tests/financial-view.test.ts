@@ -5,6 +5,11 @@ import { parseFinancials } from '../src/fundamentals/FinancialHistory';
 import { barLayout, barPath, labelPlan, labelsThatFit, labelWidth } from '../src/ui/financials/barGeometry';
 import {
   buildView,
+  annualRoicSummary,
+  overviewPeriod,
+  changeCellText,
+  keyChangeText,
+  stripChangeText,
   cagrText,
   cagrPeriods,
   metricPeriodText,
@@ -28,6 +33,52 @@ const fixture = (name: string) => {
 };
 
 describe('financials view model', () => {
+  it('uses annual figures for annual filers with no quarterly income statement, but keeps complete interim earnings', () => {
+    const input = JSON.parse(readFileSync(resolve(import.meta.dirname, 'fixtures/financials/us-full.json'), 'utf8'));
+    input.foreignReporter = true;
+    const at = (q: number, income: boolean) => {
+      const raw = structuredClone(input);
+      raw.quarterly = { end: input.quarterly.end.slice(-q).slice(0, q),
+        values: income ? { revenue: [60], netIncome: [6] } : { equity: [100, 120] } };
+      const loaded = parseFinancials(raw);
+      if (loaded.status !== 'ok') throw Error('fixture');
+      const { data } = loaded;
+      return overviewPeriod(data, buildView(data, 'quarterly'), buildView(data, 'annual'));
+    };
+    for (const q of [0, 1, 2]) {
+      const annual = at(q, false);
+      expect(annual.kind).toBe('annual');
+      expect(annual.metrics.grossMargin.latestIndex).not.toBeNull();
+      expect(annual.metrics.revenue.latestIndex).not.toBeNull();
+    }
+    expect(at(1, true).kind).toBe('quarterly');
+  });
+
+  it('counts only supported ROIC years, identifying missing debt, and leaves an ordinary quarterly reporter unchanged', () => {
+    const data = fixture('us-full.json');
+    const regular = buildView(data, 'annual');
+    expect(annualRoicSummary(data, regular).value).toBe(regular.metrics.roic.average?.value);
+    data.foreignReporter = true;
+    data.quarterly.end = [];
+    data.annual.values.totalDebt = data.annual.end.map((_, i) => i < 2 ? 5 : null);
+    const annual = buildView(data, 'annual');
+    const summary = annualRoicSummary(data, annual);
+    expect(summary.value).not.toBeNull();
+    expect(summary.note).toContain('10 年中 2 年可計算');
+    expect(summary.note).toContain('缺有息負債');
+  });
+
+  it('caps good for issuer filing / Yahoo-only EPS limitations but preserves limited and unrelated grades', () => {
+    const raw = JSON.parse(readFileSync(resolve(import.meta.dirname, 'fixtures/financials/us-full.json'), 'utf8'));
+    for (const [issue, level, expected] of [
+      ['foreign-gaap', 'good', 'partial'], ['eps-yahoo-only', 'good', 'partial'],
+      ['foreign-gaap', 'limited', 'limited'], ['foreign-currency', 'good', 'good'],
+    ]) {
+      const parsed = parseFinancials({ ...raw, quality: { ...raw.quality, issues: [issue], level } });
+      expect(parsed.status === 'ok' && parsed.data.quality.level).toBe(expected);
+    }
+  });
+
   it('describes operating-income precedence without assigning a source to a mixed-period cell', () => {
     expect(oiFieldText({ oiField: 'operatingIncome', value: 5, basis: 'reported', formula: '', inputs: [], notes: [] }))
       .toBe('營業利益優先採列示欄，缺漏時採一般欄');
@@ -81,9 +132,13 @@ describe('financials view model', () => {
     expect(bank.metrics.grossMargin.latestIndex).toBeNull();
   });
 
-  it('chip texts: growth in %, margins in pp, multiples in 倍', () => {
+  it('chip texts: growth in %, Chinese percentage points, multiples in 倍', () => {
     expect(yoyText({ value: 2.06, mode: 'growth', label: null, baseIndex: 0 }, 'money')).toEqual({ text: 'YoY +2.1%', tone: 'up' });
-    expect(yoyText({ value: -1.24, mode: 'diff', label: null, baseIndex: 0 }, 'pct')).toEqual({ text: 'YoY -1.2pp', tone: 'down' });
+    const marginChange = { value: -1.24, mode: 'diff', label: null, baseIndex: 0 } as const;
+    expect(yoyText(marginChange, 'pct')).toEqual({ text: 'YoY -1.2 個百分點', tone: 'down' });
+    expect(stripChangeText(marginChange)).toEqual({ text: '-1.2 個百分點', tone: 'down' });
+    expect(keyChangeText(marginChange)).toEqual({ text: '年增 -1.2 個百分點', tone: 'down' });
+    expect(changeCellText(marginChange)).toEqual({ text: '-1.2 個百分點', tone: 'down' });
     expect(yoyText({ value: 0.1, mode: 'diff', label: null, baseIndex: 0 }, 'times').text).toBe('YoY +0.10倍');
     expect(yoyText({ value: -150, mode: 'growth', label: '轉虧', baseIndex: 0 }, 'money').text).toBe('轉虧 -150.0%');
     expect(yoyText(null, 'money').text).toBe('YoY —');

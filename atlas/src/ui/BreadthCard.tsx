@@ -251,13 +251,14 @@ function IndexSignal({ index }: { index: BreadthSignalIndex }) {
 function BreadthHistorySamples({ history, selectedDay, setSelectedDay }: { history: BreadthHistory; selectedDay:string; setSelectedDay:(day:string)=>void }) {
   const day = history.dates.includes(selectedDay) ? selectedDay : history.dates.at(-1);
   const dayIndex = history.dates.indexOf(day ?? '');
+  const shownDay = formatDateTime(day, false);
   const hasCounts = !!(history.ma20Above && history.ma20Total) || !!(history.ma60Above && history.ma60Total);
   return (
 hasCounts ? <div className="breadth-foot">
         <div className="breadth-sample-slider"><label className="breadth-marker-select">全市場歷史樣本日期
-          <input type="range" min={0} max={history.dates.length - 1} value={dayIndex} aria-label="歷史寬度樣本日期" aria-valuetext={day}
+          <input type="range" min={0} max={history.dates.length - 1} value={dayIndex} aria-label="歷史寬度樣本日期" aria-valuetext={shownDay}
             onChange={event => setSelectedDay(history.dates[event.target.valueAsNumber]!)} />
-          <output>{day}</output>
+          <output>{shownDay}</output>
         </label>
         <button className="text-button" type="button" onClick={() => setSelectedDay('')}>最新</button></div>
         <p aria-live="polite">{(['ma20', 'ma60'] as const).map((ma, index) => {
@@ -381,7 +382,7 @@ export function BreadthBody({
         {market === 'tw' || (market == null && twse && tpex) ? '台股寬度若需回算，採現行名單，可能有存活者偏差。' : '歷史走勢以目前名單回推，含存活者偏差。'}
         {data.scope === 'full' && data.coverage ? (
           <>
-            完整名單 {data.universeCount?.toLocaleString('zh-TW')} 檔；快取缺漏{' '}
+            完整名單 {data.universeCount?.toLocaleString('zh-TW')} 檔；缺少日線{' '}
             {data.coverage.missing.toLocaleString('zh-TW')} 檔，當日未成交／停更{' '}
             {data.coverage.notTraded.toLocaleString('zh-TW')}{' '}
             檔。每條均線只以有足夠歷史且當日成交的股票為分母，缺資料不當成跌破。

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { z } from "zod";
 import { fetchResearch, type ResearchMeta } from "../../report/research";
+import { formatDateTime } from "../format";
 import "../dataResearch.css";
 export const num = (v: number | null | undefined, digits = 2) =>
   v == null
@@ -84,7 +85,7 @@ export function Provenance({
         </a>{" "}
         · 資料日 {formatDates(data.asOf ?? "未確認")}
         <br />
-        擷取 {formatDates(data.fetchedAt ?? "原快取未提供")} · 發布{" "}
+        擷取 {formatDates(data.fetchedAt ?? "來源沒有提供")} · 發布{" "}
         {formatDates(data.publishedAt ?? "來源未提供")}
         {data.missingReason && (
           <>
@@ -208,7 +209,7 @@ export function HistoryPlot({
   return (
     <figure className="research-plot">
       <figcaption>
-        {label} · {selected?.[0]} · {reading ? <ReadingValue {...reading} /> : `${num(selected?.[1])}${unit}`}
+        {label} · {formatDateTime(selected?.[0], false)} · {reading ? <ReadingValue {...reading} /> : `${num(selected?.[1])}${unit}`}
         {secondary &&
           ` · 對照 ${num(secondary.find((p) => p[0] === selected?.[0])?.[1])}`}
       </figcaption>
@@ -224,7 +225,7 @@ export function HistoryPlot({
                 height={Math.max(1, Math.abs(y(v) - y(0)))}
                 fill={v >= 0 ? "var(--up)" : "var(--down)"}
               >
-                <title>{d} {pointTitle(v)}</title>
+                <title>{formatDateTime(d, false)} {pointTitle(v)}</title>
               </rect>
             ),
           )
@@ -247,9 +248,10 @@ export function HistoryPlot({
         value={position ?? points.length - 1}
         onChange={(e) => setPosition(Number(e.target.value))}
         aria-label={`${label}查閱日期`}
+        aria-valuetext={formatDateTime(selected?.[0], false)}
       />
       <small>
-        {points[0]?.[0]} — {points.at(-1)?.[0]}
+        {formatDateTime(points[0]?.[0], false)} – {formatDateTime(points.at(-1)?.[0], false)}
       </small>
       {secondary && (
         <ResearchNote>

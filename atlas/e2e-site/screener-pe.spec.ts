@@ -1,3 +1,4 @@
+import './b46-profit-quality.scenario';
 import './b45-tw-pe.scenario';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
@@ -583,4 +584,21 @@ test('fixed daily chip zero still distinguishes unmatched rows and the daily rep
   await expect(result).toContainText('日報符合 0 檔');
   await expect(page.locator('.list-empty')).toHaveText('此群組今日沒有符合的股票 · 未符合 1 檔');
   await expect(chip.locator('.chip-unmatched')).toHaveText('未符合 1');
+});
+
+test('WNW shows the newer filed full-year loss and explains the withheld TTM share basis', async ({page}) => {
+  await page.clock.setFixedTime(new Date('2027-01-01T02:00:00Z'));
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.route('**/symbols/directory.json', r => r.fulfill({json: {...directory, items: [...directory.items, ['WNW', 'Wunong', 'NASDAQ']]}}));
+  await page.route('**/valuation/us.json', r => r.fulfill({json: {version: 1, market: 'US', items: {
+    WNW: {epsTtm: null, ttmRangeEps: -1555.09, epsAnnual: null, fiscalYear: 2025, asOf: '2027-01-01',
+      annualPeriodEnd: '2025-12-31', annualAssessment: {status: 'loss', reason: 'filed-loss'}, source: 'Yahoo Finance'},
+  }}}));
+  await page.goto('./?page=chart&symbol=WNW&tf=1D');
+  const pe = page.getByTestId('valuation');
+  await expect(pe.locator('dt').first().locator('[title]')).toHaveAttribute('title','上個完整年度（FY2025）本益比');
+  await expect(pe.locator('dd').first()).toHaveText('虧損');
+  await page.getByTestId('valuation-help-toggle').click();
+  await expect(page.getByRole('region',{name:'本益比說明'})).toContainText('最新完整年報為淨損，未推算每股盈餘');
 });

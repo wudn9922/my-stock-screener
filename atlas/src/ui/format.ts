@@ -30,9 +30,39 @@ export function formatHeaderChange(value: number, market: string): string {
   return taiwanHeaderChange.format(Math.abs(value) < .005 ? 0 : value);
 }
 
+export type StockPriceMarket = 'TW' | 'US';
+
+function taiwanStockDigits(price: number) {
+  const digits = price < 50 ? 2 : price < 500 ? 1 : 0;
+  // Historical adjusted prices may not lie on today's price grid. Do not
+  // round off cents that used to be visible in the chart's readout.
+  return Math.abs(price - displayRounded(price, digits)) > 1e-8 ? 2 : digits;
+}
+
+/** Non-stock series keep their own unit and precision. Use the same close
+ * regime for a US candle's OHLC and move (including a move smaller than $1). */
+export function formatStockPrice(value: number | null, market: StockPriceMarket, close: number): string {
+  return formatPrice(value, market === 'US' ? close < 1 ? 4 : 2 : taiwanStockDigits(value ?? close));
+}
+
+export function formatStockMove(value: number, market: StockPriceMarket, close: number, previous: number): string {
+  // Across Taiwan tick tiers, e.g. 49.95 → 50, keep the finer of the two
+  // precisions or a valid cent move can turn into zero on screen.
+  return formatPrice(value, market === 'US' ? close < 1 ? 4 : 2
+    : Math.max(taiwanStockDigits(close), taiwanStockDigits(previous)));
+}
+
+export function percentOfPriceChange(change: number, previous: number): number | null {
+  return Number.isFinite(change) && Number.isFinite(previous) && previous !== 0 ? change / previous * 100 : null;
+}
+
+export function formatSignedPriceChange(change: number, price: (value: number) => string, arrows = false): string {
+  return arrows ? `${change > 0 ? '▲ ' : change < 0 ? '▼ ' : ''}${price(Math.abs(change))}`
+    : `${change > 0 ? '+' : ''}${price(change)}`;
+}
+
 export function formatCandleChange(change: number, previous: number, price: (value: number) => string): string {
-  const signed = `${change > 0 ? '+' : ''}${price(change)}`;
-  return `${signed} (${previous ? formatPercent(change / previous * 100) : '—'})`;
+  return `${formatSignedPriceChange(change, price)} (${formatPercent(percentOfPriceChange(change, previous))})`;
 }
 
 export function formatRatio(value: number | null | undefined): string {
@@ -59,13 +89,18 @@ const taipeiTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
   hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
 });
-/** Keep date-only values as calendar dates; display instants in Taiwan time. */
+/** Render calendar date labels in copy without changing the meaning or clock of a timestamp. */
+export function formatCalendarDates(text: string): string {
+  return text.replace(/(?<![\d-])(\d{4})-(\d{2})(?:-(\d{2}))?(?![\d-])/g, (_, year, month, day) =>
+    day ? `${year}/${month}/${day}` : `${year}/${month}`);
+}
+
+/** Keep date-only/month-only values as calendar labels; display instants in Taiwan time. */
 export function formatDateTime(value: string | number | null | undefined, withTime = true): string {
   if (value === null || value === undefined || value === '') return '—';
   const date = typeof value === 'number' ? new Date(value * 1000) : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  const dateOnly = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
-  if (dateOnly) return value.replaceAll('-', '/');
+  if (typeof value === 'string' && /^\d{4}-\d{2}(?:-\d{2})?$/.test(value)) return formatCalendarDates(value);
   const parts = Object.fromEntries(taipeiTime.formatToParts(date).map(({ type, value }) => [type, value]));
   const day = `${parts.year}/${parts.month}/${parts.day}`;
   return withTime ? `${day} ${parts.hour}:${parts.minute}` : day;

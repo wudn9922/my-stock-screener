@@ -44,14 +44,14 @@ describe('conservative PE inertia', () => {
     // Only the most recent five years matter; an older loss or gap does not block this rule.
     expect(assessEligibility(years([-3, 0, 9, 1, 2, 3, 4, 5]))).toMatchObject({ applicable: true, fiveYearGrowth: true, years: 5 });
     const loss = assessEligibility(years([-1, 8, 7, 1, 2, 3, 4, 5, 6, 7]));
-    expect(loss).toMatchObject({ applicable: true, longTerm: false, fiveYearGrowth: true, longTermReason: '2000-12-31 EPS 非正值（-1）' });
+    expect(loss).toMatchObject({ applicable: true, longTerm: false, fiveYearGrowth: true, longTermReason: '2000-12-31 EPS 非正值（-1.00）' });
   });
   it('rejects the five-year rule for a flat or down year, a loss, a missing year or a period gap', () => {
     expect(assessEligibility(years([1, 2, 2, 3, 4]))).toEqual({ applicable: false,
-      reason: '年度 EPS 年數不足（5 年，至少 10 年）', fiveYearReason: '2002-12-31 EPS 未高於前一年（2 → 2）' });
-    expect(assessEligibility(years([1, 2, 3, 4, 3.9]))).toMatchObject({ applicable: false, fiveYearReason: '2004-12-31 EPS 未高於前一年（4 → 3.9）' });
-    expect(assessEligibility(years([-1, 2, 3, 4, 5]))).toMatchObject({ applicable: false, fiveYearReason: '2000-12-31 EPS 非正值（-1）' });
-    expect(assessEligibility(years([0, 2, 3, 4, 5]))).toMatchObject({ applicable: false, fiveYearReason: '2000-12-31 EPS 非正值（0）' });
+      reason: '年度 EPS 年數不足（5 年，至少 10 年）', fiveYearReason: '2002-12-31 EPS 未高於前一年（2.00 → 2.00）' });
+    expect(assessEligibility(years([1, 2, 3, 4, 3.9]))).toMatchObject({ applicable: false, fiveYearReason: '2004-12-31 EPS 未高於前一年（4.00 → 3.90）' });
+    expect(assessEligibility(years([-1, 2, 3, 4, 5]))).toMatchObject({ applicable: false, fiveYearReason: '2000-12-31 EPS 非正值（-1.00）' });
+    expect(assessEligibility(years([0, 2, 3, 4, 5]))).toMatchObject({ applicable: false, fiveYearReason: '2000-12-31 EPS 非正值（0.00）' });
     const missing = years([1, 2, 3, 4, 5]);
     missing[2]!.eps = null;
     expect(assessEligibility(missing)).toMatchObject({ applicable: false, fiveYearReason: '2002-12-31 EPS 缺值、低信心或無法還原' });

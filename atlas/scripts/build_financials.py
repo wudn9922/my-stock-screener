@@ -1601,6 +1601,13 @@ def reconcile(annual, quarterly):
     return issues
 
 
+def cap_basis_quality(grade):
+    """Complete statement coverage does not verify issuer presentation or ADR EPS basis."""
+    if grade.get("level") == "good" and {"foreign-gaap", "eps-yahoo-only"}.intersection(grade.get("issues") or ()):
+        grade["level"] = "partial"
+    return grade
+
+
 def quality(annual, quarterly, flags, foreign):
     issues = set(flags) | reconcile(annual, quarterly)
     # Reviewed restatement metadata survives ordinary Yahoo/SEC refreshes. These
@@ -1641,12 +1648,12 @@ def quality(annual, quarterly, flags, foreign):
         level = "good"
     else:
         level = "partial"
-    return {
+    return cap_basis_quality({
         "level": level,
         "annualYears": len(annual),
         "quarters": len(quarterly),
         "issues": [code for code in ISSUES if code in issues],
-    }
+    })
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1674,8 +1681,10 @@ def preserve_backfill_quality(previous, grade, annual):
     if "twQuarterlyRevenueReview" in prior:
         grade["twQuarterlyRevenueReview"] = prior["twQuarterlyRevenueReview"]
     if not previous or not any(p["extra"].get("yahooAnnualBackfill") for p in annual):
+        cap_basis_quality(grade)
         return
     grade["issues"] = list(dict.fromkeys((prior.get("issues") or []) + grade["issues"]))
+    cap_basis_quality(grade)
     history = list(prior.get("revisions") or [])
     history.extend(r for r in grade.get("revisions", []) if r not in history)
     if history:

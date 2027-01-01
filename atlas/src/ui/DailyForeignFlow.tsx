@@ -358,7 +358,7 @@ function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, rati
       title={listed ? attribution : '櫃買中心 · 外資買賣超與總持股'} aria-label={`外資明細：${market}，持股 ${ratio}${flowStatus ? '，' + flowStatus : ''}`}
       aria-expanded={expanded} aria-controls={detailsId}
       onClick={() => setExpanded(value => !value)}>
-      <strong>{market === '上市' ? 'FinMind ' : ''}{market}外資</strong><span>{hasValues ? listed && narrow ? '柱：買賣超 · 右：持股（張）' : '左：買賣超 · 右：持股（張）' : flowStatus}</span>
+      <strong>{listed ? '上市外資' : '上櫃外資'}</strong><span>{hasValues ? listed && narrow ? '柱：買賣超 · 右：持股（張）' : '左：買賣超 · 右：持股（張）' : flowStatus}</span>
       <span className="foreign-flow-action">明細 {expanded ? '▴' : '▾'}</span>
       <span className="foreign-flow-native-info" aria-hidden="true">ⓘ</span>
     </button>

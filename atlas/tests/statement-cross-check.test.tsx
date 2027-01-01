@@ -10,13 +10,13 @@ const check = (more: object = {}) => ({
   largest: [["5269.TW", "2025 年淨利 66.49 億，官方 54.26 億"], ["4772.TWO", "2025 年淨利 8.39 億，官方 6.20 億"]], ...more,
 });
 const file = (...checks: object[]) => ({ version: 1, checkedAt: at, checks });
-const render = (value: unknown) => renderToStaticMarkup(<StatementCrossCheckSection result={statementCrossCheckSchema.parse(value)} />);
+const render = (value: unknown) => renderToStaticMarkup(<StatementCrossCheckSection result={statementCrossCheckSchema.parse(value)} navigate={() => {}} />);
 
 describe("statement cross-check", () => {
   it("shows counts and a collapsed list without a warning on a normal day", () => {
     const html = render(file(check()));
     expect(html).toContain("2 檔不同／比對 1,958 檔");
-    expect(html).toContain("<b>5269.TW</b><span>2025 年淨利 66.49 億，官方 54.26 億</span>");
+    expect(html).toContain('href="?page=financials&amp;symbol=5269.TW">5269.TW</a><span>2025 年淨利 66.49 億，官方 54.26 億</span>');
     expect(html).not.toContain("突然變多</span>");
     expect(html).not.toContain("<details open");
   });

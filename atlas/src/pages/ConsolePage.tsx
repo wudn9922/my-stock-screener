@@ -281,9 +281,10 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       const fixedMAs = parseFilters(selected.filters).ema20
         ? await loadScreenerFixedMAs(items, await settingsApi<ParameterStock[]>('stocks.list'), getDailyBars)
         : undefined;
-      const pe = parseFilters(selected.filters).pe ? await getScreenerPeFigures(items, selected.market) : undefined;
+      const selectedFilters = parseFilters(selected.filters);
+      const pe = selectedFilters.pe || selectedFilters.excludeHighNonOp ? await getScreenerPeFigures(items, selected.market) : undefined;
       const peRiver = parseFilters(selected.filters).per ? await loadPeRiverFile(selected.market) : undefined;
-      const filters = parseFilters(selected.filters);
+      const filters = selectedFilters;
       const monthlyRevenue = selected.market === 'TW' && (filters.mrev || filters.mrev3 != null) ? await loadMonthlyRevenue() : undefined;
       const insiderBuys = selected.market === 'US' && filters.insider ? await loadInsiderBuys() : undefined;
       const foreign = selected.market === 'TW' && filters.fbuy ? await loadForeignRanking() : undefined;
@@ -592,7 +593,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'status':
           return (
             <div className="me-stack">
-              <DataStatusPanel />
+              <DataStatusPanel navigate={navigate} />
               <section className="console-card me-facts" aria-label="報告與行情說明">
                 {report.status === 'ok' && <p><MarketReportDates report={report.report} /></p>}
                 <DataFacts reportDate={reportDate} generatedAt={report.status === 'ok' ? report.report.generatedAt : null} />
@@ -708,7 +709,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       {section === 'lists' && listsView === 'holdings' ? <HoldingsPanel key={getStorageContextKey()} openChart={openChart} navigate={navigate} /> : tab === 'status' ? (
         <>
           {report.status === 'ok' && <p className="muted"><MarketReportDates report={report.report} /></p>}
-          <DataStatusPanel />
+          <DataStatusPanel navigate={navigate} />
         </>
       ) : tab === 'backup' ? backupContent : tab === 'display' ? (
         <section className="console-card" aria-label="顯示與App"><DisplaySettings

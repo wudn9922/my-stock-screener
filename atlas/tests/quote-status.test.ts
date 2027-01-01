@@ -93,7 +93,7 @@ describe('daily source details while Taiwan stocks are trading', () => {
     expect(fresh).toContain('最後 K 棒 2026/12/22');
     expect(fresh).toContain('台股成交量以 K 線來源為準');
     expect(fresh).not.toMatch(/最新|延遲報價/);
-    expect(referenceQuoteSource(quote.symbol, '1D', { ...history, cacheStatus: 'cached' }, now)).toContain('快取');
+    expect(referenceQuoteSource(quote.symbol, '1D', { ...history, cacheStatus: 'cached' }, now)).toContain('較早取得');
     expect(referenceQuoteSource(quote.symbol, '1D', { ...history, sourceStale: true }, now)).toContain('舊資料');
   });
   it('does not mistake archived candles for a stale header quote or override an unrelated source display', () => {

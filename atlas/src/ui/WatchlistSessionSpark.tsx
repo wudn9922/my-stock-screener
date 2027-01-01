@@ -26,6 +26,7 @@ const subscribeVisibility = (notify: () => void) => {
 export function WatchlistSessionSpark({
   symbol,
   active,
+  loading,
   quote,
   history,
   dailyBar,
@@ -36,6 +37,7 @@ export function WatchlistSessionSpark({
   /** The row’s change against the previous close, shared with the verified intraday line. */
   change?: number | null;
   active: boolean;
+  loading: boolean;
   showHistoryCaption: boolean;
   quote?: Quote;
   dailyBar?: Pick<Bar, 'time' | 'close'>;
@@ -48,7 +50,8 @@ export function WatchlistSessionSpark({
     !isIndexSymbol(symbol) && access.status === 'ready'
       ? watchlistPrint(symbol, quote, Date.now() / 1000, dailyBar?.time)
       : null;
-  const [seen, setSeen] = useState<{ day: string; points: Sample[] }>();
+  const [seen, setSeen] = useState<{ symbol: string; day: string; points: Sample[] }>();
+  const [failedSeed, setFailedSeed] = useState<{ symbol: string; day: string }>();
   const [seed, setSeed] = useState<{ symbol: string; day: string; points: Sample[] }>();
   const day = print?.day,
     open = print?.open,
@@ -63,37 +66,46 @@ export function WatchlistSessionSpark({
   useEffect(() => {
     if (!day || time === undefined || price === undefined) return;
     setSeen((old) => ({
-      day,
-      points: [...(old?.day === day ? old.points : []).filter((p) => p.time !== time), { time, price }]
+      symbol, day,
+      points: [...(old?.symbol === symbol && old.day === day ? old.points : []).filter((p) => p.time !== time), { time, price }]
         .sort((a, b) => a.time - b.time)
         .slice(-400),
     }));
-  }, [day, time, price]);
+  }, [symbol, day, time, price]);
   useEffect(() => {
     if (!active || !visible || !day || open === undefined || close === undefined
       || seed?.symbol === symbol && seed.day === day) return;
     const abort = new AbortController();
     queueSessionSeed(async () => {
-      const result = await marketProvider().getBars(symbol, '5m', { from: open, to: close }, abort.signal);
-      if (!abort.signal.aborted && result.dataState !== 'simulated') {
-        const bounds = { day, open, close }, now = Date.now() / 1000;
-        setSeed({ symbol, day, points: sessionSeed(result.bars, bounds, now) });
+      try {
+        const result = await marketProvider().getBars(symbol, '5m', { from: open, to: close }, abort.signal);
+        if (abort.signal.aborted) return;
+        if (result.dataState === 'simulated') {
+          setFailedSeed({ symbol, day });
+          return;
+        }
+        setSeed({ symbol, day, points: sessionSeed(result.bars, { day, open, close }, Date.now() / 1000) });
+      } catch {
+        if (!abort.signal.aborted) setFailedSeed({ symbol, day });
       }
     }, abort.signal);
     return () => abort.abort();
   }, [active, visible, symbol, day, open, close, seed?.symbol, seed?.day]);
 
   const points = seed?.symbol === symbol && seed.day === day ? seed.points : [];
-  const path = print
-    ? sessionPath(points.filter(p => p.time <= print.time), [...(seen?.day === day ? seen?.points ?? [] : []), print], print)
+  const candidate = print
+    ? sessionPath(points.filter(p => p.time <= print.time), [...(seen?.symbol === symbol && seen.day === day ? seen.points : []), print], print)
     : null;
-  const caption = path ? '分時走勢' : history?.points ? '近半年日線' : '暫無走勢';
+  const path = candidate && candidate.count >= 2 ? candidate : null;
+  const waiting = print && active && visible && !(seed?.symbol === symbol && seed.day === day)
+    && !(failedSeed?.symbol === symbol && failedSeed.day === day);
+  const caption = path ? '分時走勢' : history?.points ? '近半年日線' : loading || waiting ? '載入中' : '暫無走勢';
   const shownTime = print?.time;
   const capturedAt = shownTime === undefined ? '' : formatDateTime(shownTime) + ' 台北';
-  const note = print
+  const note = path
     ? (quote?.dataState === 'live' ? '最新點：證交所 MIS；歷史線：Yahoo' : 'Yahoo 成交（可能延遲）') +
       ' · ' + caption + ' · 最後成交 ' + capturedAt
-    : sparkFallbackNote(caption, inRegularSession(getMarketProfile(symbol), Date.now(), 0), access.status === 'signed-out');
+    : print ? `分時成交點不足；${caption}` : caption === '載入中' ? '走勢載入中' : sparkFallbackNote(caption, inRegularSession(getMarketProfile(symbol), Date.now(), 0), access.status === 'signed-out');
   return (
     <span className="wb-spark-cell" title={note}>
       <svg

@@ -123,7 +123,7 @@ function WarningBody({ data, market, report, onInactive }: { data: MarketWarning
       <p>{params.leaderReturnDays} 日報酬、前 {params.liquidityDays} 日平均成交值；{params.leaderMembership}。{params.countDenominator}。{params.firstPivot}。</p>
       <p>領頭羊：平均成交值（收盤價 × 股數代理）至少 {cfg.minAmount.toLocaleString('zh-TW')} {market === 'tw' ? 'TWD' : 'USD'}、前日股價至少 {cfg.minPrice}，取報酬前 {percent(cfg.leaderShare)}。已知零量計為零，未知量保持缺值。</p>
       <p>所有中位數與分位數只用當日以前資料；只採已收盤日線，不跨無效日比較。上漲走勢：收盤高於 {params.trendDays} 日均線且均線高於 {params.trendSlopeDays} 日前。近 {params.highWindow} 日高點 × {params.nearHigh} 以上才檢查家數背離。</p>
-      <p>指數優先採 Yahoo 已收盤日線，下載不足時以 GitHub 永久封存備援；兩者均為分割調整、未作股利還原，實際來源見各指數標示。個股使用 universe-full 的完整名單與日線快取。以下研究結論為使用者提供的原文，本次未重新驗證完整 21 年研究。</p>
+      <p>指數優先採 Yahoo 已收盤日線，下載不足時以 GitHub 永久封存備援；兩者均為分割調整、未作股利還原，實際來源見各指數標示。個股使用全市場名單與網站留存的日線。以下研究結論為使用者提供的原文，本次未重新驗證完整 21 年研究。</p>
       <p>{params.diagnosticDenominators}</p>
       {report.limitations.map(text => <p key={text}>{text}</p>)}
       {data.evidence.map(text => <p className="mw-evidence" key={text}>{text}</p>)}

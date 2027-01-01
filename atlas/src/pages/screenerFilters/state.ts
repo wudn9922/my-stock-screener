@@ -1,7 +1,7 @@
 import { LT_VOLUME } from '../screenerLabels';
 import ambushV2 from '../../../../config/ambush-v2.json' with { type: 'json' };
 import type { ChartPatterns, PatternFilter } from '../../report/chartPatterns';
-import type { ForeignRankingFile } from '../../report/foreignRanking';
+import type { ForeignMinPoints, ForeignRankingFile } from '../../report/foreignRanking';
 import type { InsiderBuys, InsiderCondition } from '../../report/insiderBuys';
 import type { MonthlyRevenueFile } from '../../report/monthlyRevenue';
 import type { GroupItem } from '../../report/schema';
@@ -86,9 +86,11 @@ export interface FilterState {
   /** Minimum shares in the latest settled daily K, not average liquidity. */
   dayVol?: number | null;
   amt?: number | null;
+  /** Minimum company value in the market's currency; null/absent means unrestricted. */
+  cap?: number | null;
   insider?: InsiderCondition | null;
-  /** Taiwan: foreign investors bought steadily for 13 weeks (see foreignRanking.ts). */
-  fbuy?: boolean;
+  /** Taiwan: foreign investors kept buying for 13 weeks, by at least this many percentage points (see foreignRanking.ts). */
+  fbuy?: false | ForeignMinPoints;
   /** K 線型態 of the last close; null/absent means unrestricted. */
   kp?: PatternFilter | null;
   fq?: 'partial' | 'good' | null;
@@ -99,6 +101,7 @@ export interface FilterState {
   rng?: number | null;
   /** Optional for compatibility with existing saved conditions; null/absent means unrestricted. */
   pe?: FilterRange | null;
+  excludeHighNonOp?: boolean;
   /** P/E river percentile bounds (0–100); optional for saved conditions, null/absent means unrestricted. */
   per?: FilterRange | null;
   eps: GrowthGate | null;
@@ -167,6 +170,9 @@ export const EMPTY_FILTERS: FilterState = Object.freeze({
 export const VOLUME_PRESETS: readonly number[] = [1.1, 1.2, 1.5];
 export const SHARE_VOLUME_PRESETS: readonly number[] = [100_000, 500_000, 1_000_000, 5_000_000, 10_000_000];
 export const AMOUNT_PRESETS: readonly number[] = [1_000_000, 5_000_000, 10_000_000, 50_000_000, 100_000_000];
+export const CAP_PRESETS = { TW: [5e9, 1e10, 2e10, 5e10, 1e11], US: [2e9, 1e10, 5e10, 2e11] } as const;
+export const formatCap = (value: number | null | undefined, market: 'TW' | 'US'): string =>
+  value == null || !Number.isFinite(value) ? '未提供' : `${(value / 1e8).toLocaleString('zh-TW', { maximumFractionDigits: 2 })} ${market === 'TW' ? '億元' : '億美元'}`;
 export const amountUnit = (market: 'TW' | 'US') => market === 'TW' ? '百萬元' : '百萬美元';
 export function amountThresholdOf(text: string): number | null | undefined {
   const input = text.trim();
@@ -237,8 +243,8 @@ export interface FixedScreenerMa {
 }
 export type FixedScreenerMas = Readonly<Record<string, FixedScreenerMa>>;
 
-export type FilterKey = VolatilityKey | 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'dayVol' | 'amt' | 'fq' | 'fqeps' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3' | 'insider' | 'fbuy' | 'kp';
-export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'dayVol', 'amt', 'fq', 'fqeps', ...VOLATILITY_FILTERS.map(({ key }) => key), 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3', 'insider', 'fbuy', 'kp'];
+export type FilterKey = VolatilityKey | 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'dayVol' | 'amt' | 'cap' | 'fq' | 'fqeps' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3' | 'insider' | 'fbuy' | 'kp';
+export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'dayVol', 'amt', 'cap', 'fq', 'fqeps', ...VOLATILITY_FILTERS.map(({ key }) => key), 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3', 'insider', 'fbuy', 'kp'];
 /** SMA distances are no longer a filter, but the trend flags still need them; their availability is tracked too. */
 export type TrendMaKey = 'ma20' | 'ma50' | 'ma200';
 

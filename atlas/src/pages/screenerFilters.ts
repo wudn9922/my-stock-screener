@@ -8,7 +8,7 @@ export {
   MAX_STREAK_YEARS, GROWTH_PRESETS, isCustomGrowthMin, SHARE_DEFAULT, SHARE_PRESETS, enoughPeriods,
   TREND_FLAGS, type TrendFlag, TREND_LABELS, NEAR20_RANGE, type FilterState, VOLATILITY_FILTERS,
   VOLATILITY_EDITOR_BOUNDS, EMPTY_FILTERS, VOLUME_PRESETS, SHARE_VOLUME_PRESETS, AMOUNT_PRESETS,
-  amountUnit, amountThresholdOf, formatAmount, qualityLabel, recentExcludedEps, volumeThresholdOf,
+  CAP_PRESETS, formatCap, amountUnit, amountThresholdOf, formatAmount, qualityLabel, recentExcludedEps, volumeThresholdOf,
   formatShares, toggleVolume, isCustomVolume, AMBUSH_PRESET_LABEL, AMBUSH_MIN_VOLUME_TW,
   AMBUSH_MIN_TURNOVER_US, ambushPreset, dailyLatentPreset, ambushLiquidityUnavailable, type FixedScreenerMa,
   type FixedScreenerMas, type FilterKey, FILTER_KEYS, type TrendMaKey, type FilterContext,
