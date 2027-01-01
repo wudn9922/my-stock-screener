@@ -59,6 +59,7 @@ def run(directory, bulk, mapping, today, *, apply=False, audit=None):
                         for end, value in zip(
                             section.get("end", ()),
                             (section.get("values") or {}).get(field, ()),
+                            strict=False,  # a field may be entirely absent
                         ):
                             if number(value):
                                 print(
