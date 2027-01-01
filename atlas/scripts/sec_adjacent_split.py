@@ -50,8 +50,32 @@ def certified(doc, idx, end, today):
         if {p["val"] for p in matched} != {v}:
             return None
         p = min(matched, key=lambda p: (p["filed"], p["accn"]))
-        evidence.append(dict(end=d, ratio=v, accn=p["accn"], filed=p["filed"]))
+        evidence.append({"end": d, "ratio": v, "accn": p["accn"], "filed": p["filed"]})
     return evidence
+
+
+def for_printed_pair(doc, idx, end, today):
+    """Filed original/adjacent income + EPS must corroborate these saved effective ratios.
+    Never override a contrary split record or translate a future/ambiguous event."""
+    ev = saved_events(doc, end)
+    if not ev or (doc.get("split") or {}).get("adjusted") is not True or ev[-1][0] > today:
+        return None
+    facts = ((idx.gaap.get(RATIO) or {}).get("units") or {}).get("pure", ())
+    for row in facts:
+        if (
+            isinstance(row, dict)
+            and day(row.get("end"))
+            and end < row["end"] <= today
+            and day(row.get("filed"))
+            and row["filed"] <= today
+            and row.get("form") in ("10-Q", "10-K", "10-Q/A", "10-K/A")
+            and row.get("start") in (None, row["end"])
+            and not any(row.get(k) for k in ("dimensions", "segment", "dimh", "axis", "coreg"))
+            and row.get("val") != 1
+            and dict(ev).get(row["end"]) != row.get("val")
+        ):
+            return None
+    return [{"end": d, "ratio": v, "source": "split.events"} for d, v in ev]
 
 
 def translated(value, field, evidence, *, raw=False):
@@ -64,17 +88,17 @@ def translated(value, field, evidence, *, raw=False):
     return int(ans) if ans == ans.to_integral_value() else float(ans)
 
 
-def companion(doc, idx, field, i, peer, evidence):
+def companion(doc, idx, field, i, peer, evidence, period="quarterly"):
     """An exact independent line establishes that the saved row indeed uses that split basis."""
-    q = doc["quarterly"]
-    fq = q["fq"][i]
+    q = doc[period]
+    fq = 4 if period == "annual" else q["fq"][i]
     others = ("dilutedShares",) if field in EPS else ("epsDiluted",)
     for other in others:
         value = cell(q["values"], other, i)
         if not number(value) or value == 0:
             continue
         for tag in idx.tagmap[other]:
-            p = idx.own(tag, peer["end"], fq)
+            p = idx.own(tag, peer["end"], fq, 4 if period == "annual" else 1)
             if p and p["accn"] == peer["accn"] and translated(p["val"], other, evidence) == value:
                 return True
     return False
