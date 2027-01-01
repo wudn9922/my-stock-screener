@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { chartList } from '../app/listContext';
 import { usePageActive } from '../app/pageActivity';
 import { serializeRoute, type Route } from '../app/routes';
-import { CHART_PATTERN_LABELS, nearBreakouts, type NearBreakout } from '../report/chartPatterns';
+import { breakoutDistanceText, CHART_PATTERN_LABELS, nearBreakouts, type NearBreakout } from '../report/chartPatterns';
 import type { GroupItem } from '../report/schema';
 import type { UniverseMarketKey } from '../report/universe';
 import { displayTicker, formatDateTime, formatPercent, formatPrice, stockDisplayName, toneClass } from '../ui/format';
@@ -18,7 +18,7 @@ import './near-breakouts.css';
 
 type ScreenerRoute = Extract<Route, { page: 'screener' }>;
 type Sort = 'near' | 'strong';
-type Row = NearBreakout & { item?: GroupItem };
+type Row = NearBreakout & { item?: GroupItem; changePct?: number | null };
 const MARKETS = [['TW', '台股'], ['US', '美股']] as const;
 const SORTS = [['near', '最接近'], ['strong', '最強勢']] as const;
 const plainClick = (event: MouseEvent) => !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
@@ -48,7 +48,7 @@ export function sortNear(rows: readonly Row[], sort: Sort): Row[] {
 }
 
 function StockRow({ row, onOpen }: { row: Row; onOpen: () => void }) {
-  const { symbol, item, distPct, level } = row;
+  const { symbol, item, level } = row;
   const rs = item?.metrics?.rsRank;
   const name = item ? stockDisplayName(symbol, item.name) : '';
   return <li><a className="near-row" href={serializeRoute({ page: 'chart', symbol, tf: '1D' })} onClick={event => {
@@ -62,11 +62,11 @@ function StockRow({ row, onOpen }: { row: Row; onOpen: () => void }) {
     </span>
     <BreakoutSpark symbol={symbol} level={level} />
     <span className="near-price">
-      <b>{formatPrice(item?.close)}</b>
-      <small className={toneClass(item?.changePct)}>{formatPercent(item?.changePct ?? null)}</small>
+      <b>{formatPrice(row.close)}</b>
+      <small className={toneClass(row.changePct)}>{formatPercent(row.changePct ?? null)}</small>
     </span>
     <span className="near-gap">
-      <b>{distPct <= 0 ? '已到價' : `${distPct.toFixed(1)}%`}</b>
+      <b className={row.close !== undefined && row.close > level ? 'up' : undefined}>{breakoutDistanceText(row)}</b>
       <small><span className="sr-only">突破價 </span>{formatPrice(level)}</small>
     </span>
   </a></li>;
@@ -83,7 +83,14 @@ export function NearBreakoutList({ market, navigate, openChart }: { market: Univ
     const markets = universe.status === 'ok' ? universe.universe.markets : {};
     return MARKETS.map(([key, label]) => {
       const items = new Map(markets[key]?.items.map(item => [item.symbol, item]));
-      const rows = nearBreakouts(file, key).map(row => ({ ...row, item: items.get(row.symbol) }));
+      const sameDayClose = (symbol: string) => {
+        const item = items.get(symbol);
+        return item?.asOf === file?.[key]?.asOf ? item?.close : undefined;
+      };
+      const rows = nearBreakouts(file, key, sameDayClose).map(row => {
+        const item = items.get(row.symbol);
+        return { ...row, item, changePct: row.close !== undefined && sameDayClose(row.symbol) === row.close ? item?.changePct : null };
+      });
       return { key, label, asOf: file?.[key]?.asOf, rows: sortNear(rows, sort) };
     });
   }, [file, universe, sort]);
@@ -113,6 +120,6 @@ export function NearBreakoutList({ market, navigate, openChart }: { market: Univ
         </>}
       </section>)}
     </div>
-    <PageFooterNote><p>虛線是突破價。每天收盤後更新，離突破價不到半天的平均波動才會列入。</p></PageFooterNote>
+    <PageFooterNote><p>虛線是突破價。每天收盤後更新，只列收盤價離突破價很近（不到平常半天的波動幅度）的股票。</p></PageFooterNote>
   </div>;
 }
