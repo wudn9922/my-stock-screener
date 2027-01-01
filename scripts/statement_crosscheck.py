@@ -20,7 +20,7 @@ import build_financials as fin  # noqa: E402
 import sec_q4_repair  # noqa: E402
 import build_financials_tw_finmind as statements  # noqa: E402
 import build_fundamentals_tw as tw  # noqa: E402
-from build_valuation_us import finite_number, read_json  # noqa: E402
+from build_valuation_us import finite_number, read_json, us_annual_pe  # noqa: E402
 
 # US ADSs of 10-K filers: the file is per ordinary share, Yahoo and the quote per ADS (the site converts, usAds.ts)
 ADS_SHARES = {symbol: entry["shares"] for symbol, entry in json.loads(
@@ -130,6 +130,16 @@ def american(document, record, market_cap, price, per_ads=1, cap_review=None, pr
     if stated is not None and end in annual.ends:
         i = annual.ends.index(end)
         ours = [value * per_ads for value in (annual.value("epsDiluted", i), annual.value("epsBasic", i)) if value is not None]
+        if (record.get("annualAssessment") or {}).get("reason") == "split-adjusted":
+            # Compare a verified current-basis P/E to a current-basis filed EPS. The marker
+            # alone never silences a discrepancy: reproduce the factor from the financials file.
+            filed = us_annual_pe.AnnualRow(document, i)
+            raw = filed.filed("epsDiluted")
+            if raw is not None:
+                verified = us_annual_pe.adjusted_eps(document, filed, raw, price_date or record.get("asOf"),
+                                                     {"price": price, "marketCap": market_cap})
+                if verified is not None:
+                    ours = [verified * per_ads]
         if ours:
             note("us-annual-eps", all(off(value, stated, 0.05, 0.05) for value in ours) and f"{end}：{stated:g}，財報 {ours[0]:g}")
     shares = newest_shares(quarterly)
