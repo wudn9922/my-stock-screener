@@ -218,6 +218,21 @@ def bank_interims(document, cik):
     for i, end in enumerate(ends):
         if not any(item(q, name, i) is not None for name in (*NAMES, "netIncome")):
             continue
+        # A subsequent original can release only *our* cross-standard hold. Never
+        # discard another writer's yearBasis reasons or borrow a prior year's EPS.
+        stamped = ((q.get("filedEps") or [None]*len(ends))[i] or {}).get("epsDiluted") or {}
+        earnings = item(q, "netIncome", i)
+        if (stamped.get("standard") == evidence.CONTRACTS[key].standard and stamped.get("accn")
+                and stamped.get("url") and stamped.get("currency") == document["currency"]
+                and number(earnings) and number(stamped.get("income"))
+                and abs(earnings - stamped["income"]) <= stamped.get("incomeRounding", 0)
+                and number(stamped.get("value")) and stamped["value"] == item(q, "epsDiluted", i)):
+            if q.get("yearBasis"):
+                kept = {n: reason for n, reason in (q["yearBasis"][i] or {}).items()
+                        if reason not in {"日本會計準則季報，不與 20-F 年度混算", "尚未核實季報與 20-F 的會計準則是否相同"}}
+                q["yearBasis"][i] = kept or None
+            q.setdefault("financialBasis", [None]*len(ends))[i] = {"standard": stamped["standard"], "source": stamped["url"]}
+            continue
         matched = end in {"2025-06-30", "2026-06-30"} and item(q, "netIncome", i) == (
             a if end == "2025-06-30" else b) * 10**6
         basis = ("日本會計準則季報，不與 20-F 年度混算" if matched else "尚未核實季報與 20-F 的會計準則是否相同")

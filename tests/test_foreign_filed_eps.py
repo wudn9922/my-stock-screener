@@ -142,6 +142,18 @@ class Originals(unittest.TestCase):
         self.assertEqual(result["annualAssessment"]["status"], "filed")
         self.assertEqual(result["epsAnnual"], round(327.35/33.0668, 4))
 
+    def test_same_standard_new_original_releases_only_our_interim_hold(self):
+        doc = document("MUFG", "2026-06-30", 100, 1, .99, quarterly=True)
+        eps.bank_interims(doc, 67088)
+        q = doc["quarterly"]
+        self.assertIn("epsDiluted", q["yearBasis"][0])
+        q["yearBasis"][0]["revenue"] = "unverified-scope"
+        q["filedEps"] = [{"epsDiluted": {"standard": "us-gaap", "accn": ACC, "url": eps.original(67088, ACC),
+                                         "value": .99, "income": 100, "currency": "JPY"}}]
+        eps.bank_interims(doc, 67088)
+        self.assertEqual(q["yearBasis"], [{"revenue": "unverified-scope"}])
+        self.assertEqual(q["financialBasis"][0]["standard"], "us-gaap")
+
     def test_unknown_and_correct_historical_multipliers_are_not_changed(self):
         for key in ("BABA", "TSM", "SHEL", "TS", "TEO", "TGS", "CP", "CNQ", "CM", "NVO", "UNKNOWN"):
             doc = document(key, "2015-12-31", 3, 1.1, 1)
