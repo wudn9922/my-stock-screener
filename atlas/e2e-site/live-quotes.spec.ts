@@ -165,15 +165,15 @@ test('during the session the chart price and its update time move again a minute
     return route.fulfill({ json: { asOf: 0, results, errors: {} } });
   });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-  await expect(page.getByTestId('ohlc-header')).toContainText('1,000.00');
+  await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText('C 1,000');
   await expect(page.getByTestId('live-time')).toHaveText('延遲報價 · 更新於 12:00:13 台北');
   if (await page.getByTestId('stock-more-toggle').isVisible()) {
     await expect(page.locator('.ws-live-short')).toHaveText('12:00:13 台北');
   }
   price = 1010; printTime += 60;
   await page.clock.fastForward(61_000);
-  await expect(page.getByTestId('ohlc-header')).toContainText('1,010.00');
-  await expect(page.getByTestId('header-quote')).toContainText('1,010.00');
+  await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText('C 1,010');
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('1,010');
   await expect(page.getByTestId('live-time')).toHaveText('延遲報價 · 更新於 12:01:13 台北');
   await page.screenshot({ path: test.info().outputPath('live-time-header.png') });
 });
