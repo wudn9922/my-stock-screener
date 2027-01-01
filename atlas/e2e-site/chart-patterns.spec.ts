@@ -6,7 +6,7 @@ const day = '2026-12-24';
 const patterns = { version: 1, markets: { TW: { asOf: day, rows: [
   { symbol: '2388.TW', pattern: 'w', status: 'forming', note: '兩底等高，前段跌 53%', low: 42, level: 53.8, distPct: 1.32, near: true },
   { symbol: '6470.TWO', pattern: 'flat', status: 'broken', note: '橫盤 20 週', low: 40, level: 48.2, distPct: -9.91, days: 2 },
-  { symbol: '2330.TW', pattern: 'preflat', status: 'forming', note: '最近 6 週走平', low: 30 },
+  { symbol: '2330.TW', pattern: 'flatbox', status: 'forming', note: '橫盤 20 週', low: 30, level: 40, distPct: 8, near: false },
 ] } } };
 
 test('filters rows by chart pattern, labels them and hides unfiltered rows when the source fails', async ({ page }) => {
@@ -37,9 +37,9 @@ test('filters rows by chart pattern, labels them and hides unfiltered rows when 
   await page.goto(`./?page=screener&group=${group.key}&f=kp:all:broken`);
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText('一字型 突破第2天');
-  await page.goto(`./?page=screener&group=${group.key}&f=kp:preflat`);
+  await page.goto(`./?page=screener&group=${group.key}&f=kp:flatbox`);
   await expect(rows).toHaveCount(1);
-  await expect(rows).toContainText('準一字型');
+  await expect(rows).toContainText('準一字型-大箱型 差8.0%');
   await page.goto(`./?page=screener&group=${group.key}&f=kp:all:broken`);
   available = false;
   await page.reload();

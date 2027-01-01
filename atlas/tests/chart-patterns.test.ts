@@ -12,7 +12,7 @@ const report = { version: 1, markets: { TW: { asOf: '2026-12-24', scanned: 1995,
   { symbol: '2388.TW', ...near },
   { symbol: '2388.TW', pattern: 'flat', status: 'forming', note: '橫盤 88 週', low: 30, level: 60, distPct: 13, near: false },
   { symbol: '6470.TWO', pattern: 'flat', status: 'broken', note: '橫盤 20 週', low: 40, level: 48.2, distPct: -9.91, days: 2 },
-  { symbol: '3708.TW', pattern: 'preflat', status: 'forming', note: '最近 6 週走平', low: 50 },
+  { symbol: '3708.TW', pattern: 'flatbox', status: 'forming', note: '橫盤 20 週', low: 50, level: 60, distPct: 8, near: false },
   { symbol: '3708.TW', pattern: 'v', status: 'forming', note: '跌 40% 後反彈，小箱未成形', low: 50 },
 ] } } };
 const file = parseChartPatterns(report);
@@ -26,7 +26,7 @@ describe('chart patterns', () => {
     expect(parseChartPatterns({ version: 1, markets: { TW: { asOf: '2026-12-24', rows: [{ symbol: 'A', ...near, status: 'broken' }] } } })).toBeNull();
   });
   it('round-trips the condition and drops unknown names', () => {
-    for (const text of ['kp:all', 'kp:all:near', 'kp:box,w', 'kp:flat:broken', 'kp:preflat']) expect(serializeFilters(parseFilters(text))).toBe(text);
+    for (const text of ['kp:all', 'kp:all:near', 'kp:box,w', 'kp:flat:broken', 'kp:flatbox']) expect(serializeFilters(parseFilters(text))).toBe(text);
     expect(serializeFilters(parseFilters('kp:w,box,nope:soon'))).toBe('kp:box,w');
     expect(parseFilters('kp:nope').kp).toBeUndefined();
     expect(activeChips(parseFilters('kp:box,w:near'))[0]?.label).toBe('型態 箱型、W底／ABC・快突破');
@@ -38,7 +38,7 @@ describe('chart patterns', () => {
     expect(shown('kp:flat:near')).toEqual([]); // near belongs to the W, not to the flat line
     expect(shown('kp:flat,v')).toEqual(['2388.TW', '6470.TWO', '3708.TW']);
     expect(shown('kp:all:broken')).toEqual(['6470.TWO']);
-    expect(shown('kp:preflat')).toEqual(['3708.TW']);
+    expect(shown('kp:flatbox')).toEqual(['3708.TW']);
     expect(patternsOf('US')).toEqual(['box', 'vcp', 'vbox', 'v', 'w']);
     expect(shown('kp:all', null)).toEqual([]);
     expect(applyFilters(items, parseFilters('kp:all'), { market: 'US', chartPatterns: file })).toEqual([]);
@@ -86,7 +86,7 @@ describe('chart patterns', () => {
     expect(patternPill(rows)).toMatchObject({ text: 'W底／ABC 差1.3% ＋1', tone: 'flat' });
     expect(patternDetail(rows[0]!)).toBe('W底／ABC 差1.3%：突破價 53.8，型態低點 42，兩底等高，前段跌 53%');
     expect(matchingPatterns(file, 'TW', '6470.TWO', { kinds: [], stage: null }).map(patternText)).toEqual(['一字型 突破第2天']);
-    expect(matchingPatterns(file, 'TW', '3708.TW', { kinds: [], stage: null }).map(patternText)).toEqual(['準一字型', 'V轉整理']);
+    expect(matchingPatterns(file, 'TW', '3708.TW', { kinds: [], stage: null }).map(patternText)).toEqual(['準一字型-大箱型 差8.0%', 'V轉整理']);
     expect(patternPill([])).toBeNull();
   });
   it('re-evaluates a saved list and keeps its baseline while the source is missing', () => {

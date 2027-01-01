@@ -4,8 +4,8 @@
 每檔回放最近幾個交易日，所以不需要保存前一天的狀態：
 - forming：型態成立、收盤還沒突破。near = 距突破價 NEAR_ATR 個 ATR 以內（快突破）。
 - broken：收盤突破後第 days 天（突破當天 = 1）；滿 KEEP_DAYS 天，或收盤跌進型態下半部就移除。
-- V轉整理的小箱還沒成形、準一字型沒有箱子，都沒有突破價，只列 forming。
-- 一字型、準一字型常整天沒成交：QUIET_DAYS 天內有成交就留在清單，並註明最近成交日。
+- V轉整理的小箱還沒成形，沒有突破價，只列 forming。
+- 一字型、大箱型常整天沒成交：QUIET_DAYS 天內有成交就留在清單，並註明最近成交日。
 """
 import argparse
 from collections import Counter
@@ -33,9 +33,9 @@ OUTPUT = "docs/report/chart-patterns.json"
 KEEP_DAYS = 10
 NEAR_ATR = 0.5
 TOUCH_DAYS = 3        # 盤中碰過突破價、收盤沒站上：型態多留幾天等它收上去
-EDGE_ATR = {"box": 0.1, "vbox": 0.1, "flat": 0.1}  # 水平線容差：收盤要超過這麼多才算突破
+EDGE_ATR = {"box": 0.1, "vbox": 0.1, "flat": 0.1, "flatbox": 0.1}  # 水平線容差：收盤要超過這麼多才算突破
 QUIET_DAYS = 7
-QUIET_PATTERNS = {"flat", "preflat"}
+QUIET_PATTERNS = {"flat", "flatbox"}
 MIN_TURNOVER = {"TW": 20e6, "US": 5e6}  # 20 日成交金額中位數；一字型本來就沒量，不套用
 MIN_CURRENT = {"TW": 1200, "US": 2500}
 MIN_CURRENT_SHARE = 0.8
@@ -114,7 +114,7 @@ def daily_rows(frame, market):
 
 
 def flat_rows(frame):
-    """用每週收完的週線認一字型，再看之後的日收盤有沒有突破。"""
+    """用每週收完的週線認一字型、大箱型，再看之後的日收盤有沒有突破。"""
     frame = cp.undo_tw_jumps(frame)
     if len(frame) < 500:
         return []
@@ -124,30 +124,22 @@ def flat_rows(frame):
         weeks, ends = weeks.iloc[:-1], ends[:-1]  # 這週還沒收完
     close, high = frame.Close.values, frame.High.values
     atr = cp.atr(frame, cp.PARAMS["atr_len"])
-    latest = None
+    last = len(weeks) - 1
+    now = cp.detect_flat(weeks, last)
     for back in (3, 2, 1, 0):  # 突破那週也可能仍在 20% 內，所以由舊到新，先認最早的突破
-        end = len(weeks) - 1 - back
-        hit = cp.detect_flat(weeks, end)
-        if hit is None:
-            continue
+        hit = now if back == 0 else cp.detect_flat(weeks, last - back)
+        if hit is None or (now and now.weeks > hit.weeks + back):
+            continue  # 現在的箱子往前畫得更長：只突破裡面的小箱不算
         hit = quoted_hit(hit, "TW")
-        u = int(ends[end])
-        while close[u] > hit.level + EDGE_ATR["flat"] * atr[u]:
-            u -= 1  # 這週就已經收在上緣之外（算在允許超出的一兩週裡）
-        row = track("flat", {u: hit}, close, high, atr, wait=len(close))
+        u = int(ends[last - back])
+        while close[u] > hit.level + EDGE_ATR[hit.pattern] * atr[u]:
+            u -= 1  # 這週就已經收在上緣之外（算在允許超出的少數幾週裡）
+        row = track(hit.pattern, {u: hit}, close, high, atr, wait=len(close))
         if row and row["status"] == "broken":
             return [row] if row["days"] <= KEEP_DAYS else []
         if back == 0 and hit.low <= close[-1]:
-            latest = row_of("flat", hit, "forming", close[-1], atr[-1])
-    return [latest] if latest else []
-
-
-def pre_flat_rows(frame):
-    """準一字型用到今天為止的週線，不等這週收完。"""
-    frame = cp.undo_tw_jumps(frame)
-    weeks = cp.weekly(frame)
-    hit = cp.detect_pre_flat(weeks, len(weeks) - 1)
-    return [row_of("preflat", hit, "forming", frame.Close.iloc[-1], None)] if hit else []
+            return [row_of(hit.pattern, hit, "forming", close[-1], atr[-1])]
+    return []
 
 
 def with_archive(frame, archive, symbol):
@@ -169,8 +161,7 @@ def scan_symbol(path, archive=None):
         rows = daily_rows(frame, market)
         code = symbol.split(".")[0]
         if market == "TW" and len(code) == 4 and code.isdigit() and not code.startswith("00"):
-            history = with_archive(frame, archive, symbol)
-            rows += flat_rows(history) or pre_flat_rows(history)
+            rows += flat_rows(with_archive(frame, archive, symbol))
         return symbol, frame.Date.iloc[-1], [{"symbol": symbol, **row} for row in rows]
     except (ValueError, IndexError, KeyError, TypeError) as error:
         print(f"⚠️ {symbol} 型態略過：{type(error).__name__}")
@@ -220,7 +211,7 @@ def main(argv=None):
     if len(problems) < 2:
         write_json_atomic(args.out, {
             "version": 1, "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "rules": {"daily": cp.PARAMS["version"], "weekly": cp.FLAT["version"], "preflat": cp.PRE_FLAT["version"], "keepDays": KEEP_DAYS, "nearAtr": NEAR_ATR},
+            "rules": {"daily": cp.PARAMS["version"], "weekly": cp.FLAT["version"], "keepDays": KEEP_DAYS, "nearAtr": NEAR_ATR},
             "markets": markets}, compact=True)
         for market, block in markets.items():
             print(market, block["asOf"], dict(Counter((row["pattern"], row["status"]) for row in block["rows"])))
