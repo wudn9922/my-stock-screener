@@ -257,13 +257,24 @@ def retain_proposal(row, field, prior, receipt, reason):
     receipt.update(kind="basis-unrestated",reason=reason,proposed=receipt["new"],old=prior,new=prior)
 
 
+def release_supports(doc, end, field):
+    """Older receipts without field-level detail must not be reinterpreted."""
+    receipts = doc.get("q4EpsSources") or {}
+    if end not in receipts:
+        return False
+    receipt = receipts[end]
+    printed = receipt.get("reported") if isinstance(receipt,dict) else None
+    explicit = {k for k in EPS_TAG if isinstance(printed,dict) and finite(printed.get(k))}
+    return field in explicit if explicit else True
+
+
 def field_derived(doc, i, field):
     """Only an exactly reproducible FY minus three independent quarters, not a row-wide derived flag."""
     b = doc["quarterly"]
     end, fy = b["end"][i], b["fy"][i]
     if (at(b.get("src"), i) != "sec" or at(b.get("derived"), i) != 1
             or (at(b.get("epsQuality"), i) or {}).get(field) != "Y"
-            or end in (doc.get("q4EpsSources") or {}) or field in ((doc.get("secQ4EpsFacts") or {}).get(end) or {})
+            or release_supports(doc,end,field) or field in ((doc.get("secQ4EpsFacts") or {}).get(end) or {})
             or at(b.get("epsFiling"), i) or any((at(b.get(key), i) or {}).get(field) for key in ("fieldSrc", "epsClass"))
             or any((r.get("period"), r.get("end"), r.get("field")) == ("quarterly", end, field)
                    for r in (doc.get("quality") or {}).get("revisions") or [])):
@@ -340,7 +351,7 @@ def held_q4_reason(doc, b, i, field, valid, indexed, sec_end):
         return "not-a-derived-fourth-quarter"
     end = b["end"][i]
     if (field in ((doc.get("secQ4EpsFacts") or {}).get(end) or {})
-            or (end in (doc.get("q4EpsSources") or {}))
+            or (release_supports(doc,end,field))
             or any(eps_of(g[-1], field) is not None for g in indexed.get(("quarterly", sec_end), []))):
         return "has-direct-quarter-filing"
     if not field_derived(doc, i, field):
@@ -445,7 +456,7 @@ def protect(doc, previous=None):
                 continue
             if field in EPS_TAG and (at(b.get("epsFiling"), i) or (at(b.get("epsClass"), i) or {}).get(field)
                                      or field in ((doc.get("secQ4EpsFacts") or {}).get(end) or {})
-                                     or end in (doc.get("q4EpsSources") or {})):
+                                     or release_supports(doc,end,field)):
                 continue
             col[i] = item["new"]
             changed = True

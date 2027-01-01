@@ -114,7 +114,7 @@ class Conflicts(unittest.TestCase):
             self.assertEqual(y["annual"]["values"]["epsDiluted"],[-.5],field)
 
     def test_q4_receipts_are_per_field_and_require_filed_operands(self):
-        for mode in ("derived", "no-packet", "not-equal", "filed-q4", "filed-8k", "receipt", "duplicate-quarter"):
+        for mode in ("derived", "no-packet", "not-equal", "filed-q4", "filed-8k", "receipt", "only-other-field", "legacy-receipt", "duplicate-quarter"):
             x = document()
             x["annual"]["values"].update(epsDiluted=[8])
             ends = ["2022-03-31","2022-06-30","2022-09-30",END]
@@ -131,13 +131,17 @@ class Conflicts(unittest.TestCase):
                 b['values']['epsDiluted'][-1] = 57.35
             if mode in ("filed-q4","filed-8k"):
                 filing(p,{d.EPS:5},start="2022-10-01",form="8-K" if mode == "filed-8k" else "10-K")
+            if mode == "only-other-field":
+                x["q4EpsSources"] = {END:{"reported":{"epsBasic":2}}}
+            if mode == "legacy-receipt":
+                x["q4EpsSources"] = {END:{"accession":ACC}}
             if mode == "receipt":
                 x["secQ4EpsFacts"][END]["epsDiluted"] = {"value":5}
             if mode == "duplicate-quarter":
                 b["fq"][1] = 1
             out = d.review(x,p if mode != "no-packet" else None,1234567,NOW)
             self.assertEqual(b["values"]["epsBasic"][-1],2)
-            self.assertEqual(b["values"]["epsDiluted"][-1],None if mode=='derived' else 57.35 if mode=='not-equal' else 5)
+            self.assertEqual(b["values"]["epsDiluted"][-1],None if mode in ('derived','only-other-field') else 57.35 if mode=='not-equal' else 5)
             if mode == "derived":
                 self.assertEqual(next(r for r in out if r.get("kind"))['accn'],ACC)
                 self.assertEqual(len(x["quality"]["revisions"][-1]["operands"]),4)
