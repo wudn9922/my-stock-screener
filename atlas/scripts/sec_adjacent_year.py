@@ -161,7 +161,64 @@ class Index:
                 return True
         return False
 
-    def raw_proof(self, tag, finish, fq, old, length=1):
+    def cofiled(self, tag, accn, start, end):
+        records = [p for p in self.by_filing[tag, accn] if p.get("start") == start and p["end"] == end]
+        return records[0] if records and len({p["val"] for p in records}) == 1 else None
+
+    def eps_share_variant(self, original, alternate, tag, fq, good):
+        """One alternate diluted-EPS presentation is not a displaced adjacent-year value.
+        It is distinguishable only when the accession prints unchanged income, a directly
+        reported different diluted share count, and the identical annual EPS."""
+        if fq == 4 or len(good) < 2 or len({p["accn"] for p in alternate}) != 1:
+            return None
+        alt = alternate[0]
+        if any(p["form"] != "10-K" or p["val"] != alt["val"] for p in alternate):
+            return None
+        start, end = original["start"], original["end"]
+        old_sh, new_sh = [
+            self.cofiled(self.tagmap["dilutedShares"][0], p["accn"], start, end) for p in (original, alt)
+        ]
+        if (
+            not old_sh
+            or not new_sh
+            or min(old_sh["val"], new_sh["val"]) <= 0
+            or old_sh["val"] == new_sh["val"]
+        ):
+            return None
+        proof = []
+        for income_tag in self.tagmap["netIncome"]:
+            orig_net, alt_net = [self.cofiled(income_tag, p["accn"], start, end) for p in (original, alt)]
+            if (
+                orig_net
+                and alt_net
+                and orig_net["val"] == alt_net["val"]
+                and all(
+                    abs(orig_net["val"] - eps["val"] * sh["val"]) <= 0.005 * sh["val"]
+                    for eps, sh in ((original, old_sh), (alt, new_sh))
+                )
+            ):
+                proof.append(orig_net["val"])
+        if len(set(proof)) != 1:
+            return None
+        years = [
+            p
+            for p in self.by_filing[tag, alt["accn"]]
+            if span(p["start"], p["end"], 4) and p["start"] <= start and end <= p["end"]
+        ]
+        if len({(p["start"], p["end"], p["val"]) for p in years}) != 1:
+            return None
+        year = self.own(tag, years[0]["end"], 4, 4)
+        if not year or year["start"] != years[0]["start"] or year["val"] != years[0]["val"]:
+            return None
+        return {
+            "accession": alt["accn"],
+            "eps": alt["val"],
+            "shares": new_sh["val"],
+            "originalShares": old_sh["val"],
+            "annualEps": year["val"],
+        }
+
+    def raw_proof(self, tag, finish, fq, old, length=1, *, allow_income_pair=False):
         original = self.own(tag, finish, fq, length)
         if not original or old == original["val"]:
             return None, None
@@ -191,7 +248,27 @@ class Index:
                 peers.append(peer)
         if not peers:
             return None, "no-exact-adjacent-original"
-        if len(peers) != 1 or any(p["form"] != "10-K" or p["val"] != old for p in same):
+        if len(peers) != 1:
+            return None, "other-filing-or-ambiguous-neighbour"
+        alternate = [p for p in same if p["val"] != old]
+        if any(p["form"] != "10-K" for p in same):
+            return None, "other-filing-or-ambiguous-neighbour"
+        independent = {
+            p["accn"]
+            for p in self.lines[tag, finish]
+            if p.get("start") == original.get("start")
+            and p["filed"] > original["filed"]
+            and p["val"] == original["val"]
+        }
+        # Do not erase a real intervening restatement. If there is a single differently
+        # rounded diluted EPS edition, only matching printed share counts and income
+        # can establish the original basis of the cofiled pair.
+        variant = (
+            self.eps_share_variant(original, alternate, tag, fq, independent)
+            if (alternate and allow_income_pair and tag == "EarningsPerShareDiluted")
+            else None
+        )
+        if alternate and not variant:
             return None, "other-filing-or-ambiguous-neighbour"
         # Repetitions in distinct later filings can be a genuine restatement.  Two mislabeled
         # tables alone cannot outweigh four independent intervening original-value filings (DLTR).
@@ -208,7 +285,8 @@ class Index:
             or len({(self.last[p["accn"]], p["filed"][:4]) for p in displaced}) > 1
         ):
             return None, "consistent-later-filings"
-        if any(self.coherent_restatement(tag, p) for p in displaced):
+        coherent = any(self.coherent_restatement(tag, p) for p in displaced)
+        if coherent and not allow_income_pair:
             return None, "coherent-four-quarter-comparative"
         return (
             original,
@@ -216,6 +294,8 @@ class Index:
             {
                 **max(displaced, key=lambda p: (p["filed"], p["accn"])),
                 "comparatives": sorted({p["accn"] for p in displaced}),
+                "needsIncomePair": coherent or bool(variant),
+                "epsShareVariant": variant,
             },
         ), None
 
@@ -331,7 +411,9 @@ def proposal(doc, idx, cik, today, shared, period, checked):
             # Unverified events may explain why we are holding a candidate; never write using them.
             hinted = splits.saved_events(doc, finish) if field in PER_SHARE and not split_proofs else None
             for tag in tags:
-                proof, reason = idx.raw_proof(tag, finish, fq, raw_old, length)
+                proof, reason = idx.raw_proof(
+                    tag, finish, fq, raw_old, length, allow_income_pair=field in EPS
+                )
                 if not proof and not reason and hinted:
                     hypothetical = splits.translated(old, field, [{"ratio": v} for _, v in hinted], raw=True)
                     if idx.raw_proof(tag, finish, fq, hypothetical, length)[0]:
@@ -340,14 +422,23 @@ def proposal(doc, idx, cik, today, shared, period, checked):
                     veto = reason
                 if proof:
                     r = receipt(doc, cik, period, field, i, tag, proof, today)
+                    if proof[2].get("needsIncomePair"):
+                        r["needsIncomePair"] = True
+                    if proof[2].get("epsShareVariant"):
+                        r["epsShareVariant"] = proof[2]["epsShareVariant"]
+                        r["requiredShareValue"] = splits.translated(
+                            r["epsShareVariant"]["originalShares"], "dilutedShares", split_proofs or ()
+                        )
                     if split_proofs:
                         # If editions straddle the effective date they may already be restated.
-                        needs_pair = paired_only or not splits.companion(
-                            doc, idx, field, i, proof[1], split_proofs, period
+                        needs_pair = (
+                            paired_only
+                            or r.get("needsIncomePair", False)
+                            or not splits.companion(doc, idx, field, i, proof[1], split_proofs, period)
                         )
-                        if max(p["filed"] for p in proof) >= split_proofs[0]["end"] or (
-                            needs_pair and field not in EPS
-                        ):
+                        if max(p["filed"] for p in proof) >= min(
+                            e.get("basisBefore", e["end"]) for e in split_proofs
+                        ) or (needs_pair and field not in EPS):
                             veto = "unproved-split-presentation"
                         else:
                             r.update(
@@ -427,7 +518,99 @@ def proposal(doc, idx, cik, today, shared, period, checked):
             held.append(dict(r, reason="stored-value-also-in-original"))
         else:
             accepted.append(r)
+    additional = paired_share_receipts(doc, idx, cik, today, period, accepted)
+    for r in additional:
+        prior = [h for h in held if h["end"] == r["end"] and h["field"] == r["field"]]
+        if prior:
+            r["independentHoldReasons"] = sorted({h["reason"] for h in prior})
+        held = [h for h in held if h not in prior]
+    accepted.extend(additional)
     return accepted, held
+
+
+def paired_share_receipts(doc, idx, cik, today, period, direct):
+    """When an earnings pair is anchored, a directly printed old share count on the
+    same refuted row may also be from the adjacent year. Require the adjacent original
+    or two separate adjacent-period editions to print it, not an EPS calculation."""
+    q = doc[period]
+    extras = []
+    for net in (r for r in direct if r["field"] == "netIncome"):
+        er = next((r for r in direct if r["field"] == "epsDiluted" and r["end"] == net["end"]), None)
+        if not linked(net, er) or any(
+            r["end"] == net["end"] and r["field"] == "dilutedShares" for r in direct
+        ):
+            continue
+        i = q["end"].index(net["end"])
+        old = cell(q["values"], "dilutedShares", i)
+        if not number(old) or old <= 0 or source(q, "dilutedShares", i) != "sec":
+            continue
+        fq, length = (4, 4) if period == "annual" else (cell(q, "fq", i), 1)
+        events = er.get("splitEvidence", ())
+        raw = splits.translated(old, "dilutedShares", events, raw=True)
+        tag = idx.tagmap["dilutedShares"][0]
+        original = idx.own(tag, net["secEnd"], fq, length)
+        peer = idx.own(tag, net["neighbourEnd"], fq, length)
+        if (
+            not original
+            or not peer
+            or original["accn"] != net["accn"]
+            or original["val"] <= 0
+            or original["val"] == raw
+        ):
+            continue
+        bad_ids = set(net["comparativeAccessions"]) & set(er["comparativeAccessions"])
+        target = [
+            p
+            for p in idx.lines[tag, net["secEnd"]]
+            if p.get("start") == original["start"] and p["val"] == raw
+        ]
+        bad = [p for p in target if p["accn"] in bad_ids and p["form"] == "10-K"]
+        if not bad or len(bad) != len(target):
+            continue
+        neighbours = [
+            p
+            for p in idx.lines[tag, peer["end"]]
+            if p.get("start") == peer["start"]
+            and p["val"] == raw
+            and p["form"] in ("10-K", "10-Q")
+            and p["accn"] not in bad_ids
+        ]
+        if events:
+            boundary = min(e.get("basisBefore", e["end"]) for e in events)
+            if max(p["filed"] for p in [original, *bad]) >= boundary:
+                continue
+            neighbours = [p for p in neighbours if p["filed"] < boundary]
+        neighbour_ids = {p["accn"] for p in neighbours}
+        if peer["accn"] not in neighbour_ids and (
+            len(neighbour_ids) < 2
+            or len({p["filed"] for p in neighbours}) < 2
+            or not any(p["form"] == "10-Q" for p in neighbours)
+        ):
+            continue
+        if (cell(q, "lineTotals", i) or {}).get("dilutedShares", tag) != tag:
+            continue
+        bad = dict(max(bad, key=lambda p: p["filed"]), comparatives=sorted({p["accn"] for p in bad}))
+        witness = min(neighbours, key=lambda p: p["filed"])
+        r = receipt(doc, cik, period, "dilutedShares", i, tag, (original, witness, bad), today)
+        r.update(
+            old=old,
+            new=splits.translated(original["val"], "dilutedShares", events),
+            rawOld=raw,
+            rawNew=original["val"],
+            cofiledShareBasis=True,
+            shareNeighbourAccessions=sorted(neighbour_ids),
+            shareNeighbourOriginalAccn=peer["accn"],
+            accessions=sorted({*r["accessions"], *neighbour_ids}),
+        )
+        if events:
+            r["splitEvidence"] = events
+        from filed_review_arbitration import independently_filed
+
+        if not independently_filed(q, i, "dilutedShares", net["secEnd"], r) and not idx.veto_original_values(
+            [r]
+        ):
+            extras.append(r)
+    return extras
 
 
 def _parts(block, name, ids):
@@ -587,6 +770,18 @@ def validate_pair(rows, section, held):
             **vals,
             **{r["field"]: r["new"] for r in subset if r["field"] not in discarded},
         }
+        er = by_field.get("epsDiluted")
+        if (
+            er
+            and er.get("reason") == "adjacent-original-in-later-10-K"
+            and (er.get("epsShareVariant") and new["dilutedShares"] != er["requiredShareValue"])
+        ):
+            for r in subset:
+                if r["field"] in PER_SHARE | {"netIncome"} and r["field"] not in discarded:
+                    discarded.add(r["field"])
+                    held.append(dict(r, reason="unproved-original-diluted-share-basis"))
+            accepted.extend(r for r in subset if r["field"] not in discarded)
+            continue
         before, after = eps_error(vals), eps_error(new)
         # Published cents introduce an unavoidable rounding interval. Use the same scale for the
         # comparison only; a share count can never supply the number that goes into an EPS cell.
@@ -659,7 +854,7 @@ def close_dependencies(doc, direct, rows, held):
 
     groups = defaultdict(set)
     for r in direct:
-        if r["field"] in EPS | {"netIncome"}:
+        if r["field"] in EPS | {"netIncome"} or r.get("cofiledShareBasis"):
             groups[r["period"], r["end"]].add(key(r))
     paired = [g for g in groups.values() if len(g) > 1 and any(k[2] == "netIncome" for k in g)]
     live = {key(r): r for r in rows}

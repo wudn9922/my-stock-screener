@@ -77,6 +77,95 @@ class AdjacentEvidence(unittest.TestCase):
         protect(d, result)
         self.assertEqual(d, result)
 
+    def test_amzn_actual_filing_contexts_record_date_does_not_defeat_cofiled_income(self):
+        # Minimal numeric facts reproduced from companyfacts (not fabricated EPS):
+        # 2011-10-26 10-Q, 2012-10-26 10-Q, 2013-01-30 10-K, and split 2022 10-Q.
+        for mode in ("proof", "no-income", "conflict", "ambiguous", "straddled-record-date"):
+            doc, facts = amazon()
+            amendments = (
+                ("0001193125-11-280739", "2011-10-26"),
+                ("0001193125-12-436012", "2012-10-26"),
+                ("0001193125-13-028520", "2013-01-30"),
+            )
+            for entries in facts["facts"]["us-gaap"].values():
+                for point, (acc, filed) in zip(
+                    next(iter(entries["units"].values())), amendments, strict=True
+                ):
+                    point.update(accn=acc, filed=filed)
+            for tag, annual, early in (
+                ("EarningsPerShareBasic", 1.39, (0.29, 0.02)),
+                ("EarningsPerShareDiluted", 1.37, (0.28, 0.01)),
+            ):
+                for start, end, value in (
+                    ("2011-01-01", "2011-03-31", early[0]),
+                    ("2011-04-01", "2011-06-30", early[1]),
+                    ("2011-10-01", "2011-12-31", 0.21),
+                    ("2011-01-01", "2011-12-31", annual),
+                ):
+                    add(
+                        facts,
+                        tag,
+                        start,
+                        end,
+                        value,
+                        amendments[-1][0],
+                        "FY",
+                        2012,
+                        amendments[-1][1],
+                        "10-K",
+                        "USD/shares",
+                    )
+            add(
+                facts,
+                "Assets",
+                None,
+                "2012-12-31",
+                32800000000,
+                amendments[-1][0],
+                "FY",
+                2012,
+                amendments[-1][1],
+                "10-K",
+            )
+            add(
+                facts,
+                "StockholdersEquityNoteStockSplitConversionRatio1",
+                None,
+                "2022-05-27",
+                10 if mode == "conflict" else 20,
+                "0001018724-22-000019",
+                "Q2",
+                2022,
+                "2022-07-29",
+                "10-Q",
+                "pure",
+            )
+            if mode == "no-income":
+                del facts["facts"]["us-gaap"]["NetIncomeLoss"]
+            elif mode == "ambiguous":
+                doc["split"]["events"].append(["2022-05-31", 2])
+            elif mode == "straddled-record-date":
+                for tag in ("EarningsPerShareDiluted", "EarningsPerShareBasic", "NetIncomeLoss"):
+                    for rows in facts["facts"]["us-gaap"][tag]["units"].values():
+                        for point in rows:
+                            if point["accn"] == amendments[-1][0]:
+                                point["filed"] = "2022-05-31"
+                # All evidence must predate the earliest dated side of the event.
+            after, changes, held = calc(doc, facts)
+            with self.subTest(mode=mode):
+                if mode == "proof":
+                    self.assertEqual(after["quarterly"]["values"]["netIncome"], [63000000])
+                    self.assertEqual(after["quarterly"]["values"]["epsDiluted"], [0.007])
+                    self.assertEqual(after["quarterly"]["values"]["epsBasic"], [0.007])
+                    split = next(r for r in changes if r["field"] == "epsDiluted")["splitEvidence"][0]
+                    self.assertEqual(
+                        (split["reportedEnd"], split["basisBefore"], split["end"]),
+                        ("2022-05-27", "2022-05-27", "2022-06-06"),
+                    )
+                    self.assertEqual(calc(after, facts)[0], after)
+                else:
+                    self.assertEqual(after, doc)
+
     def test_split_only_cannot_publish_without_original_matching_income_or_across_event(
         self,
     ):
@@ -130,6 +219,145 @@ class AdjacentEvidence(unittest.TestCase):
             d["quarterly"]["values"]["dilutedShares"] = [10000000]
             with self.subTest(month=month):
                 self.assertEqual([r["new"] for r in calc(d, f)[1]], [4990000, 0.5])
+
+    def test_amrc_actual_q3_needs_printed_original_share_basis_to_keep_the_pair(self):
+        # SEC 0001488139-14-000036 original quarter; 2016 10-K reports a later
+        # diluted-share edition (0.15). 2017 10-K instead puts 2015 Q3 at 2014 Q3.
+        for mode in ("proved", "one-witness", "changed-annual", "two-variants", "independent-shares"):
+            d, f = combine(
+                fixture(4178000, 7291000, "NetIncomeLoss", "netIncome", y=2014, month=9),
+                fixture(0.09, 0.16, "EarningsPerShareDiluted", "epsDiluted", "USD/shares", y=2014, month=9),
+                fixture(
+                    48056359,
+                    46987522,
+                    "WeightedAverageNumberOfDilutedSharesOutstanding",
+                    "dilutedShares",
+                    "shares",
+                    y=2014,
+                    month=9,
+                ),
+            )
+            orig, peer, bad = "0001488139-14-000036", "0001488139-15-000075", "0001488139-17-000008"
+            orig_year, variant, peer_confirm = (
+                "0001488139-15-000011",
+                "0001488139-16-000091",
+                "0001488139-16-000136",
+            )
+            for entries in f["facts"]["us-gaap"].values():
+                for row, acc, filed in zip(
+                    next(iter(entries["units"].values())),
+                    (orig, peer, bad),
+                    ("2014-11-06", "2015-11-05", "2017-03-03"),
+                    strict=True,
+                ):
+                    row.update(accn=acc, filed=filed)
+            st, en = "2014-07-01", "2014-09-30"
+            sh = "WeightedAverageNumberOfDilutedSharesOutstanding"
+            eps = "EarningsPerShareDiluted"
+            f["facts"]["us-gaap"][sh]["units"]["shares"][1]["val"] = 47672944
+            add(f, eps, st, en, 0.16, orig_year, "FY", 2014, "2015-03-06", "10-K", "USD/shares")
+            add(f, eps, st, en, 0.16, peer, "Q3", 2015, "2015-11-05", "10-Q", "USD/shares")
+            add(f, eps, st, en, 0.15, variant, "FY", 2015, "2016-03-04", "10-K", "USD/shares")
+            add(f, sh, st, en, 47308414, variant, "FY", 2015, "2016-03-04", "10-K", "shares")
+            add(f, "NetIncomeLoss", st, en, 7291000, variant, "FY", 2015, "2016-03-04", "10-K")
+            add(
+                f,
+                eps,
+                "2014-01-01",
+                "2014-12-31",
+                0.22,
+                orig_year,
+                "FY",
+                2014,
+                "2015-03-06",
+                "10-K",
+                "USD/shares",
+            )
+            add(
+                f,
+                eps,
+                "2014-01-01",
+                "2014-12-31",
+                0.21 if mode == "changed-annual" else 0.22,
+                variant,
+                "FY",
+                2015,
+                "2016-03-04",
+                "10-K",
+                "USD/shares",
+            )
+            add(
+                f,
+                sh,
+                "2015-07-01",
+                "2015-09-30",
+                48056359,
+                variant,
+                "FY",
+                2015,
+                "2016-03-04",
+                "10-K",
+                "shares",
+            )
+            if mode != "one-witness":
+                add(
+                    f,
+                    sh,
+                    "2015-07-01",
+                    "2015-09-30",
+                    48056359,
+                    peer_confirm,
+                    "Q3",
+                    2016,
+                    "2016-11-01",
+                    "10-Q",
+                    "shares",
+                )
+            if mode == "two-variants":
+                add(
+                    f,
+                    eps,
+                    st,
+                    en,
+                    0.15,
+                    "0001488139-18-000058",
+                    "FY",
+                    2017,
+                    "2018-03-01",
+                    "10-K",
+                    "USD/shares",
+                )
+            if mode == "independent-shares":
+                add(
+                    f,
+                    sh,
+                    st,
+                    en,
+                    48056359,
+                    "0001488139-18-000058",
+                    "FY",
+                    2017,
+                    "2018-03-01",
+                    "10-K",
+                    "shares",
+                )
+            add(f, "Assets", None, "2015-12-31", 100000000, variant, "FY", 2015, "2016-03-04", "10-K")
+            add(f, "Assets", None, "2016-12-31", 100000000, bad, "FY", 2016, "2017-03-03", "10-K")
+            result, changes, held = calc(d, f)
+            with self.subTest(mode=mode):
+                if mode == "proved":
+                    self.assertEqual(
+                        result["quarterly"]["values"],
+                        {"netIncome": [7291000], "epsDiluted": [0.16], "dilutedShares": [46987522]},
+                    )
+                    r = next(r for r in changes if r["field"] == "dilutedShares")
+                    self.assertTrue(r["cofiledShareBasis"])
+                    self.assertEqual(r["shareNeighbourAccessions"], [variant, peer_confirm])
+                    self.assertEqual(calc(result, f)[0], result)
+                    self.assertFalse(any(r["field"] == "dilutedShares" for r in held))
+                else:
+                    self.assertEqual(result, d)
+                    self.assertFalse(changes)
 
     def test_dltr_uses_start_end_and_independent_original_confirmations(self):
         for confirmations in (0, 4):

@@ -61,21 +61,38 @@ def for_printed_pair(doc, idx, end, today):
     if not ev or (doc.get("split") or {}).get("adjusted") is not True or ev[-1][0] > today:
         return None
     facts = ((idx.gaap.get(RATIO) or {}).get("units") or {}).get("pure", ())
+    # Companyfacts can label a split by the record/approval date rather than the market
+    # effective date (AMZN 2022-05-27 vs 2022-06-06). A unique same-ratio observation
+    # within two weeks corroborates the saved event, but never permits a filing after
+    # either date to be converted as though it were still on the old basis.
+    corroborated = {d: set() for d, _ in ev}
     for row in facts:
-        if (
+        if not (
             isinstance(row, dict)
             and day(row.get("end"))
             and end < row["end"] <= today
             and day(row.get("filed"))
-            and row["filed"] <= today
+            and row["end"] <= row["filed"] <= today
             and row.get("form") in ("10-Q", "10-K", "10-Q/A", "10-K/A")
             and row.get("start") in (None, row["end"])
             and not any(row.get(k) for k in ("dimensions", "segment", "dimh", "axis", "coreg"))
             and row.get("val") != 1
-            and dict(ev).get(row["end"]) != row.get("val")
         ):
+            continue
+        candidates = [d for d, v in ev if abs((day(d) - day(row["end"])).days) <= 14]
+        if len(candidates) != 1 or dict(ev)[candidates[0]] != row.get("val"):
             return None
-    return [{"end": d, "ratio": v, "source": "split.events"} for d, v in ev]
+        corroborated[candidates[0]].add(row["end"])
+    if any(len(dates) > 1 for dates in corroborated.values()):
+        return None
+    evidence = []
+    for d, v in ev:
+        item = {"end": d, "ratio": v, "source": "split.events"}
+        if corroborated[d]:
+            item["reportedEnd"] = min(corroborated[d])
+            item["basisBefore"] = min(d, item["reportedEnd"])
+        evidence.append(item)
+    return evidence
 
 
 def translated(value, field, evidence, *, raw=False):
