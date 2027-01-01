@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { sparkFallbackNote } from '../src/ui/WatchlistSessionSpark';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { sparkFallbackNote, WatchlistSessionSpark } from '../src/ui/WatchlistSessionSpark';
 import { listSnapshot } from '../src/watchlists/listSnapshot';
 import { boardIntradayPrint, deviceBoardLists, latestBoardQuote, rowQuote, savedListRows } from '../src/ui/WatchlistBoard';
 import { createWatchlist, visitWatchlist } from '../src/watchlists/model';
@@ -101,4 +103,15 @@ it('explains missing market access only during the regular session', () => {
   expect(sparkFallbackNote('近半年日線', true, true)).toBe('登入後可看盤中走勢；近半年日線');
   expect(sparkFallbackNote('暫無走勢', true, false)).toBe('尚無可驗證的盤中成交；暫無走勢');
   expect(sparkFallbackNote('近半年日線', false, true)).toBe('非正規交易時段，或沒有可驗證的分時成交；近半年日線');
+});
+
+it('distinguishes an unfinished price history from a missing trend in its visible and accessible text', () => {
+  const render = (loading: boolean) => renderToStaticMarkup(createElement(WatchlistSessionSpark, {
+    symbol: 'NVDA', active: false, showHistoryCaption: true, history: null, loading,
+  }));
+  expect(render(true)).toContain('aria-label="走勢載入中"');
+  expect(render(true)).toContain('<small>載入中</small>');
+  expect(render(true)).not.toContain('暫無走勢');
+  expect(render(false)).toContain('<small>暫無走勢</small>');
+  expect(render(false)).not.toContain('載入中');
 });
