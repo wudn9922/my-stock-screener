@@ -39,6 +39,21 @@ class AnnualRow:
         column = (self.section.get('values', {}) if values else self.section).get(key)
         return column[self.i] if isinstance(column, list) and self.i < len(column) else None
 
+    def full_period(self):
+        # The annual statement table is already duration-checked by the SEC importer.
+        # If a local receipt gives a more precise window, a transition/stub is not a year.
+        for name in ('secFilingBasis', 'epsFiling'):
+            receipt = self.at(name) or {}
+            if not isinstance(receipt, dict):
+                return False
+            if receipt.get('form') in ('10-KT', '10-KT/A', '10-QT', '10-QT/A'):
+                return False
+            if receipt.get('start'):
+                start, end = day(receipt['start']), day(receipt.get('end') or self.end)
+                if end != day(self.end) or not start or not end or not 350 <= (end - start).days + 1 <= 380:
+                    return False
+        return True
+
     def filed(self, field):
         value = number(self.at(field, values=True))
         src = (self.at('fieldSrc') or {}).get(field, self.at('src'))
@@ -55,25 +70,36 @@ def latest(doc, through):
     block = doc.get('annual') or {}
     for i in reversed(range(len(block.get('end') or []))):
         row = AnnualRow(doc, i)
-        if not day(row.end) or (through and row.end > through) or type(row.year) is not int:
+        if not day(row.end) or (through and row.end > through) or type(row.year) is not int or not row.full_period():
             continue
         if any(row.filed(f) is not None for f in ('netIncome', 'revenue', 'epsDiluted')):
             return row
     return None
 
 
+def valid_split_entries(split):
+    if not isinstance(split, dict):
+        return False
+    for key in ('events', 'proven'):
+        entries = split.get(key) or []
+        if not isinstance(entries, (list, tuple)):
+            return False
+        for e in entries:
+            if (not isinstance(e, (list, tuple)) or len(e) != 2 or not day(e[0])
+                    or not number(e[1]) or e[1] <= 0):
+                return False
+    return True
+
+
 def adjusted_eps(doc, row, filed, through, quote):
     """Return EPS on the present basis, or None if the split's coverage/direction cannot be verified."""
     split = doc.get('split') or {}
-    for entry in split.get('proven') or []:  # a factor alone does not date the corporate action
-        if len(entry) != 2 or not day(entry[0]) or (entry[0] > row.end and (not through or entry[0] <= through)):
-            return None
-    events = []
-    for entry in split.get('events') or []:
-        if len(entry) != 2 or not day(entry[0]) or not number(entry[1]) or entry[1] <= 0:
-            return None
-        if entry[0] > row.end and (not through or entry[0] <= through):
-            events.append(entry)
+    if not valid_split_entries(split):
+        return None
+    # A proven discrepancy by itself does not establish the effective date of a share action.
+    if any(d > row.end and (not through or d <= through) for d, _ in split.get('proven') or ()):
+        return None
+    events = [(d, r) for d, r in split.get('events') or () if d > row.end and (not through or d <= through)]
     if not events:
         return filed
     last = max(e[0] for e in events)
@@ -148,7 +174,7 @@ def review(record, quote, doc, strong=None, ads=None):
     income, diluted = row.filed('netIncome'), row.filed('epsDiluted')
     basic = row.filed('epsBasic')
     if (newer and income is not None and income < 0 and (basic is None or basic <= 0)
-            and (diluted is None or (diluted <= 0 and strong is None and not out_of_range(diluted, quote.get('price'))))):
+            and (diluted is None or (diluted <= 0 and (strong is None or out_of_range(diluted, quote.get('price')))))):
         # A loss needs no assumption about exchange rate, ADR ratio or number of shares.
         return decision('loss', 'filed-loss')
     if strong is not None and out_of_range(strong[0], quote.get('price')):

@@ -84,6 +84,17 @@ class AnnualPeTests(unittest.TestCase):
         self.assertEqual(american(doc,r,200,20)['us-annual-eps'], (True, None))
         self.assertTrue(american(doc,{**r,'epsAnnual':999},200,20)['us-annual-eps'][1])
 
+    def test_transition_is_not_a_full_year_and_filed_loss_precedes_an_implausible_magnitude(self):
+        doc = financial(income=200, eps=2)
+        doc['annual']['epsFiling'] = [{'form': '10-KT', 'start': '2025-07-01', 'end': '2025-12-31'}]
+        self.assertEqual(apply(doc)['fiscalYear'], 2024)
+        doc['annual']['epsFiling'][0]['form'] = '10-K'
+        self.assertEqual(apply(doc)['fiscalYear'], 2024)
+        r = apply(financial(income=-200_000, eps=-2_000), price=1)
+        self.assertEqual((r['fiscalYear'], r['epsAnnual'], r['annualAssessment']['status']), (2025, None, 'loss'))
+        malformed = financial(eps=2, split={'adjusted': True, 'events': [None]})
+        self.assertEqual(apply(malformed, eps=3, year=2025)['annualAssessment']['status'], 'review')
+
     def test_week_ending_alias_and_aapl_like_agreement_unchanged(self):
         doc = financial(2026, income=898, eps=8.98, shares=100)
         doc['annual']['end'] = ['2026-09-30']

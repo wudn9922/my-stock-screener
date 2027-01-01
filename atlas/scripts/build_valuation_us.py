@@ -371,7 +371,8 @@ def newer_annual(record, quote, document):
         return None
     section = document.get("annual") or {}
     ends, values = section.get("end") or [], section.get("values") or {}
-    if not ends:
+    if (not ends or not us_annual_pe.AnnualRow(document, len(ends) - 1).full_period()
+            or not us_annual_pe.valid_split_entries(document.get('split') or {})):
         return None
 
     def last(name):
