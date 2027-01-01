@@ -269,7 +269,7 @@ for (const symbol of symbols) {
       if (foreignOn) {
         await expect(flow).toContainText('2026/12/11 外資');
         await expect.poll(() => paint('foreign', 'plot')).toContain('2026/12/11 外資');
-        await expect.poll(() => paint('foreign', 'right')).toMatch(/(?:^|\|)[\d,.]+萬?(?:\||$)/);
+        await expect.poll(() => paint('foreign', 'right')).toMatch(/(?:^|\|)\d{1,3}(?:,\d{3})*(?: 張|(?:\.\d{1,4})? 萬張)(?:\||$)/);
       }
       if (peOn) {
         await expect.poll(() => paint('pe', 'plot')).toMatch(/本益比 \d\.\d · 2026\/12\/11/);
@@ -380,7 +380,11 @@ test('iPhone foreign scale changes cleanly from a mounted wider chart', async ({
   const pane = plotRows(page).filter({ has: page.locator('canvas[data-chart-text*=" 外資"]') });
   const right = () => pane.locator('td:last-child canvas').first().evaluate(el => {
     const labels = (el as HTMLCanvasElement).dataset.chartText?.split('|') ?? [];
-    return labels.filter(s => /^-?\d[\d,]*$/.test(s)).map(s => Number(s.replaceAll(',', '')));
+    // Keep the original numeric scale checks, interpreting the unit displayed on each real tick.
+    return labels.filter(s => /^-?[\d,]+(?:\.\d+)?(?: (?:萬)?張)?$/.test(s)).map(s => {
+      if (!/^-?\d{1,3}(?:,\d{3})*(?: 張|(?:\.\d{1,4})? 萬張)$/.test(s)) return NaN;
+      return Number.parseFloat(s.replaceAll(',', '')) * (s.endsWith('萬張') ? 10_000 : 1);
+    });
   });
   const holdingsScale = async () => {
     const ticks = await right();
@@ -446,7 +450,7 @@ for (const symbol of symbols) {
     await expect.poll(() => page.locator('[data-atlas-pane="foreign"] td:nth-child(2) canvas').evaluateAll(nodes =>
       nodes.map(el => (el as HTMLCanvasElement).dataset.chartText ?? '').join('|'))).toContain('資料日 2026/12/10 外資');
     await expect.poll(() => page.locator('[data-atlas-pane="foreign"] td:last-child canvas').evaluateAll(nodes =>
-      nodes.map(el => (el as HTMLCanvasElement).dataset.chartText ?? '').join('|'))).toMatch(/(?:^|\|)\d\.\d{1,2}萬(?:\||$)/);
+      nodes.map(el => (el as HTMLCanvasElement).dataset.chartText ?? '').join('|'))).toMatch(/(?:^|\|)\d\.\d{1,2} 萬張(?:\||$)/);
     await expect(page.getByRole('button', { name: /外資明細/ })).toHaveAttribute('title', symbol.endsWith('.TW') ? attribution : /櫃買中心/);
     await settleLayout(page);
     await expectClearOverlay(page, true);
