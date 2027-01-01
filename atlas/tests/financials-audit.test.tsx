@@ -14,7 +14,7 @@ const lane = (id: string) => ({
 });
 const unchecked = { id: "tw", status: "unchecked", checkedOn: null, total: 1964, groups: null, reasons: null, stuck: [], warnings: [] };
 const audit = { version: 1, checkedAt: at, unquoted: { US: 259, TW: 31 }, lanes: [lane("us"), lane("foreign"), unchecked] };
-const render = (value: unknown) => renderToStaticMarkup(<FinancialsAuditSection audit={financialsAuditSchema.parse(value)} />);
+const render = (value: unknown) => renderToStaticMarkup(<FinancialsAuditSection audit={financialsAuditSchema.parse(value)} navigate={() => {}} />);
 
 describe("financial statement audit", () => {
   it("shows the four groups, the trend and a collapsed list of stuck stocks", () => {
@@ -23,7 +23,7 @@ describe("financial statement audit", () => {
     expect(html).toContain("<dt>排隊中，系統會補</dt><dd>3</dd>");
     expect(html).toContain("排隊 12/15 時 8 檔，現在 3 檔");
     expect(html).toContain("卡住的股票（1 檔）");
-    expect(html).toContain("<b>AAPL</b><span>已存的數字和 SEC 不一致</span>");
+    expect(html).toContain('href="?page=financials&amp;symbol=AAPL">AAPL</a><span>已存的數字和 SEC 不一致</span>');
     expect(html).not.toContain("<details open");
     expect(html).toContain("美股 259 檔、台股 31 檔近期沒有成交或行情");
   });
