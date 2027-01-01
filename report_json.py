@@ -1299,7 +1299,8 @@ def retain_failed_scan(payload, previous, failures):
     result["lineMessages"] = previous.get("lineMessages", {})
     reason = f"{'台股' if market == 'TW' else '美股'}掃描覆蓋不足，沿用 {old['asOf']} 日報"
     result["warnings"] = [*result.get("warnings", ()), reason]
-    result["marketUpdates"] = {market: {"status": "retained", "asOf": old["asOf"], "reason": reason}}
+    updates = result.setdefault("marketUpdates", {})
+    updates[market] = {**updates.get(market, {}), "status": "retained", "asOf": old["asOf"], "reason": reason}
     print(f"⚠️ {reason}；{error}")
     return result
 

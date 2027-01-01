@@ -175,6 +175,31 @@ class ReportLineDeliveryTests(unittest.TestCase):
         self.session.post.assert_not_called()
         self.resolve.assert_not_called()
 
+    def test_partial_then_scheduled_repair_delivers_a_single_original_daily_push(self):
+        # At 00:45 Taipei this is *still yesterday's delivery slot*.
+        late = datetime.fromisoformat("2026-12-17T16:45:00+00:00")
+        self.write_dates("2026-12-16", "2026-12-16")
+        held = json.loads(self.latest.read_text())
+        held["marketUpdates"] = {"TW": {"status": "retained", "asOf": "2026-12-16"}}
+        self.latest.write_text(json.dumps(held))
+        line.stage_daily(DAY, ["rejected raw report"], env=self.env)
+        with self.assertRaisesRegex(receipts.ReceiptError, "TW was retained"):
+            self.prepare()
+        self.session.post.assert_not_called()
+        self.write_dates(DAY, "2026-12-16")
+        line.stage_daily(DAY, ["verified repaired daily report"], env=self.env)
+        result, marker = self.prepare(now=late)
+        self.assertEqual(result, "ready")
+        self.add_history(90, marker, completed=late.isoformat())
+        result, accepted = self.send(marker, now=late)
+        self.assertEqual(result, "accepted")
+        self.add_history(90, accepted, completed=late.isoformat())
+        self.assertEqual(self.prepare(now=late, GITHUB_RUN_ID="92"), ("skipped", ""))
+        self.session.post.assert_called_once()
+        call = self.session.post.call_args.kwargs
+        self.assertEqual(call["json"]["messages"][0]["text"], "verified repaired daily report")
+        self.assertEqual(call["headers"]["X-Line-Retry-Key"], line.retry_key("daily", f"{DAY}:90:1", 0))
+
     def test_news_link_fallback_daily_only_and_single_request_even_if_sessions_move_again(self):
         from scripts.report_line_bundle import NEWS_LINK
         line.stage_daily(DAY, ["daily first"], env=self.env)
