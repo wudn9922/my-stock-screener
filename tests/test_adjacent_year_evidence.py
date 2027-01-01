@@ -235,6 +235,52 @@ class AdjacentEvidence(unittest.TestCase):
         d["quarterly"]["values"]["revenue"] = [200] * 4
         self.assertEqual(calc(d, f)[1][0]["new"], 800)
 
+    def test_a_quarter_tie_cannot_publish_only_one_leg_of_a_direct_pair(self):
+        d, f = combine(
+            fixture(200000, 100000, "NetIncomeLoss", "netIncome"),
+            fixture(2.0, 1.0, "EarningsPerShareDiluted", "epsDiluted", "USD/shares"),
+        )
+        d["quarterly"].update(
+            end=["2020-03-31", "2020-06-30", "2020-09-30", "2020-12-31"],
+            fq=[1, 2, 3, 4],
+            fy=[2020] * 4,
+            src=["sec"] * 4,
+            derived=[0, 0, 0, 1],
+            values={"netIncome": [200000, 150000, 170000, 80000], "epsDiluted": [2.0, 1.5, 1.7, 0.8]},
+        )
+        d["annual"] = {
+            "end": ["2020-12-31"],
+            "fy": [2020],
+            "src": ["sec"],
+            "values": {"netIncome": [600000], "epsDiluted": [6.0]},
+        }
+        add(
+            f,
+            "NetIncomeLoss",
+            "2020-10-01",
+            "2020-12-31",
+            80000,
+            "0000000042-21-000900",
+            "FY",
+            2020,
+            "2021-02-15",
+            "10-K",
+        )
+        result, changes, held = calc(d, f)
+        self.assertEqual(result, d)
+        self.assertFalse(changes)
+        self.assertIn("paired-field-or-residual-dependency-held", {r["reason"] for r in held})
+
+    def test_different_accessions_cannot_publish_half_a_pair_when_shares_absent(self):
+        d, f = combine(
+            fixture(200000, 100000, "NetIncomeLoss", "netIncome"),
+            fixture(2.0, 1.0, "EarningsPerShareDiluted", "epsDiluted", "USD/shares"),
+        )
+        f["facts"]["us-gaap"]["NetIncomeLoss"]["units"]["USD"][0]["accn"] = "0000000042-20-000012"
+        result, changes, _ = calc(d, f)
+        self.assertEqual(result, d)
+        self.assertFalse(changes)
+
     def test_dry_run_entry_point_reasons_for_each_audited_cell_and_repeat(self):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)

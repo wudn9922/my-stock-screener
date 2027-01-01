@@ -574,6 +574,13 @@ def validate_pair(rows, section, held):
             ):
                 discarded.add(r["field"])
                 held.append(dict(r, reason="missing-cofiled-income-and-EPS"))
+        if net and discarded.intersection(EPS):
+            # Both were identified by the review as potentially displaced lines. If one
+            # cannot be matched to the income accession, neither leg is established.
+            for r in subset:
+                if r["field"] in PER_SHARE | {"netIncome"} and r["field"] not in discarded:
+                    discarded.add(r["field"])
+                    held.append(dict(r, reason="missing-cofiled-income-and-EPS"))
         i = section["end"].index(end)
         vals = {k: cell(section["values"], k, i) for k in ("epsDiluted", "netIncome", "dilutedShares")}
         new = {
@@ -643,6 +650,46 @@ def check_annual_ties(doc, rows, held):
     return [r for r in rows if (r["period"], r["end"], r["field"]) not in reject]
 
 
+def close_dependencies(doc, direct, rows, held):
+    """All-or-none replacement of the cofiled pair after every independent gate.
+    Residual Q4 receipts depend on surviving direct corrections, not merely proposed numbers."""
+
+    def key(r):
+        return r["period"], r["end"], r["field"]
+
+    groups = defaultdict(set)
+    for r in direct:
+        if r["field"] in EPS | {"netIncome"}:
+            groups[r["period"], r["end"]].add(key(r))
+    paired = [g for g in groups.values() if len(g) > 1 and any(k[2] == "netIncome" for k in g)]
+    live = {key(r): r for r in rows}
+    while True:
+        reject = set()
+        for group in paired:
+            present = group.intersection(live)
+            if present and present != group:
+                reject.update(present)
+        for k, r in live.items():
+            if r["reason"] not in {"clear-refuted-derived-Q4", "same-10-K-year-minus-nine-months"}:
+                continue
+            for d in r.get("inputChanges", ()):
+                adopted = live.get(("quarterly", d["end"], r["field"]))
+                if not adopted or any(adopted.get(p) != d.get(p) for p in ("accn", "old", "new")):
+                    reject.add(k)
+                    break
+            a = doc.get("annual") or {}
+            if r["end"] in a.get("end", ()):
+                original = cell(a.get("values") or {}, r["field"], a["end"].index(r["end"]))
+                year = live.get(("annual", r["end"], r["field"]))
+                if (year["new"] if year else original) != r["annualValue"]:
+                    reject.add(k)
+        if not reject:
+            break
+        for k in sorted(reject):
+            held.append(dict(live.pop(k), reason="paired-field-or-residual-dependency-held"))
+    return [r for r in rows if key(r) in live]
+
+
 def review(doc, payload, cik, today, *, shared=False, checked=None):
     if (
         not eligible(doc)
@@ -665,6 +712,7 @@ def review(doc, payload, cik, today, *, shared=False, checked=None):
         # A tie check can veto one leg of a split-backed pair; never publish an orphan EPS.
         saved.extend(validate_pair(candidate, q, held))
     saved = check_annual_ties(doc, saved, held)
+    saved = close_dependencies(doc, [*annual, *proposed], saved, held)
     if not saved:
         return doc, [], held
     result = deepcopy(doc)
