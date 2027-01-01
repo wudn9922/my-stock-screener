@@ -579,6 +579,23 @@ test("status distinguishes exact report publication, quarterly capture and US qu
   await expect(quarter).toContainText("季度資料；此處為擷取覆蓋狀態，不是最新財報季度。");
 });
 
+test("FinMind shows the latest usable quarter instead of an old fetch day", async ({ page }) => {
+  await mockSite(page);
+  const finmind = {
+    ...sources[0]!, id: "tw-finmind", name: "台股財報（FinMind）", dataDate: "2026-09-30",
+    dataSeason: "2026Q3", expectedDate: "2026-09-30", generatedAt: null, lagTradingDays: null,
+    reason: "應有 2026 年第 3 季；已達 1,987/1,987 檔（正常門檻 98%）。",
+  };
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload, sources: [finmind] } }));
+  await page.goto("./?page=console&view=status");
+  const quarter = page.locator(".data-status-source").filter({ hasText: "台股財報（FinMind）" });
+  await expect(quarter.locator("summary")).toContainText("資料季別 2026 年第 3 季");
+  await expect(quarter.locator("summary")).not.toContainText("2026-09-30");
+  await quarter.locator("summary").click();
+  await expect(quarter).toContainText("已達 1,987/1,987 檔");
+  await expect(quarter).not.toContainText("不是最新財報季度");
+});
+
 test("reports its own check and gives the Taipei cutoff and run link for older running snapshots", async ({ page }) => {
   await mockSite(page);
   await page.clock.setFixedTime(new Date("2026-12-15T10:20:00Z"));

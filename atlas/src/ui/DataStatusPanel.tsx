@@ -18,6 +18,7 @@ import {
   type DataStatusResult,
 } from "../report/dataStatus";
 import { PageState } from "./PageState";
+import { formatCalendarDates } from "./format";
 import { marketCalendar } from "../market-data/MarketCalendar";
 import { HelpDisclosure } from "./HelpDisclosure";
 import { ArchiveHealthSection } from "./ArchiveHealthSection";
@@ -222,8 +223,13 @@ export function DataStatusPanel() {
                         {source.id === 'archive-holds' ? (
                           <span>查核時間 <b>{source.generatedAt ? taipei(source.generatedAt) : "未取得"}</b></span>
                         ) : <>
-                          <span>資料日 <b>{source.dataDate ?? "未提供"}</b></span>
-                          {source.generatedAt && <span>更新 {taipei(source.generatedAt)}</span>}
+                          {source.id === "tw-finmind" && source.dataSeason !== undefined ? (
+                            <span>資料季別 <b>{source.dataSeason ? `${source.dataSeason.slice(0, 4)} 年第 ${source.dataSeason.at(-1)} 季` : "未提供"}</b></span>
+                          ) : <>
+                            <span>資料日 <b>{source.id === "tw-finmind" && source.dataDate
+                              ? formatCalendarDates(source.dataDate) : source.dataDate ?? "未提供"}</b></span>
+                            {source.generatedAt && <span>更新 {source.id === "tw-finmind" ? formatCalendarDates(taipei(source.generatedAt)) : taipei(source.generatedAt)}</span>}
+                          </>}
                         </>}
                       </span>
                     </summary>
@@ -233,7 +239,8 @@ export function DataStatusPanel() {
                       {source.id === 'chips-twse' && !source.reason.includes('FinMind') && (
                         <p>這是公開 TWSE 籌碼快照；個股圖表的授權 FinMind 來源另計。</p>
                       )}
-                      {source.id === 'tw-finmind' || source.id === 'tw-financials' ? (
+                      {source.id === 'tw-finmind' && source.dataSeason !== undefined ? null
+                      : source.id === 'tw-finmind' || source.id === 'tw-financials' ? (
                         <p>季度資料；此處為擷取覆蓋狀態，不是最新財報季度。</p>
                       ) : source.id === 'breakouts-tw' || source.id === 'breakouts-us' ? (
                         <p>每週六更新，平日沿用最近一次週報資料。</p>

@@ -212,6 +212,7 @@ const schema = z.object({
         name: z.string().min(1),
         market: z.enum(STATUS_MARKETS),
         dataDate: date.nullable(),
+        dataSeason: z.string().regex(/^\d{4}Q[1-4]$/).nullable().optional().catch(undefined),
         generatedAt: z.union([timestamp, date]).nullable(),
         expectedDate: date.nullable(),
         lagTradingDays: z.number().int().nonnegative().nullable(),

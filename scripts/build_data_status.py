@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from http.client import HTTPException
 import json
@@ -46,9 +46,16 @@ else:
     from signal_outcome_coverage import MAX_VERIFICATION_SHARE
     from universe_eligibility_policy import STALE_TRADING_DAYS
 
+# The financial audit imports the Atlas generators from atlas/scripts.
+import build_fundamentals_tw as tw_statements
+import build_fundamentals_tw_finmind as finmind
+from build_growth import parse_day
+
 ROOT = Path(__file__).resolve().parents[1]
 STATES = ("ok", "partial", "late", "stale", "missing", "retained")
 FORMER_QUOTE_STALE_PERCENT = 20
+FINMIND_CURRENT_PERCENT = 98
+FINMIND_STALE_QUARTERS = 2
 
 
 @dataclass(frozen=True)
@@ -125,7 +132,7 @@ TDCC_FETCH_GRACE_MINUTES = 109
 TDCC_STALE_AFTER_WEEKS = 2
 
 # All cadence, date selectors, publication grace and thresholds live in this table.
-# Quarterly entries monitor refresh coverage, NOT whether a new fiscal quarter is due.
+# MOPS monitors refresh coverage; FinMind separately checks its producer's due season.
 TURNOVER_WINDOW = PublicationWindow(time(15, 35), time(16, 35), frozenset(range(7)))  # data-status.yml, 23:35 Taipei
 SOURCES = (
     Source("report", "每日報告", "無", "latest.json", "reportDate", publish_minutes=TW_PIPELINE_MINUTES),
@@ -183,7 +190,7 @@ SOURCES = (
     Source("us-insider-buys", "美股內部人買進（SEC Form 4）", "US", "insider-buys-us.json", "asOf",
            1, 3, calendar="XNYS", publish_minutes=18 * 60),
     Source("tw-financials", "台股財報（MOPS）", "TW", "fundamentals/tw.json", "fetch.latest-season.at", 65, 85, "quarterly", generated_field="fetch.latest-season.at"),
-    Source("tw-finmind", "台股財報（FinMind）", "TW", "fundamentals/tw-finmind.json", "fetch.*.0", 65, 85, "quarterly", generated_field="fetch.*.0"),
+    Source("tw-finmind", "台股財報（FinMind）", "TW", "fundamentals/tw-finmind.json", "fetch.*.1", kind="quarterly", generated_field=""),
     Source("extended-quotes", "美股延長盤報價", "US", "extended-quotes-status.json", "generatedAt",
            1, 3, calendar="XNYS", publish_minutes=360, counts_field="counts"),
     Source("trending", "熱門股", "US", "trending-stocks.json", "fetchedAt", calendar="XNYS", publish_minutes=360, generated_field="fetchedAt"),
@@ -310,11 +317,6 @@ def select(document, field):
             # exchange of the newest collected period, not the newest timestamp alone.
             if not values or any(not isinstance(v, str) for v in values):
                 raise ValueError("最新季別 fetch.at 缺少或無效")
-            return min(values)
-        if alternative == "fetch.*.0":
-            values = [v[0] if isinstance(v, list) and v else None for v in document.get("fetch", {}).values()]
-            if not values or any(not isinstance(v, str) for v in values):
-                raise ValueError("fetch 各股更新時間缺少或無效")
             return min(values)
         value = document
         for key in alternative.split("."):
@@ -543,7 +545,80 @@ def evaluate_turnover(source, document, now, result, history, monitoring_from=No
     return result
 
 
-def evaluate(source, document, now, *, archive_generated=None, error=None, history=None, turnover_monitoring_from=None):
+def evaluate_finmind(document, now, result, codes, error, history):
+    """Check the same active roster and report deadline as the FinMind producer."""
+    # The producer schedules by the UTC date; age of the fetch itself is not a gap.
+    today = now.astimezone(UTC).date()
+    due = tw_statements.parse_season(finmind.due_season(today))
+    result.update(dataSeason=None, expectedDate=tw_statements.quarter_end(*due).isoformat())
+    for key in ("normalDelayTradingDays", "staleAfterTradingDays", "publishGraceMinutes"):
+        result.pop(key)
+    fetch = document.get("fetch") if isinstance(document, dict) else None
+    data = document.get("data") if isinstance(document, dict) else None
+    success = None
+    if error or not codes:
+        reason_code = "input-unavailable"
+        result["reason"] = error or "無法確認現行台股名單。"
+    elif not isinstance(document, dict) or document.get("version") != finmind.VERSION or not isinstance(fetch, dict) or not isinstance(data, dict):
+        reason_code = "invalid-input"
+        result["reason"] = "FinMind 財報或擷取紀錄格式無效。"
+    else:
+        target = tw_statements.season_number(*due)
+        current = behind = long_behind = no_data = unverified = 0
+        latest = None
+        for code in codes:
+            receipt = fetch.get(code)
+            if not isinstance(receipt, list) or len(receipt) != 3:
+                unverified += 1
+                continue
+            checked, season, count = receipt
+            day = parse_day(checked)
+            if day is None or day > today or type(count) is not int or count < 0:
+                unverified += 1
+                continue
+            if season is None and count == 0 and not data.get(code):
+                # A successful empty answer is distinct from a missing/invalid receipt.
+                no_data += 1
+                continue
+            period = tw_statements.parse_season(season)
+            if not period or period[0] < 1 or tw_statements.quarter_end(*period) > today:
+                unverified += 1
+                continue
+            gap = target - tw_statements.season_number(*period)
+            current += gap <= 0
+            behind += gap > 0
+            long_behind += gap >= FINMIND_STALE_QUARTERS
+            latest = max(latest or period, period)
+            success = max(success or day, day)
+        expected = len(codes) - no_data
+        if latest is None:
+            reason_code = "upstream-unavailable"
+        else:
+            if current * 100 >= expected * FINMIND_CURRENT_PERCENT:
+                result["status"], reason_code = "ok", "within-window"
+            elif long_behind * 100 > expected * (100 - FINMIND_CURRENT_PERCENT):
+                result["status"], reason_code = "stale", "stale-source"
+            else:
+                result["status"], reason_code = "late", "late-source"
+            result.update(dataSeason=tw_statements.season_key(*latest),
+                          dataDate=tw_statements.quarter_end(*latest).isoformat())
+        coverage = (f"已達 {current:,}/{expected:,} 檔（正常門檻 {FINMIND_CURRENT_PERCENT}%）。"
+                    if expected else "沒有可納入比例的股票。")
+        old = f"（其中 {long_behind:,} 檔落後至少 {FINMIND_STALE_QUARTERS} 季）" if long_behind else ""
+        result["reason"] = (
+            f"應有 {due[0]} 年第 {due[1]} 季；{coverage}"
+            f"未到應有季別 {behind:,} 檔{old}，尚無有效擷取紀錄 {unverified:,} 檔；"
+            f"已查但 FinMind 無財報 {no_data:,} 檔，另計、不納入比例。"
+            "季別已到不代表每個財報欄位都齊全。"
+        )
+    if history is not None:
+        history.append({"kind": "source", "id": result["id"], "status": result["status"],
+                        "reasonCode": reason_code, "lastSuccessAt": success.isoformat() if success else None})
+    return result
+
+
+def evaluate(source, document, now, *, archive_generated=None, error=None, history=None, turnover_monitoring_from=None,
+             finmind_codes=None):
     cny_asset = cny_reference_series(document, now) if source.id == "world-usdcny" and not error else None
     if cny_asset is not None:
         source = replace(source, name="USD/CNY（ECB 參考價）", date_field="series.usdcny.cnyReference.asOf",
@@ -554,6 +629,8 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
               "calendar": source.calendar, "publishGraceMinutes": source.publish_minutes,
               "dataDate": None, "generatedAt": None, "expectedDate": None,
               "lagTradingDays": None, "status": "missing", "reason": ""}
+    if source.id == "tw-finmind":
+        return evaluate_finmind(document, now, result, finmind_codes, error, history)
     if source.weekly_observation:
         # Calendar age is display-only; missed due observations determine status.
         result.pop("normalDelayTradingDays")
@@ -735,10 +812,7 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                 result["reason"] += "日銀政策利率快照未提供複核日期，無法確認是否為最新。"
         if source.id in ("breakouts-tw", "breakouts-us"):
             result["reason"] += "每週更新一次（週六），平日沿用上次有效報表。"
-        if source.id == "tw-finmind":
-            result["reason"] += ("資料日是各股最後擷取日中的最早一天；已取得當季紀錄的股票可早於申報截止日。"
-                                 "此狀態只檢查擷取時間，不代表每檔財報欄位都齊全。")
-        elif source.kind == "quarterly":
+        if source.kind == "quarterly":
             result["reason"] += "此日期為涵蓋範圍內最早擷取日，不代表財報季度。"
         elif source.date_field in ("generatedAt", "fetchedAt"):
             result["reason"] += "此日期為擷取或彙整日，不保證每筆內容均已更新。"
@@ -1276,8 +1350,14 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
             if isinstance(primary, dict) and primary.get("reportDate"):
                 prior = prior_rows.get(source.id, {})
                 start = prior.get("turnoverMonitoringFrom") or prior.get("dataDate") or now.astimezone(data_status_history.TAIPEI).date().isoformat()
+        codes = None
+        if source.id == "tw-finmind":
+            try:
+                codes = finmind.universe_codes(loaded.get("universe.json", (None,))[0])
+            except (AttributeError, TypeError, ValueError):
+                pass  # Unreadable roster cannot establish market coverage.
         sources.append(evaluate(source, doc, now, archive_generated=archive_generated, error=error, history=history,
-                                turnover_monitoring_from=start))
+                                turnover_monitoring_from=start, finmind_codes=codes))
     events_warning = upcoming_warning(Path(root) / "docs/report", now)
     if events_warning:
         sources.append(events_warning)
