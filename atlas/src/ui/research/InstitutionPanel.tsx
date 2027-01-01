@@ -77,11 +77,6 @@ function InstitutionData({ symbol }: { symbol: string }) {
             />
           );
         })}
-        <Stat
-          label={summary.streak >= 0 ? "連續買超" : "連續賣超"}
-          value={`${Math.abs(summary.streak)} 日`}
-          note="截至實際資料日，觀測連續性依官方報表"
-        />
         {role === "foreign" && (
           <Stat
             label="外資淨買超／當日成交量"
@@ -158,7 +153,7 @@ function InstitutionData({ symbol }: { symbol: string }) {
               value={`${num(cost.low)}～${num(cost.high)}`}
             />
             <Stat
-              label="最新快取收盤距參考價"
+              label="最新收盤距參考價"
               value={pct(cost.distancePct)}
               note={`價格日 ${cost.currentAsOf ?? "未提供"} · ${num(cost.currentClose)} TWD`}
             />

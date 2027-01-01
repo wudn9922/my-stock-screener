@@ -148,8 +148,13 @@ function VolumeShell({ status, early = false, label, children }: { status: strin
   </div>;
 }
 
-export function StockVolumeForecastChip({ symbol, forecast: f, dailyClose }: ForecastProps & { dailyClose?: DailyClosingVolume }) {
+export function StockVolumeForecastChip({ symbol, forecast: f, dailyClose, holiday = false }: ForecastProps & {
+  dailyClose?: DailyClosingVolume; holiday?: boolean;
+}) {
   if (f?.metric === 'turnover' && !hasIndexTurnover(f)) return null;
+  if (holiday && f?.metric !== 'turnover') return <VolumeShell status="market_closed" label="今日休市">
+    <p className="forecast-note">依交易所行事曆，今日沒有交易時段。</p>
+  </VolumeShell>;
   // Only replace an empty readout; verified RTH estimates, special sessions, ratios and actuals keep their own scope.
   const fallback = dailyClose && (!f || (f.status === 'unavailable' && f.currentCumVolume === null && !volumeComparison(f))) ? dailyClose : undefined;
   if (!f && !fallback) return null;

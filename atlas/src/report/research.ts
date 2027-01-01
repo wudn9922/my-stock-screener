@@ -69,7 +69,7 @@ export const institutionsSchema = meta.extend({
   marketPriceSource: meta.nullable().optional(),
   summary: z.record(
     z.enum(["foreign", "trust", "dealer"]),
-    z.object({ windows: z.record(z.string(), flowWindow), streak: n }),
+    z.object({ windows: z.record(z.string(), flowWindow) }),
   ),
   costs: z.record(
     z.enum(["foreign", "trust", "dealer"]),

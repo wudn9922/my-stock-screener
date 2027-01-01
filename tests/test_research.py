@@ -337,7 +337,8 @@ class PriceVolume(unittest.TestCase):
     def test_cumulative_partial_not_complete(self):
         p = bars(3)
         v = institutional_summary([flow(r["date"], -10) for r in p])
-        self.assertEqual(v["foreign"]["streak"], -3)
+        self.assertEqual(set(v["foreign"]), {"windows"})
+        self.assertEqual(v["foreign"]["windows"]["60"]["net"], -30)
         self.assertFalse(v["foreign"]["windows"]["60"]["complete"])
 
 

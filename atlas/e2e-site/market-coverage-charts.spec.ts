@@ -279,7 +279,7 @@ test('published whole-market RS leads comparison and stays independent of compar
   expect(rsBox.y + rsBox.height).toBeLessThanOrEqual((await panel.locator('.analysis-controls').boundingBox())!.y);
   await panel.getByLabel('比較基準', { exact: true }).selectOption('^TWOII');
   await panel.getByLabel('相對強弱期間').selectOption('21');
-  await expect(panel.getByTestId('relative-strength-result')).toContainText('^TWOII');
+  await expect(panel.getByTestId('relative-strength-result')).toContainText('櫃買指數');
   await expect(rs.locator('b')).toHaveText('87');
   await expect(rs).toContainText('加權指數');
   await page.screenshot({ path: info.outputPath('relative-strength-rank.png') });

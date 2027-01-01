@@ -89,6 +89,11 @@ describe("public research contracts", () => {
         .rows.some((r) => r.foreign.net < 0),
     ).toBe(true);
   }, 30000);
+  it("accepts institutional summaries without the retired streak metric", () => {
+    const source = institutionsSchema.parse(json("institutions/2330.TW.json"));
+    expect(Object.keys(source.summary.foreign)).toEqual(["windows"]);
+    expect(institutionsSchema.parse(source).summary).toEqual(source.summary);
+  });
   it("validates every daily price-volume shard", () => {
     expect(marketIndexSchema.safeParse(rawJson("volume.json")).success).toBe(
       true,
