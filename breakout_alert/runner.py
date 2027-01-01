@@ -1,4 +1,5 @@
 ﻿import sys
+from time import monotonic
 from datetime import datetime, timezone
 
 import requests
@@ -280,6 +281,7 @@ def run_moving_average_alerts(
     quotes,
     due_decisions
 ):
+    started = monotonic()
     analytics = (
         market_data_provider
         .build_analytics(
@@ -289,6 +291,7 @@ def run_moving_average_alerts(
         )
     )
 
+    analyzed = monotonic()
     unique_tickers = {
         config["ticker"]
         for config in due_configs
@@ -310,7 +313,7 @@ def run_moving_average_alerts(
     print(
         f"📊 成功建立分析資料："
         f"{len(analytics)}/"
-        f"{len(unique_tickers)} 檔"
+        f"{len(unique_tickers)} 檔 analytics_s={analyzed - started:.3f}"
     )
 
     engine = BreakoutEngine(
@@ -319,6 +322,7 @@ def run_moving_average_alerts(
         volume_reader=VolumeForecastReader()
     )
 
+    processing = monotonic()
     results = engine.process_all(
         monitor_configs=due_configs,
         quotes=quotes,
@@ -330,7 +334,7 @@ def run_moving_average_alerts(
         results
     )
 
-    print("\n===== 突破監控執行結果 =====")
+    print(f"\n===== 突破監控執行結果 ===== process_s={monotonic() - processing:.3f}")
     print(
         "建立基準："
         f"{action_counts.get('initialized', 0)}"

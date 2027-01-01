@@ -16,6 +16,9 @@ from breakout_alert.price_provider import (
 
 
 YAHOO_CHUNK_SIZE = 20
+# Limit parallel network waits within one history batch. Never overlap
+# batches, live quote validation, state writes or notifications.
+HISTORY_WORKERS = 3
 
 
 @dataclass(frozen=True)
@@ -616,7 +619,7 @@ class MarketDataProvider:
                     period=period,
                     interval="1d",
                     progress=False,
-                    threads=False,
+                    threads=HISTORY_WORKERS if len(chunk) > 1 else False,
                     auto_adjust=False,
                     actions=market == "US",
                     group_by="column",
@@ -727,7 +730,7 @@ class MarketDataProvider:
                     interval="1m",
                     prepost=False,
                     progress=False,
-                    threads=False,
+                    threads=HISTORY_WORKERS if len(chunk) > 1 else False,
                     auto_adjust=False,
                     group_by="column",
                     timeout=25
@@ -797,7 +800,9 @@ class MarketDataProvider:
                     market
                 )
 
-                if not ticker:
+                # The engine skips a symbol without a verified quote. Filter
+                # before downloading either history, using the same symbol key.
+                if not ticker or not quotes.get(ticker):
                     continue
 
                 unique_configs[ticker] = config
@@ -810,6 +815,9 @@ class MarketDataProvider:
                 combined_ma_lists[ticker].update(
                     config.get("ma_list") or []
                 )
+
+            if not unique_configs:
+                continue
 
             daily_request_configs = []
 
@@ -857,11 +865,6 @@ class MarketDataProvider:
             for ticker, _config in (
                 unique_configs.items()
             ):
-                quote = quotes.get(ticker)
-
-                if not quote:
-                    continue
-
                 daily_frame = daily_frames.get(
                     ticker
                 )
