@@ -179,12 +179,12 @@ test('each stock page reads only its own slice of the full-market files', async 
     history.pushState(null, '', `?page=financials&symbol=${next}`); dispatchEvent(new PopStateEvent('popstate'));
   }, symbol);
   await go('2330.TW');
-  await expect(monthly).toContainText(`${month}：2 億元`);
+  await expect(monthly).toContainText('2026/10：2 億元');
   await go('6488.TWO');
   await expect.poll(() => Object.keys(release)).toContain('tw-monthly-revenue/88.json');
   await expect(monthly).not.toContainText('2 億元');
   release['tw-monthly-revenue/88.json']!();
-  await expect(monthly).toContainText(`${month}：3 億元`);
+  await expect(monthly).toContainText('2026/10：3 億元');
   expect(slices.sort()).toEqual(['tw-chips/30.json', 'tw-chips/88.json', 'tw-monthly-revenue/30.json', 'tw-monthly-revenue/88.json']);
   expect(full).toEqual([]);
 });

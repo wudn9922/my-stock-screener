@@ -73,7 +73,7 @@ import { PinnedCrosshairTouch, type PinSpot } from './PinnedCrosshair';
 import { RightEdgeTicks } from './RightEdgeTicks';
 import { chartTimeZone, marketTimeOptions, taipeiChartLabel } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice, CrosshairTickMask } from './AxisAppearance';
-import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, formatVolumeAxis, marketVolumeUnit, TURNOVER_UNIT } from '../ui/format';
+import { formatCandleChange, formatDateTime, formatPrice, formatMarketVolume, formatMarketVolumeDetail, formatVolumeAxis, marketVolumeUnit, TURNOVER_UNIT } from '../ui/format';
 import { hasUnverifiedChartVolume } from './RutVolumePresentation';
 export interface InspectedPriceStudy { name: string; text: string; color: string }
 export interface ChartCallbacks {
@@ -1440,7 +1440,7 @@ export class ChartEngine {
     const price = this.priceFormatter ?? ((value: number) => formatPrice(value, this.pricePrecision));
     const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time)
       ?? (this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, b.time) : null);
-    const dateLabel = candleDay ? candleDay + ' 日K' : this.mapper?.market.market === 'TW'
+    const dateLabel = candleDay ? formatDateTime(candleDay, false) + ' 日K' : this.mapper?.market.market === 'TW'
       ? taipeiChartLabel(b.time as UTCTimestamp, this.timeframe)
       : this.timeframe === '1D' && this.mapper ? calendarDate(b.time, this.mapper.market).replaceAll('-', '/') : '';
     const prices = [`O ${price(b.open)}`, `H ${price(b.high)}`, `L ${price(b.low)}`, `C ${price(b.close)}`];

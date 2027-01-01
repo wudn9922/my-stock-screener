@@ -171,7 +171,7 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   await expect(chip).toContainText('收盤量較昨 +100.0%');
   await page.getByTestId('stock-tab-analysis').click();
   const volume = page.getByRole('region', { name: '價量', exact: true });
-  await expect(volume).toContainText('日 K 資料日 2026-11-05（已確認收盤）');
+  await expect(volume).toContainText('日 K 資料日 2026/11/05（已確認收盤）');
   await expect(volume).toContainText('6.17');
   const allDay = volume.getByRole('region', { name: '盤中收盤成交量', exact: true });
   await expect(allDay).toContainText('收盤量較昨 +100.0%');

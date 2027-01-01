@@ -1,4 +1,4 @@
-import { formatDateTime } from "../src/ui/format";
+import { formatCalendarDates, formatDateTime } from "../src/ui/format";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { loadFailureReason } from "../src/market-data/loadFailureReason";
 import { ipoSchema, loadIpos, matchIpos } from "../src/ipo/ipoWatch";
@@ -133,6 +133,11 @@ it("displays checkedAt in Taipei across midnight without changing filing dates",
   expect(formatDateTime("2026-12-11T16:07:00Z")).toBe("2026/12/12 00:07");
   expect(formatDateTime("2026-12-11T16:07:00Z", false)).toBe("2026/12/12");
   expect(formatDateTime("2026-12-11")).toBe("2026/12/11");
+  expect(formatDateTime("2026-11")).toBe("2026/11");
+  expect(formatDateTime("2026-11", false)).toBe("2026/11");
+  expect(formatDateTime(undefined, false)).toBe("—");
+  expect(formatCalendarDates("沿用 2026-12-31 · 擷取 2026-12-31T16:04:00Z · 期間 2026-11"))
+    .toBe("沿用 2026/12/31 · 擷取 2026/12/31T16:04:00Z · 期間 2026/11");
 });
 
 it("keeps valid filings beside a malformed IPO without accepting untrusted URLs", async () => {

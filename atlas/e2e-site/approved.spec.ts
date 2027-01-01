@@ -45,11 +45,11 @@ test('approved breadth slider and theme benchmark', async ({ page }) => {
   await page.goto('./?page=markets&market=us');
   const slider = page.getByRole('slider', { name: '歷史寬度樣本日期' });
   await slider.press('ArrowLeft');
-  await expect(slider).toHaveAttribute('aria-valuetext', h.dates.at(-2)!);
+  await expect(slider).toHaveAttribute('aria-valuetext', h.dates.at(-2)!.replaceAll('-', '/'));
   await slider.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await shot(page, '02');
   await page.locator('.breadth-chart-canvas').first().click();
-  await expect(slider).not.toHaveAttribute('aria-valuetext', h.dates.at(-2)!);
+  await expect(slider).not.toHaveAttribute('aria-valuetext', h.dates.at(-2)!.replaceAll('-', '/'));
   await page.goto('./?page=themes');
   await expect(page.locator('.themes-legend')).toContainText('相對大盤（同期間）');
   await shot(page, '03');

@@ -65,7 +65,7 @@ for (const outcome of ['populated', 'no records', 'invalid payload'] as const) {
       const before = await getY();
       monthly.release();
       const monthCard = page.getByRole('region', { name: '台股月營收' });
-      await expect(monthCard).toContainText(populated ? '2026-10：1 億元' : outcome === 'no records' ? '目前沒有這檔股票的月營收紀錄' : '月營收資料暫時無法取得');
+      await expect(monthCard).toContainText(populated ? '2026/10：1 億元' : outcome === 'no records' ? '目前沒有這檔股票的月營收紀錄' : '月營收資料暫時無法取得');
       const afterMonth = await getY();
       test.info().annotations.push({ type: 'layout', description: JSON.stringify({ before, afterMonth }) });
       if (populated) {

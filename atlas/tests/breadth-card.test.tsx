@@ -51,6 +51,8 @@ describe('calibrated breadth presentation', () => {
     const html = renderToStaticMarkup(<BreadthBody data={data} />);
     expect(html).toContain('歷史寬度樣本日期');
     expect(html).toContain('type="range"');
+    expect(html).toContain('aria-valuetext="2026/10/30"');
+    expect(html).toContain('<output>2026/10/30</output>');
     expect(html).toContain('（90／500 檔）');
     expect(html).toContain('（189／450 檔）');
     expect(html).toContain('站上均線檔數／當日有成交且具足夠日 K 的可計算檔數');

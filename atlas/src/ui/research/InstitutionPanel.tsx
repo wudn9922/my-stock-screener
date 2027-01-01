@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { institutionsSchema } from "../../report/research";
-import { formatMarketVolume, formatMarketVolumeDetail } from "../format";
+import { formatCalendarDates, formatMarketVolume, formatMarketVolumeDetail } from "../format";
 import {
   HistoryPlot,
   num,
@@ -46,7 +46,7 @@ function InstitutionData({ symbol }: { symbol: string }) {
     cost = data.costs[role][window];
   return (
     <>
-      <Provenance data={data} />
+      <Provenance data={data} formatDates={formatCalendarDates} />
       <div className="research-controls">
         <label>
           法人
@@ -96,7 +96,7 @@ function InstitutionData({ symbol }: { symbol: string }) {
         pointReading={pointReading}
         bars
       />
-      {data.marketPriceSource && <Provenance data={data.marketPriceSource} label="收盤價來源" />}
+      {data.marketPriceSource && <Provenance data={data.marketPriceSource} label="收盤價來源" formatDates={formatCalendarDates} />}
       <details>
         <summary>每日明細與法人分類</summary>
         <div className="research-table">

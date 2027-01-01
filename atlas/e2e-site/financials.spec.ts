@@ -1606,12 +1606,13 @@ test('Taiwan monthly revenue chart preserves gaps and reuses financial time cont
   await page.goto('./?page=financials&symbol=2330.TW&part=overview&p=a');
   const card = page.getByRole('region', { name: '台股月營收' });
   await expect(card).toContainText('10 月營收公布中（1/10 家）');
-  await expect(card).toContainText('2026-10：-6.9 億元');
+  await expect(card).toContainText('2026/10：-6.9 億元');
+  await expect(card.locator('.fin-chart-window')).toContainText('2025/11 – 2026/10');
   await expect(card).toContainText('月增 -789.73% · 年增 —');
   await expect(card).toContainText('近三月累計年增：—');
   await expect(card).not.toContainText('—%');
-  await expect(card.getByRole('button', { name: '2026-10 營收 -6.9 億元，年增 —', exact: true })).toHaveClass(/negative/);
-  await card.getByRole('button', { name: '2026-09 營收 2 億元，年增 100%', exact: true }).click();
+  await expect(card.getByRole('button', { name: '2026/10 營收 -6.9 億元，年增 —', exact: true })).toHaveClass(/negative/);
+  await card.getByRole('button', { name: '2026/09 營收 2 億元，年增 100%', exact: true }).click();
   await expect(card).toContainText('月增 100% · 年增 100%');
   const axis = card.getByRole('group', { name: '月營收與年增率時間軸' });
   await expect(axis).toContainText('12 月');

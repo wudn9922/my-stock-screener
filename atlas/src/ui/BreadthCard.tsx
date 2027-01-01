@@ -251,13 +251,14 @@ function IndexSignal({ index }: { index: BreadthSignalIndex }) {
 function BreadthHistorySamples({ history, selectedDay, setSelectedDay }: { history: BreadthHistory; selectedDay:string; setSelectedDay:(day:string)=>void }) {
   const day = history.dates.includes(selectedDay) ? selectedDay : history.dates.at(-1);
   const dayIndex = history.dates.indexOf(day ?? '');
+  const shownDay = formatDateTime(day, false);
   const hasCounts = !!(history.ma20Above && history.ma20Total) || !!(history.ma60Above && history.ma60Total);
   return (
 hasCounts ? <div className="breadth-foot">
         <div className="breadth-sample-slider"><label className="breadth-marker-select">全市場歷史樣本日期
-          <input type="range" min={0} max={history.dates.length - 1} value={dayIndex} aria-label="歷史寬度樣本日期" aria-valuetext={day}
+          <input type="range" min={0} max={history.dates.length - 1} value={dayIndex} aria-label="歷史寬度樣本日期" aria-valuetext={shownDay}
             onChange={event => setSelectedDay(history.dates[event.target.valueAsNumber]!)} />
-          <output>{day}</output>
+          <output>{shownDay}</output>
         </label>
         <button className="text-button" type="button" onClick={() => setSelectedDay('')}>最新</button></div>
         <p aria-live="polite">{(['ma20', 'ma60'] as const).map((ma, index) => {
