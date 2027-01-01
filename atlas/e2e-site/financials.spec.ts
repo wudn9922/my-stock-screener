@@ -222,7 +222,7 @@ test('the strip identifies the prior full fiscal quarter when the latest contain
   await page.goto('./?page=financials&symbol=NVDA');
   const strip = page.getByRole('region', { name: '當季財報' });
   await expect(strip).toContainText('FY2025 Q3 僅有 EPS 2.70，改列最近完整季度 FY2025 Q2');
-  await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2');
+  await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2 · 變動較去年同季');
   const key = page.locator('.fin-key');
   await expect(key.locator('.fin-fold-summary')).toContainText('FY2025 Q2：EPS 1.76');
   await expect(key).toHaveAttribute('open', '');
@@ -248,7 +248,7 @@ test('when the latest fiscal quarter contains only equity the strip shows the pr
   await mockFinancials(page, {}, { AAPL: JSON.stringify(file) });
   await page.goto('./?page=financials&symbol=AAPL');
   const strip = page.getByRole('region', { name: '當季財報' });
-  await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2');
+  await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2025 Q2 · 變動較去年同季');
   await expect(strip.locator('.fin-quarter-value').first()).toHaveText('1.76');
   await expect(strip).toContainText('最新期無主要欄位，顯示最近可用季度；');
   await expect(strip).not.toContainText('本季缺');
@@ -1168,7 +1168,7 @@ test('same FY2026 Q3 EPS keeps its own denominator on both the quarter strip and
   for (const [symbol, value, unit] of [['TSM', '147', '元／ADR'], ['2330.TW', '29.4', '元／普通股']]) {
     await page.goto(`./?page=financials&symbol=${symbol}&part=overview&p=q`);
     const strip = page.getByRole('region', { name: '當季財報' });
-    await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2026 Q3');
+    await expect(strip.locator('.fin-quarter-period')).toHaveText('FY2026 Q3 · 變動較去年同季');
     const cell = strip.locator('.fin-quarter-cell').first();
     await expect(cell.locator('.fin-quarter-label')).toHaveText(`EPS·${unit}`);
     await expect(cell.locator('.fin-quarter-value')).toHaveText(value!);
@@ -1290,6 +1290,8 @@ test('Taiwan QuarterStrip on a 390px phone has one compact row without overflow'
   await page.goto('./?page=financials&symbol=2330.TW');
   const strip = page.locator('.fin-quarter');
   await expect(strip.locator('.fin-quarter-cell')).toHaveCount(4);
+  await expect(strip.locator('.fin-quarter-period')).toContainText('變動較去年同季');
+  await expect(strip.locator('.fin-quarter-change').last()).toHaveText(/^[-+]?\d+\.\d 個百分點$/);
   await settleLayout(page);
   const box = (await strip.boundingBox())!;
   expect(box.height).toBeLessThan(230);
@@ -1302,7 +1304,7 @@ test('Taiwan QuarterStrip on a 390px phone has one compact row without overflow'
   const changes = await strip.locator('.fin-quarter-change').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
   expect(Math.max(...changes)).toBeLessThan(24);
   // The change line stays inside the cell's padding, a four-digit one too, down to the narrowest phone.
-  await strip.locator('.fin-quarter-change').last().evaluate((node) => { node.textContent = '年增 +1234.5pp'; });
+  await strip.locator('.fin-quarter-change').last().evaluate((node) => { node.textContent = '年增 +1234.5 個百分點'; });
   for (const width of [390, 360, 320]) {
     await page.setViewportSize({ width, height: 844 });
     await settleLayout(page);
@@ -1400,10 +1402,19 @@ test('conservative PE explains eligibility and both inertia calculations at 390p
   const section = page.locator('[data-group="conservative-pe"]');
   await expect(section).toContainText('符合適用條件');
   await openFold(section);
-  await expect(section).toContainText(/估值參考（日 K 收盤）：USD .* · 2026-10-08 · Yahoo/);
-  await expect(section.getByRole('region', { name: '季度慣性本益比' })).toContainText('下一期年增率 40%');
-  await expect(section.getByRole('region', { name: '季度慣性本益比' })).toContainText('本益比分母 EPS 64');
-  await expect(section.getByRole('region', { name: '年度慣性本益比' })).toContainText('本益比分母 EPS 10');
+  await expect(section).toContainText(/估值參考（日 K 收盤）：USD .* · 2026\/10\/08 · Yahoo/);
+  const quarterly = section.getByRole('region', { name: '季度慣性本益比' });
+  const annual = section.getByRole('region', { name: '年度慣性本益比' });
+  const close = yahooChart('AAPL', '1d').chart.result[0]!.meta.regularMarketPrice;
+  await expect(section).toContainText('成長比例 0.0%，平均 EPS 10.00');
+  await expect(quarterly.getByText(`${(close / 64).toFixed(1)} 倍`, { exact: true })).toBeVisible();
+  await expect(quarterly).toContainText('g1 / g2 / g3：10.0% / 20.0% / 30.0%');
+  await expect(quarterly).toContainText('速度 10.0 個百分點；加速度 0.0 個百分點；下一期年增率 40.0%');
+  await expect(quarterly).toContainText('預估基期 EPS 20.00（2024 年第 4 季，去年同季，2024/12/31）；預估下一期 EPS 28.00；本益比分母 EPS 64.00');
+  await quarterly.getByText('驗算用 EPS', { exact: true }).click();
+  await expect(quarterly.getByText('2024/12/31：20.00', { exact: true })).toBeVisible();
+  await expect(annual).toContainText('預估基期 EPS 10.00（2025 年度，最近年度，2025/12/31）');
+  await expect(annual).toContainText('本益比分母 EPS 10.00');
   await expect(section).toContainText('尚未產生');
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   await section.scrollIntoViewIfNeeded();
@@ -1419,7 +1430,7 @@ test('conservative PE names the five-year growth rule and lists both unmet condi
   const section = page.locator('[data-group="conservative-pe"]');
   await expect(section).toContainText('符合適用條件');
   await openFold(section);
-  await expect(section).toContainText('適用：近 5 年 EPS 均為正且逐年成長（平均 EPS 8）；未達長期穩定條件：年度 EPS 年數不足（5 年，至少 10 年）。');
+  await expect(section).toContainText('適用：近 5 年 EPS 均為正且逐年成長（平均 EPS 8.00）；未達長期穩定條件：年度 EPS 年數不足（5 年，至少 10 年）。');
   await expect(section.getByRole('region', { name: '年度慣性本益比' })).toContainText('本益比分母 EPS');
   files.AAPL = conservativePeFinancials([6, 7, 7, 9, 10]);
   await page.reload();
@@ -1427,7 +1438,7 @@ test('conservative PE names the five-year growth rule and lists both unmet condi
   await openFold(section);
   const reasons = section.getByRole('listitem');
   await expect(reasons.filter({ hasText: '長期穩定（至少 10 年）' })).toContainText('年度 EPS 年數不足（5 年，至少 10 年）');
-  await expect(reasons.filter({ hasText: '近 5 年 EPS 逐年成長' })).toContainText('2023-12-31 EPS 未高於前一年（7 → 7）');
+  await expect(reasons.filter({ hasText: '近 5 年 EPS 逐年成長' })).toContainText('2023/12/31 EPS 未高於前一年（7.00 → 7.00）');
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 });
 
@@ -1458,10 +1469,10 @@ test('AI conservative PE keeps a source-linked unquantified narrative when the e
   await expect(panel).not.toContainText('假設盈餘損失');
   await expect(panel).not.toContainText('情境本益比');
   await panel.getByText('可核對的量化來源', { exact: true }).click();
-  const link = panel.getByRole('link', { name: '2025-12-31 官方申報文件' });
+  const link = panel.getByRole('link', { name: '2025/12/31 官方申報文件' });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute('href', filingUrl);
-  await expect(panel).toContainText('公布日 2026-02-05');
+  await expect(panel).toContainText('公布日 2026/02/05');
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 });
 
@@ -1509,14 +1520,15 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
   await openFold(card);
   const panel = card.getByRole('region', { name: '市場擔憂情境' });
   const close = yahooChart('AAPL', '1d').chart.result[0]!.meta.regularMarketPrice;
-  await expect(panel).toContainText(`情境本益比 ${(close / 7).toFixed(2)} 倍`);
-  await expect(panel).toContainText('基期 EPS USD 10.0000（年度，2025-12-31）');
+  await expect(panel).toContainText(`情境本益比 ${(close / 7).toFixed(1)} 倍`);
+  await expect(panel).toContainText('估計 EPS 7.00');
+  await expect(panel).toContainText('基期 EPS USD 10.00（年度，2025/12/31）');
   await expect(panel).toContainText('假設盈餘損失 30.0%');
   await expect(panel).toContainText('依測試財報的 分部資料 與公開新聞標題，盈餘減損比例 假設為三成。');
   await expect(panel).not.toContainText(/segments|affectedEarningsRatio/);
-  await expect(panel).toContainText('AI 分析 2026-11-27 · 分析模型：gemini-4-hydrogen（gemini-hydrogen）');
+  await expect(panel).toContainText('AI 分析 2026/11/27 · 分析模型：gemini-4-hydrogen（gemini-hydrogen）');
   await panel.getByText('財報分部營業利益', { exact: true }).click();
-  await expect(panel.getByRole('link', { name: '2025-12-31 財報' })).toHaveAttribute('href', report.segment.url);
+  await expect(panel.getByRole('link', { name: '2025/12/31 財報' })).toHaveAttribute('href', report.segment.url);
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   if (info.project.name.includes('webkit') && process.env.ATLAS_CONSERVATIVE_PE_AI_SCREENSHOT === '1') {
     await card.getByRole('heading', { name: '方法二：市場擔憂情境' }).evaluate(element => element.scrollIntoView({ block: 'start' }));
@@ -1533,8 +1545,8 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
   await page.reload();
   await openFold(card);
   // 9 days is within the 37-day frontend grace period.
-  await expect(panel).toContainText(`情境本益比 ${(close / 7).toFixed(2)} 倍`);
-  await expect(panel).toContainText('AI 分析 2026-11-18');
+  await expect(panel).toContainText(`情境本益比 ${(close / 7).toFixed(1)} 倍`);
+  await expect(panel).toContainText('AI 分析 2026/11/18');
   data = { ...report, generatedAt: '2026-10-21T00:00:00Z', news: [{ ...report.news[0]!, date: '2026-10-20' }] };
   await page.reload();
   await openFold(card);
@@ -1583,7 +1595,7 @@ test('stock digest ignores legacy reversals on listed and OTC Taiwan financial p
   } }));
   const banner = page.getByRole('region', { name: '近期異動摘要' });
   await page.goto('./?page=financials&symbol=2382.TW');
-  await expect(banner.locator('li')).toHaveText(['2026-11-27 · 2026Q3 營益率 7.0% → 11.0%（+4.0pp）']);
+  await expect(banner.locator('li')).toHaveText(['2026/11/27 · 2026Q3 營益率 7.0% → 11.0%（+4.0 個百分點）']);
   const response = page.waitForResponse(r => r.url().endsWith('/stock-digest.json'));
   await page.goto('./?page=financials&symbol=3105.TWO');
   await response;
@@ -1658,14 +1670,15 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
   await expect(scenario).toContainText('假設盈餘損失 20.0%');
   await expect(scenario.getByText('新聞來源（標題')).toHaveCount(0);
   await scenario.getByText('財報分部營業利益', { exact: true }).click();
-  const legacyFiling = scenario.getByRole('link', { name: '2025-12-31 財報' });
+  const legacyFiling = scenario.getByRole('link', { name: '2025/12/31 財報' });
   await expect(legacyFiling).toBeVisible();
   await expect(legacyFiling).toHaveAttribute('href', segment.url);
   const stress = card.locator('[aria-label="機械壓力測試"]');
   await expect(stress).toContainText('機械壓力測試（非 AI、非預測）：最大部門利潤減少 30%');
   const close = yahooChart('AAPL', '1d').chart.result[0]!.meta.regularMarketPrice;
-  await expect(stress).toContainText(`壓力本益比 ${(close / 8.8).toLocaleString('zh-TW', { maximumFractionDigits: 4 })} 倍`);
-  await expect(stress.getByRole('link', { name: 'Hardware（40%）' })).toBeVisible();
+  await expect(stress).toContainText(`壓力本益比 ${(close / 8.8).toFixed(1)} 倍`);
+  await expect(stress).toContainText('EPS 8.80');
+  await expect(stress.getByRole('link', { name: 'Hardware（40.0%）' })).toBeVisible();
   await expect(scenario.locator('[aria-label="機械壓力測試"]')).toHaveCount(0);
   expect(stressRequests).toBe(1);
   report = { ...valid, promptVersion: 2, scenarioEps: 7, affectedEarningsRatio: 0.3 };

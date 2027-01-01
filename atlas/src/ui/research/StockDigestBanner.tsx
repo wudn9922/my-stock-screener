@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { formatCalendarDates } from '../format';
 import { digestText, fetchStockDigest, visibleDigest, type StockDigest } from '../../report/stockDigest';
 
 export function StockDigestBanner({ symbol }: { symbol: string }) {
@@ -18,7 +19,7 @@ export function StockDigestBanner({ symbol }: { symbol: string }) {
   return <section className="console-card" aria-label="近期異動摘要">
     <b>近期異動摘要</b>
     <ul style={{ margin: '6px 0 0', paddingInlineStart: '20px', overflowWrap: 'anywhere' }}>
-      {rows.map((row, i) => <li key={i}><time dateTime={row.date}>{row.date}</time> · {digestText(row)}</li>)}
+      {rows.map((row, i) => <li key={i}><time dateTime={row.date}>{formatCalendarDates(row.date)}</time> · {formatCalendarDates(digestText(row))}</li>)}
     </ul>
   </section>;
 }

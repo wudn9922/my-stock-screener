@@ -26,7 +26,7 @@ export function QuarterStrip({ history, quarterly, gaps }: { history: FinancialH
     <section className="fin-quarter" aria-labelledby="fin-quarter-title">
       <div className="fin-quarter-head">
         <h2 id="fin-quarter-title">當季財報</h2>
-        {strip.period && <span className="fin-quarter-period">{strip.period}</span>}
+        {strip.period && <span className="fin-quarter-period">{strip.period} · 變動較去年同季</span>}
       </div>
       {strip.index === null ? (
         <p className="fin-empty">{gaps?.frequency ? `${gaps.frequency}。` : history.quarterly.end.length ? '這檔股票沒有可用的季度主要數字。' : '這檔股票沒有季度財報。'}</p>

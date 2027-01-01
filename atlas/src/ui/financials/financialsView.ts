@@ -235,26 +235,26 @@ export function changeCellText(change: ChangeResult | null): ChipText {
   if (!change) return { text: '—', tone: 'flat' };
   if (change.label) return signText(change.label);
   if (change.value === null) return { text: '—', tone: 'flat' };
-  return { text: signed(change.value, 1, change.mode === 'diff' ? ' 百分點' : '%'), tone: toneClass(change.value) };
+  return { text: signed(change.value, 1, change.mode === 'diff' ? ' 個百分點' : '%'), tone: toneClass(change.value) };
 }
 
-/** 「年增 +12.3%」 for money and EPS, 「年增 +1.3 百分點」 for margins; 轉盈 / 續虧 / 轉虧 when the base sign flips. */
+/** 「年增 +12.3%」 for money and EPS, 「年增 +1.3 個百分點」 for margins; 轉盈 / 續虧 / 轉虧 when the base sign flips. */
 export function keyChangeText(change: ChangeResult | null): ChipText {
   if (!change) return { text: '年增 —', tone: 'flat' };
   if (change.value === null && change.label) return signText(change.label);
   if (change.value === null) return { text: '年增 —', tone: 'flat' };
   const tone = toneClass(change.value);
-  if (change.mode === 'diff') return { text: `年增 ${signed(change.value, 1, ' 百分點')}`, tone };
+  if (change.mode === 'diff') return { text: `年增 ${signed(change.value, 1, ' 個百分點')}`, tone };
   if (change.label === '轉虧') return { text: `轉虧 ${signed(change.value, 1, '%')}`, tone };
   return { text: `年增 ${signed(change.value, 1, '%')}`, tone };
 }
 
 // ------------------------------------------------------------------ latest quarter strip and fold summaries
 
-/** Strip-sized 年增 text: 「年增 +12.3%」, margins 「年增 +1.3pp」 (short enough for a phone cell). */
+/** The strip head names the year-over-year comparison, so narrow margin cells can omit that repeated prefix. */
 export function stripChangeText(change: ChangeResult | null): ChipText {
   if (!change || change.value === null) return keyChangeText(change);
-  if (change.mode === 'diff') return { text: `年增 ${signed(change.value, 1, 'pp')}`, tone: toneOf(change.value) };
+  if (change.mode === 'diff') return { text: signed(change.value, 1, ' 個百分點'), tone: toneOf(change.value) };
   return keyChangeText(change);
 }
 
@@ -268,7 +268,7 @@ export interface StripCell {
   value: string;
   /** Unit (「美元」「億美元」「%」); empty when there is no value. Shown after the label, or after the value for %. */
   unit: string;
-  /** 「年增 +12.3%」, 「年增 +1.3 百分點」, 「轉盈」… or 「年增 —」. Same-quarter comparison, actual values only. */
+  /** 「年增 +12.3%」, 「年增 +1.3 個百分點」, 「轉盈」… or 「年增 —」. Same-quarter comparison, actual values only. */
   change: ChipText;
   /** Why the value is missing (tooltip). */
   reason: string | null;
@@ -494,12 +494,12 @@ const signed = (value: number, digits: number, suffix: string) => `${value > 0 ?
 const toneOf = (value: number | null): ChipText['tone'] =>
   value === null || Math.abs(value) < 1e-9 ? 'flat' : value > 0 ? 'up' : 'down';
 
-/** 「YoY +2.1%」, 「YoY +1.3pp」, 「轉盈」… */
+/** 「YoY +2.1%」, 「YoY +1.3 個百分點」, 「轉盈」… */
 export function yoyText(change: ChangeResult | null, unit: MetricUnit): ChipText {
   if (!change) return { text: 'YoY —', tone: 'flat' };
   if (change.value === null && change.label) return signText(change.label);
   if (change.value === null) return { text: 'YoY —', tone: 'flat' };
-  const suffix = change.mode === 'growth' ? '%' : unit === 'pct' ? 'pp' : unit === 'times' ? '倍' : '';
+  const suffix = change.mode === 'growth' ? '%' : unit === 'pct' ? ' 個百分點' : unit === 'times' ? '倍' : '';
   const text = `YoY ${signed(change.value, unit === 'times' ? 2 : 1, suffix)}`;
   return { text: change.label === '轉虧' ? `轉虧 ${text.slice(4)}` : text, tone: toneOf(change.value) };
 }
