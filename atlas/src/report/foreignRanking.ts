@@ -55,7 +55,10 @@ export const MIN_TURNOVER_TW = 20_000_000;
  * buying or whether the price rises, so no wording may promise either.
  */
 export const FOREIGN_STEADY_LABEL = '外資 13 週持續買進';
-const STEADY_MIN_POINTS = 1.5;
+/** Smallest gain in percentage points a reader can ask for; 3 keeps fewer stocks, bought more heavily. */
+export const FOREIGN_MIN_POINTS = [1.5, 3] as const;
+export type ForeignMinPoints = typeof FOREIGN_MIN_POINTS[number];
+export const foreignBuyingLabel = (points: ForeignMinPoints) => points === 1.5 ? FOREIGN_STEADY_LABEL : `${FOREIGN_STEADY_LABEL} ≥${points} 點`;
 /** Falls took back at most a quarter of the rises. */
 const STEADY_MIN_PURITY = 0.6;
 /** Still buying: the latest 4 of the 13 weeks hold at least this part of the gain. */
@@ -65,11 +68,11 @@ const foreignStock = (file: ForeignRankingFile | null | undefined, symbol: strin
   file && Object.hasOwn(file.stocks, symbol) ? file.stocks[symbol]! : null;
 
 /** null: this stock has no 13 weeks of holdings to judge. */
-export function foreignSteadyStatus(file: ForeignRankingFile | null | undefined, item: GroupItem): boolean | null {
+export function foreignSteadyStatus(file: ForeignRankingFile | null | undefined, item: GroupItem, minPoints: ForeignMinPoints = 1.5): boolean | null {
   const buying = foreignStock(file, item.symbol)?.buying;
   if (!buying) return null;
   const [points, purity, recent] = buying;
-  return points >= STEADY_MIN_POINTS && purity >= STEADY_MIN_PURITY && recent >= points * STEADY_MIN_RECENT && (item.metrics?.turnover20 ?? 0) >= MIN_TURNOVER_TW;
+  return points >= minPoints && purity >= STEADY_MIN_PURITY && recent >= points * STEADY_MIN_RECENT && (item.metrics?.turnover20 ?? 0) >= MIN_TURNOVER_TW;
 }
 
 export const canFilterForeignSteady = (file: ForeignRankingFile) => Object.values(file.stocks).some(({ buying }) => buying);
