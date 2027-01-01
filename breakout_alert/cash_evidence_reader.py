@@ -34,7 +34,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def read_bundle(*, us=False):
     # No ticker, account, private data, auth or arbitrary URL. Do not probe
-    # alternate hosts on refusal and never read unaudited Yahoo corporate actions.
+    # alternate hosts on refusal and keep this reader independent from the Yahoo feed.
     with build_opener(NoRedirect()).open(Request(RECENT.replace("tw-recent.json", "us.json") if us else RECENT), timeout=2) as r:
         b = r.read(LIMIT + 1)
         if not b or len(b) > LIMIT:
@@ -248,7 +248,7 @@ class PublicCashReader:
         self.us_doc, self.us_index, self.us_after = None, {}, 0.0
 
     def read_us(self, ticker, now, first, *, frame=None):
-        """SEC pilot only. No per-symbol requests or evidence of zero from silence."""
+        """SEC cross-check only. No per-symbol requests or evidence of zero from silence."""
         if not us_cash.US_SYMBOL.fullmatch(ticker):
             return None
         session = now.astimezone(us_cash.NY).date()

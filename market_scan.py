@@ -247,6 +247,8 @@ def collect_market_frames(tickers):
                             max_attempts=3
                         )
                     )
+                    if not df.empty and not ticker.endswith((".TW", ".TWO")):
+                        _register_scan_history(df, [ticker])
 
                 if df.empty:
                     print(
@@ -403,6 +405,8 @@ def collect_market_frames(tickers):
                     )
 
                     if not retry_data.empty:
+                        if not ticker.endswith((".TW", ".TWO")):
+                            _register_scan_history(retry_data, [ticker])
                         today_data = retry_data
 
                 if today_data.empty:
@@ -532,7 +536,7 @@ def _market_scan_report(
 
             # The chart continues to receive the original bars and raw MA20.
             # Only entry decisions use the same point-in-time units as report_metrics.
-            analysis, _ = metric_frame(df, ticker, "TW" if is_tw_stock else "US", cash_ledger)
+            analysis, cash_status = metric_frame(df, ticker, "TW" if is_tw_stock else "US", cash_ledger)
             decision_close = analysis["Close"]
             ma20_value = (df["MA20"].iloc[-1] if analysis is df else
                           decision_close.rolling(window=20, min_periods=20).mean().iloc[-1])
@@ -592,6 +596,7 @@ def _market_scan_report(
                         latest_volume
                     ),
                     "ma_list": [20],
+                    **({"cashDecision": cash_status} if not is_tw_stock and cash_status else {}),
                     "chart_data": chart_data
                 }
             )
