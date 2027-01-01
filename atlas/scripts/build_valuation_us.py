@@ -450,6 +450,30 @@ def foreign_filed_annual(document, record, quote, rates):
                                    "period": row.end, "reportedPerListedShare": stamp["value"]}}
 
 
+def annual_gap_valuation_inputs(document, record, quote, rates):
+    """Do not let a historical blank-fill alone withdraw an existing usable P/E. Reapply the
+    original decision with the newly filled cells masked when their currency/valuation basis
+    is unusable. Old safety gates, independently confirmed losses/actions and TTM are untouched."""
+    if not document or not document.get("foreignReporter") or (finite_number(record.get("epsAnnual")) or 0) <= 0:
+        return document
+    row = us_annual_pe.latest(document, quote.get("priceDate") or record.get("asOf"))
+    stamp = ((row.at("filedEps") or {}).get("epsDiluted") or {}) if row else {}
+    if stamp.get("rule") != "annual-diluted-gap-v1":
+        return document
+    decision = foreign_filed_annual(document, record, quote, rates)
+    if decision is not None and (decision.get("epsAnnual") or (decision.get("annualAssessment") or {}).get("status") == "loss"):
+        return document
+    section = document["annual"]
+    stamps = section["filedEps"]
+    filled = {i for i, rec in enumerate(stamps) if ((rec or {}).get("epsDiluted") or {}).get("rule") ==
+              "annual-diluted-gap-v1"}
+    values = dict(section["values"], epsDiluted=[None if i in filled else v
+                                                for i, v in enumerate(section["values"]["epsDiluted"])])
+    old = [({k: v for k, v in r.items() if k != "epsDiluted"} or None) if i in filled else r
+           for i, r in enumerate(stamps)]
+    return {**document, "annual": {**section, "values": values, "filedEps": old}}
+
+
 def apply_newer_annuals(items, quotes, financials_dir, rates=None):
     """Annual EPS from the site's own financials where newer_annual has one, in place. → symbols no longer on
     Yahoo's figure since this run."""
@@ -461,6 +485,7 @@ def apply_newer_annuals(items, quotes, financials_dir, rates=None):
         seed = old_decision.get("input") or {}
         original = {**record, **seed}
         quote = quotes.get(symbol) or {}
+        document = annual_gap_valuation_inputs(document, record, quote, rates or {"USD": 1})
         annual = newer_annual(original, quote, document)
         decision = foreign_filed_annual(document, record, quote, rates or {"USD": 1}) or us_annual_pe.review(
             original | {"annualAssessment": old_decision}, quote, document, annual, ratios.get("ratios", {}).get(symbol))

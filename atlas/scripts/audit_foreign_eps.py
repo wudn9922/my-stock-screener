@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 import build_growth
 import build_valuation_us as valuation
 import foreign_filed_eps as eps
+from foreign_annual_eps_gaps import RULE as ANNUAL_GAP_RULE
 from foreign_eps_receipts import CONTRACTS
 
 
@@ -54,7 +55,8 @@ def run(report, day, archive=None, covers=None, valuation_file=None, universe_fi
                 pass
         seen = store.get(str(int(cik)), {}).get("foreignEps", {}) if cik else {}
         terms = {acc: recs[key] for acc, recs in seen.items() if key in recs}
-        updated, why = eps.review(d, facts, cik or "", terms, day)
+        annual_holds = {}
+        updated, why = eps.review(d, facts, cik or "", terms, day, annual_holds=annual_holds)
         after = updated or d
         again, _ = eps.review(after, facts, cik or "", terms, day)
         if again:
@@ -65,6 +67,9 @@ def run(report, day, archive=None, covers=None, valuation_file=None, universe_fi
         new = after.get("adrRatio", {})
         changes = [r for r in after.get("quality", {}).get("revisions", ()) if r.get("kind") == eps.KIND
                    and r not in d.get("quality", {}).get("revisions", ())]
+        gap_only = [r for r in changes if (r.get("filedEps") or {}).get("rule") == ANNUAL_GAP_RULE]
+        totals["annualGapRuleFilled"] += len(gap_only)
+        totals["annualGapRuleIssuers"] += int(bool(gap_only))
         if changes:
             totals["correctedIssuers"] += 1
             totals["correctedCells"] += len(changes)
@@ -77,7 +82,7 @@ def run(report, day, archive=None, covers=None, valuation_file=None, universe_fi
         reasons.update(why.keys())
         entries.append({"symbol": key, "ratioBefore": old.get("epsFactor"), "ratioAfter": new.get("epsFactor"),
                         "proof": src or next((eps.original(cik, k) for k in terms), None),
-                        "held": dict(why), "annualEpsBlankBefore": missing,
+                        "held": dict(why), "annualEpsHoldsByEnd": annual_holds, "annualEpsBlankBefore": missing,
                         "annualEpsBlankAfter": sum(v is None for v in after_col), "changes": changes})
         original, quote = valuations.get(key, {}), quotes.get(key, {})
         decision = valuation.foreign_filed_annual(after, original, quote, {"USD": 1., **(fx or {})})
@@ -101,7 +106,8 @@ def main():
     p.add_argument("--report", type=Path, default=ROOT / "docs/report")
     p.add_argument("--as-of", required=True, type=date.fromisoformat)
     p.add_argument("--archive", type=Path, help="Existing SEC_FACTS_ARCHIVE standard companyfacts.zip (no download)")
-    p.add_argument("--covers", type=Path)
+    p.add_argument("--covers", type=Path, default=ROOT / ".cache/us-cap-covers.json",
+                   help="Existing SEC cover receipts (optional; never fetched)")
     p.add_argument("--valuation", type=Path)
     p.add_argument("--universe", type=Path)
     p.add_argument("--fx", type=Path, help="Optional observation, units of reporting currency per USD.")

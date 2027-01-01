@@ -6,6 +6,7 @@ from fractions import Fraction
 from math import isfinite
 
 import foreign_eps_receipts as evidence
+from foreign_annual_eps_gaps import gap_fill, receipt_still_on_basis
 
 KIND = "foreign-filed-eps"
 NAMES = ("epsBasic", "epsDiluted")
@@ -83,6 +84,8 @@ def protect(document, previous=None):
     # Repair the parent numerator first, then test the per-share receipt on that income.
     for kind, end, field in sorted(records, key=lambda k: (k[0], k[1], k[2] != "netIncome", k[2])):
         r = records[kind, end, field]
+        if not receipt_still_on_basis(document, r.get("filedEps") or {}):
+            continue
         section = document.get(kind) or {}
         if field not in (*NAMES, "netIncome") or end not in (section.get("end") or ()):
             continue
@@ -230,7 +233,7 @@ def bank_interims(document, cik):
         tags[i] = {"standard": "jp-gaap", "source": url(cik, acc, exhibit)} if matched else {"standard": "unconfirmed"}
 
 
-def review(document, facts, cik, covers, today):
+def review_originals(document, facts, cik, covers, today):
     """(new document or None, reasons). No hold guesses a ratio or alters a financial cell."""
     reasons = Counter()
     if document.get("market") != "US" or document.get("foreignReporter") is not True:
@@ -367,3 +370,14 @@ def review(document, facts, cik, covers, today):
                 copied["adrRatio"] = ratio
                 done[0]["oldAdrRatio"], done[0]["newAdrRatio"] = old, ratio
     return copied, reasons
+
+def review(document, facts, cik, covers, today, *, annual_holds=None):
+    """Reconcile the original receipts first, then fill *only* independently proven annual gaps."""
+    updated, reasons = review_originals(document, facts, cik, covers, today)
+    if document.get("market") != "US" or document.get("foreignReporter") is not True:
+        return updated, reasons
+    filled, held = gap_fill(updated or document, facts, cik, covers, today, TAGS)
+    if annual_holds is not None:
+        annual_holds.update(held)
+    reasons.update(held.values())
+    return filled or updated, reasons
