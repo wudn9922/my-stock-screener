@@ -44,6 +44,8 @@ function InstitutionData({ symbol }: { symbol: string }) {
   const last = data.rows.at(-1),
     summary = data.summary[role],
     cost = data.costs[role][window];
+  const day = last?.date ?? data.asOf;
+  const dayLabel = day ? formatCalendarDates(day).slice(5) : "當日";
   return (
     <>
       <Provenance data={data} formatDates={formatCalendarDates} />
@@ -64,14 +66,14 @@ function InstitutionData({ symbol }: { symbol: string }) {
         </label>
       </div>
       <dl className="research-stats">
-        <Stat label="資料日買進" value={amount(last?.[role].buy)} />
-        <Stat label="資料日賣出" value={amount(last?.[role].sell)} />
+        <Stat label={`${dayLabel} 買進`} value={amount(last?.[role].buy)} />
+        <Stat label={`${dayLabel} 賣出`} value={amount(last?.[role].sell)} />
         {[1, 5, 10, 20, 60].map((w) => {
           const v = summary.windows[w];
           return (
             <Stat
               key={w}
-              label={`${w === 1 ? "資料日" : `近 ${w} 日`}買賣超`}
+              label={w === 1 ? `${dayLabel} 買賣超` : `近 ${w} 日買賣超`}
               value={amount(v?.net)}
               note={`${v?.observations ?? 0}/${w} 筆${v?.complete ? "" : " · 歷史不足"}`}
             />
@@ -155,7 +157,7 @@ function InstitutionData({ symbol }: { symbol: string }) {
             <Stat
               label="最新收盤距參考價"
               value={pct(cost.distancePct)}
-              note={`價格日 ${cost.currentAsOf ?? "未提供"} · ${num(cost.currentClose)} TWD`}
+              note={`價格日 ${formatCalendarDates(cost.currentAsOf ?? "未提供")} · ${num(cost.currentClose)} TWD`}
             />
             <Stat
               label="有效／正買超日"

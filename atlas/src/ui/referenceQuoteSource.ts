@@ -13,7 +13,7 @@ export function referenceQuoteSource(symbol: string, tf: Timeframe, result: BarR
   const basis = { 'split-adjusted': '分割已調整', unadjusted: '未調整', unknown: '調整方式未知' };
   const time = (s: number) => new Date(s * 1000).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
   return [label.text, result.source, 'TWD', result.session === 'regular' ? '一般交易時段' : '含盤前盤後',
-    label.badge, { fresh: '本次取得', stale: '舊資料', cached: '快取' }[cache], basis[result.priceBasis ?? 'unknown'],
+    label.badge, { fresh: '本次取得', stale: '舊資料', cached: '較早取得' }[cache], basis[result.priceBasis ?? 'unknown'],
     '取得 ' + (result.asOf ? time(result.asOf) : '—'), '最後 K 棒 ' + time(tail.time),
     result.sessionCloseObservations?.length ? `${result.sessionCloseObservations.length} 筆收盤競價觀測點（瞬時樣本）` : null,
     chartVolumeScope(result, symbol, tail.time)].filter(Boolean).join(' · ');

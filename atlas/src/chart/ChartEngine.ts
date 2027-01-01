@@ -727,7 +727,7 @@ export class ChartEngine {
     const stateText = state === 'simulated' ? '模擬' : state === 'live' ? '即時' : '延遲';
     const twInterval = isTaiwanNativeInterval(market, this.timeframe);
     const foreignDay = this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, result.bars.at(-1)?.time) : null;
-    const cacheText = { fresh: twInterval || foreignDay ? '本次取得' : '最新', cached: '快取', stale: '舊資料' }[result.sourceStale ? 'stale' : result.cacheStatus ?? 'fresh'];
+    const cacheText = { fresh: twInterval || foreignDay ? '本次取得' : '最新', cached: '較早取得', stale: '舊資料' }[result.sourceStale ? 'stale' : result.cacheStatus ?? 'fresh'];
     const basisText = { 'split-adjusted': '分割已調整', unadjusted: '未調整', unknown: '調整方式未知' }[result.priceBasis ?? 'unknown'];
     const intraday = !['1D', '1W', '1M'].includes(this.timeframe);
     const time = (seconds: number) => new Date(seconds * 1000).toLocaleString('zh-TW', { hour12: false, timeZone: 'Asia/Taipei' }) + (twInterval ? ' 台北' : '');

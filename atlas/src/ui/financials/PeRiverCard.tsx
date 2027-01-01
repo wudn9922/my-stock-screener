@@ -194,7 +194,7 @@ export function PeRiverPanel({
           <div>
             <dt>資料日</dt>
             <dd>
-              {priceDate}（週 K 收盤，已還原分割、未還原股利）{load.status === 'ok' && load.stale ? '，快取資料可能不是最新' : ''}
+              {priceDate}（週 K 收盤，已還原分割、未還原股利）{load.status === 'ok' && load.stale ? '，較早取得的資料可能不是最新' : ''}
             </dd>
           </div>
           <div>
