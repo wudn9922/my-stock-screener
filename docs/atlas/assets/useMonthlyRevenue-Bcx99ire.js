@@ -1,0 +1,1 @@
+import{r as i,c9 as s,ca as l}from"./index-DcDuzBYl.js";const f={good:"歷史品質佳",partial:"部分缺漏",limited:"資料有限"};function d(e,t=0,o){const[r,n]=i.useState();return i.useEffect(()=>{if(!e)return;let a=!0;return(o?s(o):l()).then(u=>{a&&n({attempt:t,file:u})}),()=>{a=!1}},[e,t,o]),e&&r?.attempt===t?r.file:void 0}export{f as L,d as u};

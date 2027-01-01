@@ -1,0 +1,23 @@
+{
+  "sources": {
+    "Barron's": {
+      "failStreak": 5,
+      "failureCode": "archive-too-old",
+      "file": "docs/news/barrons-20261223-204b024739e3.jpg",
+      "lastFailure": "2027-01-01T09:33:17.076605+00:00",
+      "sentAt": "2026-12-23T09:40:15.399753+00:00",
+      "sha256": "204b024739e370c81287ddf99d7a398111f8c73d6eb82a125a8c2297966eb779",
+      "snapshot": "2026-12-22T01:09:20+00:00"
+    },
+    "WSJ": {
+      "failStreak": 2,
+      "failureCode": "archive-too-old",
+      "file": "docs/news/wsj-20261230-50fd2336f81f.jpg",
+      "lastFailure": "2027-01-01T09:33:17.076605+00:00",
+      "sentAt": "2026-12-30T09:36:29.623869+00:00",
+      "sha256": "50fd2336f81f766508b50327b76e242a89c6136c889357d0859e9af18cd81d67",
+      "snapshot": "2026-12-29T12:33:30+00:00"
+    }
+  },
+  "version": 1
+}

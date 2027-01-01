@@ -1,0 +1,1 @@
+import{j as n}from"./index-CCLobdnt.js";function e({children:a,label:i="說明",className:s=""}){return n.jsxs("details",{className:`fin-explanation ${s}`.trim(),children:[n.jsx("summary",{children:i}),n.jsx("div",{className:"fin-explanation-content",children:a})]})}export{e as F};

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "source": "Yahoo Finance US trending · LINE 財經報告",
+  "fetchedAt": "2027-01-01T09:33:31.117044+00:00",
+  "sentAt": "2027-01-01T09:33:31.918003+00:00",
+  "symbols": [
+    "WNW",
+    "NIO",
+    "SLS",
+    "BRK-B",
+    "KO"
+  ]
+}
