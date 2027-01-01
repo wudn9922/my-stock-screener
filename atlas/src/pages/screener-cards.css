@@ -99,7 +99,7 @@
   .screener-card-data .row-pe { flex: 0 0 58px; }
   /* Four explicit lines, not four anonymous inline boxes: WebKit's inline font
      struts can exceed a unitless leading value on iPhone. The card stays 96px. */
-  .screener-card-data .row-pe:has(.pe-other-basis) {
+  .screener-card-data .row-pe:has(.pe-other-basis, .row-profit-warning) {
     display: grid;
     grid-template-rows: 10px 14px 10px 10px;
     align-items: stretch;
@@ -107,7 +107,7 @@
     row-gap: 0;
     line-height: 14px;
   }
-  .screener-card-data .row-pe:has(.pe-other-basis) small { line-height: 10px; }
+  .screener-card-data .row-pe:has(.pe-other-basis, .row-profit-warning) small { line-height: 10px; }
   .screener-card-data .row-ma-bar .ma-bar-value { font-size: 11px; text-align: right; width: 100%; }
   .screener-card-data .row-mas.has-metrics > :is(.growth-pill, .metric-pill) { flex: 1 1 0; text-align: right; }
   .screener-body .screener-card-data .row-mas {
@@ -183,4 +183,19 @@
     grid-template-rows: 46px 48px 22px;
   }
   .screener-body[data-hot] .row-hot { grid-row: 3; padding-right: 8px; }
+}
+
+/* The name still navigates to the stock; a separate tap opens the evidence. */
+.screener-body .row-profit-warning {
+  z-index: 2;
+  position: relative;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1;
+  text-decoration: underline dotted;
+  cursor: pointer;
 }

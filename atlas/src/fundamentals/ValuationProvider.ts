@@ -7,7 +7,16 @@ import { normalizeSymbol } from '../market-data/MarketDataProvider';
  * `${BASE_URL}valuation/us.json` (scripts/build_valuation_us.py, Yahoo Finance) and
  * `${BASE_URL}valuation/tw.json` (scripts/build-valuation.mjs, TWSE / TPEx official daily P/E).
  */
+const period = z.string().regex(/^\d{4}Q[1-4]$/);
+const percent = z.number().finite().nonnegative();
+const profitQualitySchema = z.object({
+  nonOp: z.object({ period, percent }).optional(),
+  margin: z.object({ period, percent, baseYear: z.number().int(), basePercent: percent }).optional(),
+}).refine(q => !!q.nonOp || !!q.margin);
+export type ProfitQuality = z.infer<typeof profitQualitySchema>;
+
 export interface Valuation {
+  profitQuality?: ProfitQuality;
   /** Present only in new Taiwan files: use the producer's TTM decision, even when it kept the exchange multiple. */
   twTtmBasis?: 'published-v1';
   symbol: string;
@@ -96,6 +105,7 @@ export function summarizeValuation(valuation: Valuation, price: number | null | 
 
 const nullableNumber = z.number().finite().nullable().optional();
 const recordSchema = z.object({
+  profitQuality: profitQualitySchema.optional().catch(undefined),
   epsTtm: nullableNumber,
   ttmSign: usTtmSignSchema.optional(),
   epsAnnual: nullableNumber,
@@ -182,6 +192,7 @@ export class ValuationProvider {
       symbol,
       market,
       ...(market === 'TW' && file.twTtmBasis ? { twTtmBasis: file.twTtmBasis } : {}),
+      ...(record.profitQuality ? { profitQuality: record.profitQuality } : {}),
       epsTtm: record.epsTtm ?? null,
       ...(market === 'US' && record.ttmSign ? { ttmSign: record.ttmSign } : {}),
       epsAnnual: record.epsAnnual ?? null,

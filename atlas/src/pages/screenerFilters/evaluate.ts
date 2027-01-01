@@ -90,6 +90,10 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
       tests.push(item => (volatilityValue(item, filter) ?? Infinity) <= bound);
   }
   // An unavailable P/E source must never turn an applied numeric condition into an unfiltered list.
+  if (state.excludeHighNonOp) {
+    if (!context.pe) return [];
+    tests.push(item => !context.pe?.[item.symbol]?.profitQuality?.nonOp);
+  }
   if (state.pe) tests.push(item => item.status !== 'failed' && inRange(screenerPeValue(context.pe?.[item.symbol]), state.pe!));
   // Same rule as P/E: a missing river file or a stock without a current river position is excluded, never kept.
   if (state.per) tests.push(item => item.status !== 'failed' && inRange(peRiverPercentile(context.peRiver, item.symbol), state.per!));

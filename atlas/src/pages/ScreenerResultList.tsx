@@ -132,9 +132,9 @@ export function ScreenerResultList({columns,
             : '已套用的財報成長條件尚未驗證；請等待資料、重試或移除條件。不會顯示未經篩選的結果。'}
           onRetry={growth !== undefined ? () => setGrowthAttempt(attempt => attempt + 1) : undefined}
         />
-      ) : filters.pe && peFigures === undefined ? (
+      ) : (filters.pe || filters.excludeHighNonOp) && peFigures === undefined ? (
         <PageState kind="loading" title="載入本益比資料…" />
-      ) : filters.pe && peFigures === null ? (
+      ) : (filters.pe || filters.excludeHighNonOp) && peFigures === null ? (
         <PageState kind="error" title="本益比資料尚未產生或暫時無法取得" message="請重新載入，或移除本益比條件；不會顯示未經篩選的結果。" onRetry={retryPe} />
       ) : filters.per && peRiver === undefined ? (
         <PageState kind="loading" title="載入本益比河流資料…" />

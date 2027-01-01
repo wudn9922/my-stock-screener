@@ -1,3 +1,4 @@
+import { profitQualityText } from '../fundamentals/peFigures';
 import { useTabletLayout } from '../ui/useCompactLayout';
 import { afterChartInteraction } from '../chart/afterInteraction';
 import { isKnownFund } from '../market-data/fundIdentity';
@@ -1679,6 +1680,7 @@ export function App({
   const annualPeLabel = fiscalYear == null ? '年度本益比'
     : <span title={`上個完整年度（FY${fiscalYear}）本益比`}><span className="ws-pe-basis-full">上個完整年度（FY{fiscalYear}）</span><span className="ws-pe-basis-short">FY{fiscalYear}</span></span>;
   const annualPeHelp = fiscalYear == null ? '本益比（年度 EPS）' : `本益比（上個完整年度 FY${fiscalYear}${peFigures?.annualEpsUsed == null ? '' : `，EPS ${peFigures.annualEpsUsed.toLocaleString('zh-TW', { maximumFractionDigits: 6 })} ${market.currency}`}）`;
+  const profitHint = stockTtmReady && peFigures?.profitQuality ? profitQualityText(peFigures.profitQuality) : null;
   const peTitle = (label: string, value: number | null, ttm = false) =>
     value !== null
       ? `${label} · ${(ttm ? peFigures?.ttmExplanation : peFigures?.annualExplanation) ?? [peFigures?.source, peFigures?.asOf].filter(Boolean).join(' · ')}`
@@ -1907,10 +1909,11 @@ export function App({
                     <dd className={stockTtmReady && peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{stockTtmReady ? formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss) : '—'}</dd>
                   </div>
                 </dl>
-                <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={14} />}>
+                <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" className={profitHint ? 'pe-quality-help' : undefined} trigger={<>{profitHint && <small title={profitHint.info}>{profitHint.label}</small>}<Info size={14} /></>}>
                   {(open) => <>
                     <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
                     <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
+                    {profitHint && <p>{profitHint.info}</p>}
                     {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
                     {open && <FinancialBasisNote key={symbol} symbol={symbol} />}
                   </>}
@@ -1980,10 +1983,11 @@ export function App({
                 <dd className={stockTtmReady && peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{stockTtmReady ? formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss) : '—'}</dd>
               </div>
             </dl>
-            <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={13} />}>
+            <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" className={profitHint ? 'pe-quality-help' : undefined} trigger={<>{profitHint && <small title={profitHint.info}>{profitHint.label}</small>}<Info size={13} /></>}>
               {(open) => <>
                 <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
                 <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
+                {profitHint && <p>{profitHint.info}</p>}
                 {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
                 {open && <FinancialBasisNote key={symbol} symbol={symbol} />}
               </>}

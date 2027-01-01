@@ -101,6 +101,7 @@ export interface FilterState {
   rng?: number | null;
   /** Optional for compatibility with existing saved conditions; null/absent means unrestricted. */
   pe?: FilterRange | null;
+  excludeHighNonOp?: boolean;
   /** P/E river percentile bounds (0–100); optional for saved conditions, null/absent means unrestricted. */
   per?: FilterRange | null;
   eps: GrowthGate | null;
