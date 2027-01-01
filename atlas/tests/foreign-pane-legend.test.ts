@@ -65,11 +65,12 @@ describe('外資副圖圖例', () => {
   it('numbers only its own band on the axis, and never a negative holding', () => {
     const labels = (shown: { min: number; max: number }, holding: boolean, ticks: number[]) =>
       bandAxisFormat([shown], holding).tickmarksFormatter(ticks);
-    expect(labels({ min: 70_000, max: 309_000 }, true, [-200_000, 0, 200_000, 300_000])).toEqual(['', '', '200,000', '300,000']);
-    expect(labels({ min: -4_000, max: 5_000 }, false, [-5_000, 0, 5_000, 10_000, 15_000])).toEqual(['', '0', '5,000', '', '']);
+    expect(labels({ min: 70_000, max: 309_000 }, true, [-200_000, 0, 200_000, 300_000])).toEqual(['', '', '20 萬張', '30 萬張']);
+    expect(labels({ min: -4_000, max: 5_000 }, false, [-5_000, 0, 5_000, 10_000, 15_000])).toEqual(['', '0 張', '5,000 張', '', '']);
     // A short band without a tick of its own keeps the nearest.
-    expect(labels({ min: 1_140, max: 1_158 }, true, [1_000, 1_100, 1_200])).toEqual(['', '1,100', '']);
+    expect(labels({ min: 1_140, max: 1_158 }, true, [1_000, 1_100, 1_200])).toEqual(['', '1,100 張', '']);
     expect(labels(nothingShown(), true, [0, 100])).toEqual(['', '']);
+    expect(labels({ min: 10000, max: 10001 }, true, [10000, 10001])).toEqual(['1 萬張', '1.0001 萬張']);
   });
 });
 
