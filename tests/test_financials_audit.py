@@ -156,7 +156,7 @@ class AuditTests(unittest.TestCase):
                    files={"FUND": {"checkedOn": "2026-12-20", "outcome": "investment-company"}})
         result, lanes = self.run_audit()
         self.assertEqual(lanes["us"]["groups"], {"stuck": 3, "queued": 3, "none": 2, "complete": 1})
-        self.assertEqual(lanes["us"]["stuck"], [["BOTH", audit.US_GAPS["conflict"]], [
+        self.assertEqual(lanes["us"]["stuck"], [["BOTH", audit.US_GAPS["conflict"] + " · 差 2025-12-31 全年股東權益"], [
             "HELD", audit.US_QUARTERS["anchor-conflict"]], ["BAD", audit.UNREADABLE]])      # by market cap
         self.assertEqual(dict(lanes["us"]["reasons"]["queued"]),
                          {audit.NOT_CHECKED: 1, "季報過期，等系統補": 1, "還沒有檔案，等系統查 SEC": 1})
@@ -164,6 +164,27 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(lanes["foreign"]["groups"], {"stuck": 0, "queued": 2, "none": 0, "complete": 1})
         self.assertEqual(lanes["us"]["total"] + lanes["foreign"]["total"] + result["unquoted"]["US"], 16)
         self.assertEqual({lane["status"] for lane in (lanes["us"], lanes["foreign"])}, {"ok"})
+
+    def test_confirmed_aapl_gap_shows_only_an_exact_still_blank_cell(self):
+        self.files(without(document("AAPL"), "quarterly", "2026-09-30", "epsBasic"))
+        self.universe(["AAPL"])
+        self.index(gaps={"AAPL": {"unproven": ["q:2026-09-30:epsBasic", "a:2025-12-31:epsDiluted"]}})
+        _, lanes = self.run_audit()
+        why = audit.US_GAPS["unproven"]
+        self.assertEqual(lanes["us"]["stuck"], [["AAPL", why + " · 差 2026-09-30 單季基本每股盈餘"]])
+        self.assertEqual(lanes["us"]["reasons"]["stuck"], [[why, 1]])
+        self.files(document("AAPL"))
+        _, lanes = self.run_audit()
+        self.assertEqual(lanes["us"]["stuck"], [])
+
+    def test_whole_missing_column_does_not_invent_an_exact_period(self):
+        doc = document("AAPL")
+        doc["quarterly"]["values"]["epsBasic"] = [None] * len(QUARTERS)
+        self.files(doc)
+        self.universe(["AAPL"])
+        self.index(gaps={"AAPL": {"unproven": ["q:*:epsBasic"]}})
+        _, lanes = self.run_audit()
+        self.assertEqual(lanes["us"]["stuck"], [["AAPL", audit.US_GAPS["unproven"]]])
 
     def test_half_yearly_and_yearly_reporters_miss_no_quarters(self):
         half = abroad("HALF", quarters=["2025-06-30", "2025-12-31", "2026-06-30"])
@@ -201,7 +222,7 @@ class AuditTests(unittest.TestCase):
                     {**season, "1105": ["2026-11-01", "2026Q2", "ok"], "1107": ["2026-12-01", None, "empty"]})
         _, lanes = self.run_audit()
         self.assertEqual(lanes["tw"]["groups"], {"stuck": 1, "queued": 3, "none": 2, "complete": 2})
-        self.assertEqual(lanes["tw"]["stuck"], [["1103", audit.TW["mops-layout"]]])
+        self.assertEqual(lanes["tw"]["stuck"], [["1103.TW", audit.TW["mops-layout"]]])
         self.assertEqual(dict(lanes["tw"]["reasons"]["queued"]), {audit.TW["refetch"]: 2, audit.NOT_CHECKED: 1})
         self.assertEqual(lanes["tw"]["warnings"], [])        # one company's odd row is not a changed layout
 
@@ -292,7 +313,7 @@ class AuditTests(unittest.TestCase):
                     {key[:4]: ["2026-12-01", "2026Q3", "ok"] for key in keys})
         lane = self.run_audit()[1]["tw"]
         self.assertEqual(lane["groups"]["stuck"], 70)
-        self.assertEqual([code for code, _ in lane["stuck"]], [key[:4] for key in keys[:audit.MAX_STUCK]])
+        self.assertEqual([code for code, _ in lane["stuck"]], keys[:audit.MAX_STUCK])
 
     def test_status_page_carries_the_audit_and_its_history(self):
         self.files(document("GOOD"))

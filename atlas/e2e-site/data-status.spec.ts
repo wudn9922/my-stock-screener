@@ -431,6 +431,82 @@ test("quality holds show safe reasons and change versus the last valid snapshot,
   expect(requested.some(url => /\/report\/(universe\.json|financials\/index\.json)/.test(url))).toBe(false);
 });
 
+test("status stock links open financials or the chart for the exact listing", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2027-01-01T10:37:00Z"));
+  await mockSite(page);
+  const at = "2027-01-01T10:35:00Z";
+  const gap = "SEC 有數字，但無法證明是同一種算法";
+  const lane = (id: string, stuck: string[][]) => ({
+    id, status: "ok", checkedOn: "2027-01-01", total: stuck.length, warnings: [],
+    groups: { stuck: stuck.length, queued: 0, none: 0, complete: 0 },
+    reasons: { stuck: stuck.length ? [[gap, stuck.length]] : [], queued: [], none: [] }, stuck,
+  });
+  const hold = (symbol: string, reason: string) => ({
+    observedAt: at, count: 1, reasonCounts: { [reason]: 1 }, samples: [{ symbol, reason }], change: null,
+  });
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: {
+    version: 1, generatedAt: at, workflows: [], sources: [sources[0]],
+    financialsAudit: { version: 1, checkedAt: at, lanes: [
+      lane("us", [["AAPL", gap + " · 差 2026-09-30 單季基本每股盈餘"]]),
+      lane("foreign", []),
+      lane("tw", [["1259.TWO", "已存的數字和官方差超過 2%"]]),
+    ] },
+    statementCrossCheck: { version: 1, checkedAt: at, checks: [{
+      id: "tw-official", label: "台股：全年營收、淨利和公開資訊觀測站不同",
+      compared: 400, off: 11, alert: null,
+      largest: [["1259.TWO", "2025 年營收不同"], ...Array.from({ length: 9 }, (_, i) => [
+        String(2000 + i) + ".TW", "2025 年營收不同",
+      ])],
+    }] },
+    heldInputs: {
+      archiveTW: hold("1259.TWO", "incomplete-history"),
+      financialCurrency: hold("TSM", "invalid-currency"),
+    },
+  } }));
+  const backToStatus = async () => {
+    await page.goBack();
+    await expect(page).toHaveURL(/page=console&view=status/);
+  };
+  const audit = page.getByRole("region", { name: "財報完整度" });
+  const comparison = page.getByRole("region", { name: "數字核對" });
+  const holds = page.getByRole("region", { name: "品質檢查暫停項目" });
+  const expectRoute = async (target: string, symbol: string) => {
+    await expect.poll(() => {
+      const params = new URL(page.url()).searchParams;
+      return [params.get("page"), params.get("symbol")];
+    }).toEqual([target, symbol]);
+    await expect(page.locator(".site")).toHaveAttribute("data-page", target);
+  };
+
+  await page.goto("./?page=console&view=status");
+  const stuck = audit.getByText("卡住的股票（1 檔）", { exact: true });
+  await stuck.first().click();
+  await expect(audit.getByText("SEC 有數字，但無法證明是同一種算法 · 差 2026/09/30 單季基本每股盈餘")).toBeVisible();
+  await audit.getByRole("link", { name: "AAPL", exact: true }).click();
+  await expectRoute("financials", "AAPL");
+
+  await backToStatus();
+  await stuck.last().click();
+  await audit.getByRole("link", { name: "1259.TWO", exact: true }).click();
+  await expectRoute("financials", "1259.TWO");
+
+  await backToStatus();
+  await comparison.getByText("市值最大的 10 檔", { exact: true }).click();
+  await comparison.getByRole("link", { name: "1259.TWO", exact: true }).click();
+  await expectRoute("financials", "1259.TWO");
+
+  await backToStatus();
+  await holds.getByRole("link", { name: "1259.TWO", exact: true }).click();
+  await expectRoute("chart", "1259.TWO");
+
+  await backToStatus();
+  const currencySample = holds.getByRole("link", { name: "TSM", exact: true });
+  // The status page restores its scroll under a sticky header on browser Back.
+  await currencySample.evaluate(link => link.scrollIntoView({ block: "center" }));
+  await currencySample.click();
+  await expectRoute("financials", "TSM");
+});
+
 test("archive health compares the observed flat fraction with its own historical baseline", async ({ page }) => {
   await mockSite(page);
   const baseline = { start: "2026-07-13", through: "2026-11-06", sessions: 80, rate: 0.0138 };
@@ -577,6 +653,23 @@ test("status distinguishes exact report publication, quarterly capture and US qu
   const quarter = panel.locator(".data-status-source").filter({ hasText: "台股財報（FinMind）" });
   await quarter.locator("summary").click();
   await expect(quarter).toContainText("季度資料；此處為擷取覆蓋狀態，不是最新財報季度。");
+});
+
+test("FinMind shows the latest usable quarter instead of an old fetch day", async ({ page }) => {
+  await mockSite(page);
+  const finmind = {
+    ...sources[0]!, id: "tw-finmind", name: "台股財報（FinMind）", dataDate: "2026-09-30",
+    dataSeason: "2026Q3", expectedDate: "2026-09-30", generatedAt: null, lagTradingDays: null,
+    reason: "應有 2026 年第 3 季；已達 1,987/1,987 檔（正常門檻 98%）。",
+  };
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload, sources: [finmind] } }));
+  await page.goto("./?page=console&view=status");
+  const quarter = page.locator(".data-status-source").filter({ hasText: "台股財報（FinMind）" });
+  await expect(quarter.locator("summary")).toContainText("資料季別 2026 年第 3 季");
+  await expect(quarter.locator("summary")).not.toContainText("2026-09-30");
+  await quarter.locator("summary").click();
+  await expect(quarter).toContainText("已達 1,987/1,987 檔");
+  await expect(quarter).not.toContainText("不是最新財報季度");
 });
 
 test("reports its own check and gives the Taipei cutoff and run link for older running snapshots", async ({ page }) => {

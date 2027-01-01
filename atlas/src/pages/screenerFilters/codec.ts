@@ -24,6 +24,7 @@ const INSIDER_CODES = [['cluster', '1'], ['buy', '2'], ['small', '3']] as const 
  * - vol: 20-session average volume ≥ N (canonical integer shares; Taiwan input/display uses lots)
  * - amt:N: mean of close × volume over 20 complete sessions ≥ N (integer local currency; input in millions).
  * - cap:N: company value ≥ N (integer local currency).
+ * - fb:13 (at least 1.5 points) or fb:13:3: foreign buying over 13 weeks, Taiwan only.
  * - fq:partial excludes limited; fq:good keeps good and unknown; fqeps:1 excludes recent four low-confidence EPS slots.
  *   Unknown financial quality is kept; unavailable group-wide data leaves the condition unapplied.
  * - atr:N: ATR% ≤ N (Wilder ATR14 ÷ close × 100, inclusive); rng:N: 20-day range width ≤ N% ((20-bar highest high −
@@ -140,7 +141,7 @@ export function parseFilters(value: string | null | undefined): FilterState {
       continue;
     }
     if (key === 'fb') {
-      state.fbuy = parts.length === 1 && parts[0] === '13';
+      state.fbuy = parts[0] !== '13' ? false : parts.length === 1 ? 1.5 : parts.length === 2 && parts[1] === '3' ? 3 : false;
       continue;
     }
     if (key === 'kp' && parts.length <= 2) {
@@ -240,7 +241,7 @@ export function serializeFilters(state: FilterState): string {
   if (state.amt != null) tokens.push(`amt:${state.amt}`);
   if (state.cap != null) tokens.push(`cap:${state.cap}`);
   if (state.insider) tokens.push(`ib:${INSIDER_CODES.find(([condition]) => condition === state.insider)![1]}`);
-  if (state.fbuy) tokens.push('fb:13');
+  if (state.fbuy) tokens.push(state.fbuy === 3 ? 'fb:13:3' : 'fb:13');
   if (state.fq) tokens.push(`fq:${state.fq}`);
   if (state.fqeps) tokens.push('fqeps:1');
   for (const { key } of VOLATILITY_FILTERS) {

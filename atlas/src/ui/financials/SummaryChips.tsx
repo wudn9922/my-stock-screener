@@ -1,6 +1,6 @@
 import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { FoldCard } from './FoldCard';
-import { cagrPeriods, formatNumber, formatValue, moneyScale, summaryChipsLine, unitText, type FinancialsView } from './financialsView';
+import { annualRoicSummary, cagrPeriods, formatNumber, formatValue, moneyScale, summaryChipsLine, unitText, type FinancialsView } from './financialsView';
 
 interface Tile {
   key: string;
@@ -36,21 +36,22 @@ export function SummaryChips({ history, annual, current }: { history: FinancialH
       tone: toneOf(result?.value ?? null),
     });
   }
-  const roic = annual.metrics.roic.average;
+  const roic = annualRoicSummary(history, annual);
   tiles.push({
     key: 'roic',
     label: '平均 ROIC',
-    value: roic?.value === null || !roic ? '—' : `${formatNumber(roic.value, 1)}%`,
-    sub: roic && roic.count ? `年度 · ${roic.count} 年平均` : '不適用或無資料',
+    value: roic.value === null ? '—' : `${formatNumber(roic.value, 1)}%`,
+    sub: roic.note,
     tone: 'flat',
   });
-  const gross = current.metrics.grossMargin;
+  const grossView = history.foreignReporter && current.metrics.grossMargin.latestIndex === null ? annual : current;
+  const gross = grossView.metrics.grossMargin;
   const grossLatest = gross.latestIndex === null ? null : gross.values[gross.latestIndex]!;
   tiles.push({
     key: 'gross',
     label: '最新毛利率',
     value: grossLatest === null ? '—' : `${formatNumber(grossLatest, 1)}%`,
-    sub: gross.latestIndex === null ? '不適用或無資料' : current.labels[gross.latestIndex]!.long,
+    sub: gross.latestIndex === null ? '不適用或無資料' : `${grossView.labels[gross.latestIndex]!.long}${grossView.kind === 'annual' ? ' 年度' : ''}`,
     tone: 'flat',
   });
   const fcf = current.metrics.freeCashFlow;
@@ -64,7 +65,7 @@ export function SummaryChips({ history, annual, current }: { history: FinancialH
     tone: fcfLatest !== null && fcfLatest < 0 ? 'down' : 'flat',
   });
   return (
-    <FoldCard className="fin-sumfold" defaultOpen title="摘要" summary={summaryChipsLine(annual)}>
+    <FoldCard className="fin-sumfold" defaultOpen title="摘要" summary={summaryChipsLine(annual, roic.value)}>
       <div className="fin-summary" role="list" aria-label="重點數字">
         {tiles.map((tile) => (
           <div key={tile.key} className="fin-tile" role="listitem">

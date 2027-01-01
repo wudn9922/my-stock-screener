@@ -43,7 +43,7 @@ export function KeyMetrics({ history, view }: { history: FinancialHistory; view:
       {period && (
         <div className="fin-key-head">
           <span className="fin-key-period">
-            {period.long} <small>{quarter && quarter.strip.index !== quarter.latest.index ? '最近完整季度' : '最新期'}</small>
+            {period.long} <small>{quarter && quarter.strip.index !== quarter.latest.index ? '最近完整季度' : view.kind === 'annual' ? '年度' : '最新期'}</small>
           </span>
         </div>
       )}

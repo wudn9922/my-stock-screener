@@ -1,6 +1,6 @@
 import type { FinancialHistory } from './FinancialHistory';
 /** Shared valuation math, usable by browser pages and the Node watchlist collector. */
-import { describePe, getValuation, reconciledUsTtm, TTM_SIGN_CONFLICT, valuationProvider, type Valuation, type ValuationProvider, type ProfitQuality } from './ValuationProvider';
+import { describePe, describeUsPe, getValuation, reconciledUsTtm, TTM_SIGN_CONFLICT, valuationProvider, type Valuation, type ValuationProvider, type ProfitQuality } from './ValuationProvider';
 import { getMarketProfile } from '../market-data/MarketProfile';
 
 export function profitQualityText(quality: ProfitQuality) {
@@ -15,6 +15,10 @@ export function profitQualityText(quality: ProfitQuality) {
 
 export interface PeFigures {
   profitQuality?: ProfitQuality;
+  annualFiledStatus?: boolean;
+  annualEstimated?: boolean;
+  annualShareReview?: boolean;
+  ttmShareReview?: boolean;
   /** Price / annual EPS. */
   pe: number | null;
   /** Price / TTM EPS (Taiwan: calculated financial EPS takes priority when supplied). */
@@ -69,32 +73,47 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
       stock != null && valuation.asOf < stock.priceDay &&
       Math.sign(observed.eps) === Math.sign(valuation.epsTtm) && Math.abs(observed.eps - valuation.epsTtm) <= .005);
   const evidence = !taiwan || corroborates ? observed : null;
-  const annualPeriodEnd = evidence?.annualPeriodEnd ?? valuation.annualPeriodEnd;
-  const annualEps = evidence?.annualEps ?? (taiwan ? valuation.epsAnnualRestated ?? valuation.epsAnnual : valuation.epsAnnual);
-  const annual = describePe(price, annualEps);
+  const assessment = !taiwan ? valuation.annualAssessment : undefined;
+  const annualEvidence = assessment ? null : evidence;
+  const annualPeriodEnd = annualEvidence?.annualPeriodEnd ?? valuation.annualPeriodEnd;
+  const annualEps = annualEvidence?.annualEps ?? (taiwan ? valuation.epsAnnualRestated ?? valuation.epsAnnual : valuation.epsAnnual);
+  const describe = taiwan ? describePe : describeUsPe;
+  const annual = taiwan ? describe(price, annualEps) : describeUsPe(price, annualEps, assessment);
+  const annualReview = annual.reason === 'share-basis';
   const exchangeTtm =
     taiwan && typeof valuation.exchangePeTtm === 'number' && valuation.exchangePeTtm > 0
       ? valuation.exchangePeTtm
       : null;
   const calculated = published ?? evidence?.eps;
   const reconciled = reconciledUsTtm(valuation, price);
-  const ttm = reconciled ?? (calculated !== undefined ? describePe(price, calculated)
-    : exchangeTtm !== null ? { pe: exchangeTtm, negativeEarnings: false } : describePe(price, valuation.epsTtm));
+  const ttm = reconciled ?? (calculated !== undefined ? describe(price, calculated)
+    : exchangeTtm !== null ? { pe: exchangeTtm, negativeEarnings: false } : describe(price, valuation.epsTtm));
   const ttmConflict = reconciled?.reason === 'missing-eps';
-  const ttmMissing = ttmConflict || (taiwan && calculated === undefined && exchangeTtm === null && valuation.epsTtm == null);
+  const ttmReview = ttm.reason === 'share-basis';
+  const ttmMissing = ttmConflict || ttmReview || (taiwan && calculated === undefined && exchangeTtm === null && valuation.epsTtm == null);
   const reasonOf = (result: { pe: number | null; negativeEarnings: boolean; reason?: string }) =>
     result.pe !== null ? null : result.negativeEarnings ? '虧損，本益比不適用' : result.reason === 'missing-price' ? '暫無股價' : '暫無 EPS 資料';
   return {
     pe: annual.pe,
+    ...(assessment ? { annualFiledStatus: true } : {}),
+    ...(assessment?.status === 'estimated' ? { annualEstimated: true } : {}),
+    ...(annualReview ? { annualShareReview: true } : {}),
+    ...(ttmReview ? { ttmShareReview: true } : {}),
     peTtm: ttm.pe,
     ...(ttm.pe !== null && valuation.profitQuality ? { profitQuality: valuation.profitQuality } : {}),
     peLoss: annual.negativeEarnings,
     peTtmLoss: ttm.negativeEarnings,
     peTtmMissing: ttmMissing,
-    reason: ttmConflict ? TTM_SIGN_CONFLICT : ttmMissing ? '近四季 EPS 資料不足' : annual.negativeEarnings || ttm.negativeEarnings ? '虧損，本益比不適用' : reasonOf(annual) ?? reasonOf(ttm),
+    reason: ttmConflict ? TTM_SIGN_CONFLICT : annualReview || ttmReview ? '股數待核對' : ttmMissing ? '近四季 EPS 資料不足' : annual.negativeEarnings || ttm.negativeEarnings ? '虧損，本益比不適用' : reasonOf(annual) ?? reasonOf(ttm),
     ...(taiwan && valuation.epsNote ? { epsNote: valuation.epsNote } : {}),
-    ...(stock && annualEps != null ? { annualExplanation: `EPS ${annualEps.toFixed(2)} · ${evidence?.annualEps != null ? 'SEC 年報' : valuation.annualSource ?? valuation.source}${annualPeriodEnd ? ` · 年度期末 ${annualPeriodEnd}` : ''} · 股價資料日 ${stock.priceDay}${evidence?.annualNote ? ` · ${evidence.annualNote}` : ''}` } : {}),
-    ...(stock ? { ttmExplanation: ttmConflict ? TTM_SIGN_CONFLICT
+    ...(annualReview ? { annualExplanation: assessment?.reason === 'share-basis'
+      ? '股數待核對：申報與報價的每股盈餘無法核對到同一股數口徑。'
+      : '股數待核對：本益比低於 0.5 倍，或每股盈餘絕對值超過股價 100 倍。' }
+      : assessment?.status === 'loss' ? { annualExplanation: '最新完整年報為淨損，未推算每股盈餘。' }
+      : assessment?.status === 'missing' ? { annualExplanation: '最新完整年報缺少可核對的稀釋每股盈餘或加權股數，不沿用舊年度。' }
+      : assessment?.status === 'estimated' ? { annualExplanation: `EPS ${annualEps?.toFixed(2)} · 依淨利和股數推算（同年度加權平均稀釋股數），非公司披露的 EPS。` }
+      : stock && annualEps != null ? { annualExplanation: `EPS ${annualEps.toFixed(2)} · ${annualEvidence?.annualEps != null ? 'SEC 年報' : valuation.annualSource ?? valuation.source}${annualPeriodEnd ? ` · 年度期末 ${annualPeriodEnd}` : ''} · 股價資料日 ${stock.priceDay}${evidence?.annualNote ? ` · ${evidence.annualNote}` : ''}` } : {}),
+    ...(ttmReview ? { ttmExplanation: '股數待核對：近四季本益比低於 0.5 倍或每股盈餘絕對值超過股價 100 倍。' } : stock ? { ttmExplanation: ttmConflict ? TTM_SIGN_CONFLICT
       : reconciled && valuation.ttmSign
       ? `${valuation.epsTtm == null ? '財報近四季皆未獲利，未換算幣別或股數' : `EPS ${valuation.epsTtm.toFixed(2)} · 財報近四季稀釋 EPS`} · 期末 ${valuation.ttmSign.periodEnd} · 股價資料日 ${stock.priceDay}`
       : evidence

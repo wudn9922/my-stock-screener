@@ -127,3 +127,25 @@ it('uses the published US sign decision for a stock header and the whole screene
     else if (symbol !== 'PD') expect(row).toMatchObject({ pe: 25, peTtmLoss: false, peTtmMissing: true, reason: '近四季 EPS 來源不一致' });
   }
 });
+
+it('uses the reviewed US full-year period for header and screener and explains a withheld denominator', async () => {
+  const base = { source: 'Yahoo Finance', fiscalYear: 2025, annualPeriodEnd: '2025-12-31', epsTtm: 1 };
+  const provider = new ValuationProvider('/valuation/', { fetcher: async () => new Response(JSON.stringify({version: 1, market: 'US', items: {
+    WNW: { ...base, epsAnnual: null, annualAssessment: { status: 'loss', reason: 'filed-loss' }, ttmRangeEps: -1555.09 },
+    EST: { ...base, epsAnnual: 2, annualAssessment: { status: 'estimated', reason: 'income-shares' } },
+    NONE: { ...base, epsAnnual: null, annualAssessment: { status: 'missing', reason: 'missing-eps' } },
+    SPLIT: { ...base, epsAnnual: null, annualAssessment: { status: 'review', reason: 'share-basis' } },
+    EDGE: { ...base, epsAnnual: 201, epsTtm: -10001 },
+    AAPL: { ...base, epsAnnual: 8.98, epsTtm: 8.98 },
+  } })) });
+  const source = provider.getValuation.bind(provider);
+  const wnw = await getPeFigures('WNW', 5.25, source);
+  expect(wnw).toMatchObject({ fiscalYear: 2025, peLoss: true, pe: null, peTtmMissing: true, ttmShareReview: true });
+  expect(screenerPeValue(wnw)).toBeNull();
+  expect(await getPeFigures('EST', 40, source)).toMatchObject({ pe: 20, annualEstimated: true, annualExplanation: expect.stringContaining('依淨利和股數推算') });
+  expect(await getPeFigures('NONE', 40, source)).toMatchObject({ fiscalYear: 2025, pe: null, peLoss: false,
+    annualExplanation: expect.stringContaining('缺少') });
+  expect(await getPeFigures('SPLIT', 40, source)).toMatchObject({ pe: null, peLoss: false, annualShareReview: true });
+  expect(await getPeFigures('EDGE', 100, source)).toMatchObject({ pe: null, peTtm: null, annualShareReview: true, ttmShareReview: true });
+  expect(await getPeFigures('AAPL', 224.5, source)).toMatchObject({ pe: 25, peTtm: 25, annualEpsUsed: 8.98 });
+});

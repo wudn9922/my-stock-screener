@@ -15,7 +15,14 @@ const profitQualitySchema = z.object({
 }).refine(q => !!q.nonOp || !!q.margin);
 export type ProfitQuality = z.infer<typeof profitQualitySchema>;
 
+const annualAssessmentSchema = z.object({
+  status: z.enum(['loss', 'filed', 'estimated', 'missing', 'review']),
+  reason: z.enum(['filed-loss', 'reported', 'income-shares', 'missing-eps', 'split-adjusted', 'share-basis', 'range']),
+});
+export type AnnualAssessment = z.infer<typeof annualAssessmentSchema>;
 export interface Valuation {
+  annualAssessment?: AnnualAssessment;
+  ttmRangeEps?: number;
   profitQuality?: ProfitQuality;
   /** Present only in new Taiwan files: use the producer's TTM decision, even when it kept the exchange multiple. */
   twTtmBasis?: 'published-v1';
@@ -51,7 +58,7 @@ export interface PeResult {
   /** True when EPS ≤ 0: P/E is not meaningful for losses (show e.g. 「虧損」). */
   negativeEarnings: boolean;
   /** Why `pe` is null: missing price/EPS, or negative/zero earnings. */
-  reason?: 'missing-price' | 'missing-eps' | 'negative-earnings';
+  reason?: 'missing-price' | 'missing-eps' | 'negative-earnings' | 'share-basis';
 }
 
 /** P/E = price / EPS. Null when EPS is missing, zero or negative, or the price is not a positive number. */
@@ -68,6 +75,16 @@ export function describePe(price: number | null | undefined, eps: number | null 
   return { pe: Math.round((price / eps) * 100) / 100, negativeEarnings: false };
 }
 
+/** US-only: evaluate on unrounded figures at the displayed trade price, not yesterday's rounded multiple. */
+export function describeUsPe(price: number | null | undefined, eps: number | null | undefined, assessment?: AnnualAssessment): PeResult {
+  if (assessment?.status === 'review' || (price != null && price > 0 && eps != null &&
+      (Math.abs(eps) > 100 * price || (eps > 0 && price / eps < .5)))) {
+    return { pe: null, negativeEarnings: false, reason: 'share-basis' };
+  }
+  if (assessment?.status === 'loss') return { pe: null, negativeEarnings: true, reason: 'negative-earnings' };
+  return describePe(price, assessment?.status === 'missing' ? null : eps);
+}
+
 const usTtmSignSchema = z.object({
   status: z.enum(['verified', 'verified-loss', 'unavailable']),
   periodEnd: z.iso.date(),
@@ -79,12 +96,14 @@ export const TTM_SIGN_CONFLICT = '近四季 EPS 來源不一致';
 
 /** All market-file consumers use the producer's decision; a blocked figure cannot fall back to a vendor or a year. */
 export function reconciledUsTtm(valuation: Valuation | null, price: number | null | undefined): PeResult | null {
-  if (valuation?.market !== 'US' || !valuation.ttmSign) return null;
+  if (valuation?.market !== 'US') return null;
+  if (valuation.ttmRangeEps != null) return { pe: null, negativeEarnings: false, reason: 'share-basis' };
+  if (!valuation.ttmSign) return null;
   const eps = valuation.epsTtm;
   if (valuation.ttmSign.status === 'verified-loss' && valuation.ttmSign.yahooEps > 0 && eps === null) {
     return { pe: null, negativeEarnings: true, reason: 'negative-earnings' };
   }
-  return describePe(price, valuation.ttmSign.status === 'verified' && eps !== null &&
+  return describeUsPe(price, valuation.ttmSign.status === 'verified' && eps !== null &&
     eps * valuation.ttmSign.yahooEps < 0 ? eps : null);
 }
 
@@ -98,13 +117,15 @@ export interface ValuationSummary {
 export function summarizeValuation(valuation: Valuation, price: number | null | undefined): ValuationSummary {
   return {
     valuation,
-    peTtm: reconciledUsTtm(valuation, price) ?? describePe(price, valuation.epsTtm),
-    peAnnual: describePe(price, valuation.epsAnnual),
+    peTtm: reconciledUsTtm(valuation, price) ?? (valuation.market === 'US' ? describeUsPe : describePe)(price, valuation.epsTtm),
+    peAnnual: valuation.market === 'US' ? describeUsPe(price, valuation.epsAnnual, valuation.annualAssessment) : describePe(price, valuation.epsAnnual),
   };
 }
 
 const nullableNumber = z.number().finite().nullable().optional();
 const recordSchema = z.object({
+  annualAssessment: annualAssessmentSchema.optional(),
+  ttmRangeEps: z.number().finite().optional(),
   profitQuality: profitQualitySchema.optional().catch(undefined),
   epsTtm: nullableNumber,
   ttmSign: usTtmSignSchema.optional(),
@@ -194,6 +215,8 @@ export class ValuationProvider {
       ...(market === 'TW' && file.twTtmBasis ? { twTtmBasis: file.twTtmBasis } : {}),
       ...(record.profitQuality ? { profitQuality: record.profitQuality } : {}),
       epsTtm: record.epsTtm ?? null,
+      ...(market === 'US' && record.annualAssessment ? { annualAssessment: record.annualAssessment } : {}),
+      ...(market === 'US' && record.ttmRangeEps != null ? { ttmRangeEps: record.ttmRangeEps } : {}),
       ...(market === 'US' && record.ttmSign ? { ttmSign: record.ttmSign } : {}),
       epsAnnual: record.epsAnnual ?? null,
       ...(record.epsTtmCalculated === undefined ? {} : { epsTtmCalculated: record.epsTtmCalculated }),

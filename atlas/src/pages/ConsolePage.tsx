@@ -593,7 +593,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'status':
           return (
             <div className="me-stack">
-              <DataStatusPanel />
+              <DataStatusPanel navigate={navigate} />
               <section className="console-card me-facts" aria-label="報告與行情說明">
                 {report.status === 'ok' && <p><MarketReportDates report={report.report} /></p>}
                 <DataFacts reportDate={reportDate} generatedAt={report.status === 'ok' ? report.report.generatedAt : null} />
@@ -709,7 +709,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       {section === 'lists' && listsView === 'holdings' ? <HoldingsPanel key={getStorageContextKey()} openChart={openChart} navigate={navigate} /> : tab === 'status' ? (
         <>
           {report.status === 'ok' && <p className="muted"><MarketReportDates report={report.report} /></p>}
-          <DataStatusPanel />
+          <DataStatusPanel navigate={navigate} />
         </>
       ) : tab === 'backup' ? backupContent : tab === 'display' ? (
         <section className="console-card" aria-label="顯示與App"><DisplaySettings

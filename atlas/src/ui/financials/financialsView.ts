@@ -14,6 +14,7 @@ import {
   contextOf,
   metricSeries,
   periodLabels,
+  yearAgoIndex,
   windowAverage,
   windowCagr,
   yoy,
@@ -189,6 +190,42 @@ export interface KeySummary {
   /** The newest period any key metric has a value for (null when none does). */
   index: number | null;
   tiles: KeyTile[];
+}
+
+/** Annual filers can have one or two interim balance sheets but no usable quarterly income statement. */
+export function annualHeadlines(history: FinancialHistory): boolean {
+  const q = history.quarterly;
+  return history.foreignReporter && q.end.length <= 2 &&
+    !q.end.some((_, i) => q.values.revenue[i] != null && q.values.netIncome[i] != null);
+}
+
+export function overviewPeriod(history: FinancialHistory, current: FinancialsView, annual: FinancialsView): FinancialsView {
+  return current.kind === 'quarterly' && annualHeadlines(history) &&
+    (annual.metrics.revenue.latestIndex !== null || annual.metrics.netIncome.latestIndex !== null) ? annual : current;
+}
+
+/** Summarise the actual usable years, not all of the issuer's annual statements as if they had ROIC. */
+export function annualRoicSummary(history: FinancialHistory, annual: FinancialsView) {
+  const metric = annual.metrics.roic;
+  if (!annualHeadlines(history)) {
+    const count = metric.average?.count ?? 0;
+    return { value: metric.average?.value ?? null, note: count ? `年度 · ${count} 年平均` : '不適用或無資料' };
+  }
+  const reasons = new Map<string, number>();
+  const data = history.annual.values;
+  const valid = metric.window.filter(i => {
+    const prev = yearAgoIndex(history.annual.end, i);
+    const needed = [data.operatingIncomeReported[i] == null && data.operatingIncome[i] == null ? '營業利益' : '',
+      data.equity[i] == null ? '股東權益' : '',
+      data.totalDebt[i] == null || (prev != null && data.equity[prev] != null && data.totalDebt[prev] == null) ? '有息負債（期初或期末）' : ''].filter(Boolean);
+    const reason = needed.length ? `缺${needed.join('、')}` : metric.values[i] == null
+      ? (metric.results[i]?.reason?.includes('投入資本') ? '投入資本非正' : '無可用數值') : '';
+    if (reason) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+    return !reason;
+  });
+  const result = windowAverage(metric.values, valid);
+  const why = [...reasons].map(([reason, n]) => `${n} 年${reason}`).join('；');
+  return { value: result.value, note: `年度 · ${metric.window.length} 年中 ${result.count} 年可計算${why ? `；${why}` : ''}` };
 }
 
 /** All tiles show the same period so the headline row never mixes quarters: the newest period with data. */
@@ -369,12 +406,11 @@ export function metricPeriodText(view: FinancialsView, id: MetricId): string | n
 }
 
 /** Folded-card line for the summary chips: 「營收 CAGR +6.1% · EPS CAGR +7.0% · 平均 ROIC 22.4%」 (annual window). */
-export function summaryChipsLine(annual: FinancialsView): string {
+export function summaryChipsLine(annual: FinancialsView, roic = annual.metrics.roic.average?.value): string {
   const growth = (id: MetricId) => {
     const result = annual.metrics[id].cagr;
     return result?.value === null || !result ? '—' : signed(result.value, 1, '%');
   };
-  const roic = annual.metrics.roic.average?.value;
   return `營收 CAGR ${growth('revenue')} · EPS CAGR ${growth('eps')}${cagrPeriods(annual.metrics.eps.cagr, annual.labels) ? `（${cagrPeriods(annual.metrics.eps.cagr, annual.labels)}）` : ''} · 平均 ROIC ${roic === null || roic === undefined ? '—' : `${formatNumber(roic, 1)}%`}`;
 }
 
@@ -549,7 +585,7 @@ export const ISSUE_TEXT: Record<string, string> = {
   'currency-changed': '財報幣別曾經變更，較早期別與最新期別的幣別可能不同，跨期比較請小心。',
   ifrs: '外國發行人以 IFRS 申報（SEC 20-F／40-F），科目由 SEC 事實對照而來；淨利與權益以歸屬母公司為準，缺欄位留空、不推算。',
   'ifrs-fallback': '部分期別缺歸屬母公司的淨利或權益，改用含非控制權益的合併數，跨期比較請小心。',
-  'foreign-gaap': '外國發行人以美國一般公認會計原則（US GAAP）申報（SEC 20-F／40-F 年報、6-K 或 10-Q 季報），科目由 SEC 事實對照而來；淨利與權益以歸屬母公司為準，缺欄位留空、不推算。',
+  'foreign-gaap': '外國發行人以美國一般公認會計原則（US GAAP）申報（SEC 20-F／40-F 年報、6-K 或 10-Q 季報），科目由 SEC 事實對照而來；淨利與權益以歸屬母公司為準。部分科目不一定能和其他公司直接比較，缺欄位留空、不推算。',
   'foreign-gaap-fallback': '部分期別缺歸屬母公司的淨利或權益，改用含非控制權益的合併數，跨期比較請小心。',
   'adr-eps-rescaled': 'SEC 的每股 EPS 與股數已依 ADR 換算（與 Yahoo 同為每 ADR 基準），口徑見財報頁說明。',
   'eps-yahoo-only': 'SEC 的每股 EPS 與 Yahoo 的每 ADR EPS 無法確認換算比例，EPS 與股數只採 Yahoo（每 ADR），較早年度沒有 EPS。',

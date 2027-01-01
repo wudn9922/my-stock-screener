@@ -1,7 +1,7 @@
 import { LT_VOLUME } from '../screenerLabels';
 import ambushV2 from '../../../../config/ambush-v2.json' with { type: 'json' };
 import type { ChartPatterns, PatternFilter } from '../../report/chartPatterns';
-import type { ForeignRankingFile } from '../../report/foreignRanking';
+import type { ForeignMinPoints, ForeignRankingFile } from '../../report/foreignRanking';
 import type { InsiderBuys, InsiderCondition } from '../../report/insiderBuys';
 import type { MonthlyRevenueFile } from '../../report/monthlyRevenue';
 import type { GroupItem } from '../../report/schema';
@@ -89,8 +89,8 @@ export interface FilterState {
   /** Minimum company value in the market's currency; null/absent means unrestricted. */
   cap?: number | null;
   insider?: InsiderCondition | null;
-  /** Taiwan: foreign investors bought steadily for 13 weeks (see foreignRanking.ts). */
-  fbuy?: boolean;
+  /** Taiwan: foreign investors kept buying for 13 weeks, by at least this many percentage points (see foreignRanking.ts). */
+  fbuy?: false | ForeignMinPoints;
   /** K 線型態 of the last close; null/absent means unrestricted. */
   kp?: PatternFilter | null;
   fq?: 'partial' | 'good' | null;

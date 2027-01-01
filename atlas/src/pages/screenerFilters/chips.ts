@@ -1,5 +1,5 @@
 import { CHART_PATTERN_LABELS, PATTERN_STAGE_LABELS, type PatternFilter } from '../../report/chartPatterns';
-import { FOREIGN_STEADY_LABEL } from '../../report/foreignRanking';
+import { foreignBuyingLabel } from '../../report/foreignRanking';
 import { INSIDER_CONDITION_LABELS } from '../../report/insiderBuys';
 import { formatMarketVolume, formatMarketVolumeDetail } from '../../ui/format';
 import { trendFlagUnavailable } from './availability';
@@ -96,7 +96,7 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
   if (state.amt != null) chips.push({ id: 'amt', key: 'amt', label: `20 日均額 ≥${formatAmount(state.amt, market)}` });
   if (state.cap != null) chips.push({ id: 'cap', key: 'cap', label: `市值 ≥${formatCap(state.cap, market)}` });
   if (state.insider) chips.push({ id: 'insider', key: 'insider', label: INSIDER_CONDITION_LABELS[state.insider] });
-  if (state.fbuy) chips.push({ id: 'fbuy', key: 'fbuy', label: FOREIGN_STEADY_LABEL });
+  if (state.fbuy) chips.push({ id: 'fbuy', key: 'fbuy', label: foreignBuyingLabel(state.fbuy) });
   if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：良好或未知' : '財報品質：排除有限' });
   if (state.fqeps) chips.push({ id: 'fqeps', key: 'fqeps', label: '排除近4季低信心 EPS' });
   for (const { key, title, chipSuffix } of VOLATILITY_FILTERS) {

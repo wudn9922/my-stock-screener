@@ -54,6 +54,7 @@ class Verdict:
     text: str
     work: bool = False
     depth: tuple[int, int] | None = None
+    detail: str | None = None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -200,10 +201,25 @@ def by_frequency(counts, verdict):
     return [verdict(code) for code, _ in sorted(counts.items(), key=lambda item: (-item[1], str(item[0])))]
 
 
-def us_gap(code):
+US_GAP_FIELDS = {
+    "revenue": "營收", "netIncome": "淨利", "epsBasic": "基本每股盈餘", "epsDiluted": "稀釋每股盈餘",
+    "totalAssets": "總資產", "equity": "股東權益", "operatingCashFlow": "營業現金流",
+}
+
+
+def gap_cell_text(target):
+    """An exact blank cell, not a whole column, duplicate pair or unassigned period."""
+    kind, _, rest = target.partition(":")
+    end, _, field = rest.partition(":")
+    if kind in ("q", "a") and field in US_GAP_FIELDS and fin.parse_day(end):
+        return end, f"差 {end} {'單季' if kind == 'q' else '全年'}{US_GAP_FIELDS[field]}"
+    return "", None
+
+
+def us_gap(code, detail=None):
     if code is None:
         return Verdict(QUEUED, NOT_CHECKED, True)
-    return Verdict(US_GAP_GROUPS.get(code, STUCK), US_GAPS.get(code, UNKNOWN))
+    return Verdict(US_GAP_GROUPS.get(code, STUCK), US_GAPS.get(code, UNKNOWN), detail=detail)
 
 
 def us_quarter(code):
@@ -239,7 +255,17 @@ def us_stock(key, document, item, entry, filed, today):
         else:       # every reporting season brings many of these at once: not a stalled queue
             found.append(Verdict(QUEUED, "SEC 有新季報，等系統補"))
     known = history_heal.codes_of(entry, document)
-    return found + by_frequency(Counter(known.get(target) for target in history_heal.gaps(document, recent=True)), us_gap)
+    current = history_heal.gaps(document, recent=True)
+    details = {}
+    for target in current:
+        code = known.get(target)
+        if US_GAP_GROUPS.get(code) != STUCK:
+            continue
+        end, text = gap_cell_text(target)
+        if text and end > details.get(code, ("", None))[0]:
+            details[code] = end, text
+    return found + by_frequency(Counter(known.get(target) for target in current),
+                                lambda code: us_gap(code, details.get(code, ("", None))[1]))
 
 
 def foreign_stock(document, entry, today):
@@ -344,7 +370,8 @@ def lane(lane_id, day, stocks, warnings):
     groups = Counter(verdict.group for _, verdict in stocks.values())
     reasons = {group: Counter(verdict.text for _, verdict in stocks.values() if verdict.group == group)
                for group in GROUPS[:-1]}
-    stuck = sorted((-cap, key, verdict.text) for key, (cap, verdict) in stocks.items() if verdict.group == STUCK)
+    stuck = sorted((-cap, key, f"{verdict.text} · {verdict.detail}" if verdict.detail else verdict.text)
+                   for key, (cap, verdict) in stocks.items() if verdict.group == STUCK)
     short = sorted((-cap, key, *verdict.depth) for key, (cap, verdict) in stocks.items() if verdict.depth)
     return {
         "id": lane_id, "checkedOn": day.isoformat(), "total": len(stocks),
@@ -353,7 +380,7 @@ def lane(lane_id, day, stocks, warnings):
            if groups["short"] else {}),
         "reasons": {group: [[text, count] for text, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
                     for group, counts in reasons.items()},
-        "stuck": [[key.rsplit(".", 1)[0] if lane_id == "tw" else key, text] for _, key, text in stuck[:MAX_STUCK]],
+        "stuck": [[key, text] for _, key, text in stuck[:MAX_STUCK]],
         "warnings": warnings,
         "work": sum(verdict.work for _, verdict in stocks.values()),
     }
