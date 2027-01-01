@@ -4,13 +4,13 @@ import priceTicks from '../../../config/breakout-price-ticks.json' with { type: 
 import { forgetOptionalArtifactMissing, recordOptionalArtifactError, recordOptionalArtifactSuccess, rememberOptionalArtifactMissing, wasOptionalArtifactMissing } from './optionalArtifact';
 import { reportUrl } from './loadReport';
 
-/** Chart patterns of the last close (scripts/build_chart_patterns.py). 一字型 exists only for Taiwan. */
-export const CHART_PATTERNS = ['box', 'vcp', 'vbox', 'v', 'w', 'flat'] as const;
+/** Chart patterns of the last close (scripts/build_chart_patterns.py). 一字型 and 準一字型-大箱型 exist only for Taiwan. */
+export const CHART_PATTERNS = ['box', 'vcp', 'vbox', 'v', 'w', 'flat', 'flatbox'] as const;
 export type ChartPattern = (typeof CHART_PATTERNS)[number];
 export const CHART_PATTERN_LABELS: Record<ChartPattern, string> = {
-  box: '箱型', vcp: 'VCP', vbox: 'V轉小箱', v: 'V轉整理', w: 'W底／ABC', flat: '一字型',
+  box: '箱型', vcp: 'VCP', vbox: 'V轉小箱', v: 'V轉整理', w: 'W底／ABC', flat: '一字型', flatbox: '準一字型-大箱型',
 };
-export const patternsOf = (market: 'TW' | 'US') => CHART_PATTERNS.filter(pattern => market === 'TW' || pattern !== 'flat');
+export const patternsOf = (market: 'TW' | 'US') => CHART_PATTERNS.filter(pattern => market === 'TW' || (pattern !== 'flat' && pattern !== 'flatbox'));
 export const PATTERN_STAGES = ['near', 'broken'] as const;
 export type PatternStage = (typeof PATTERN_STAGES)[number];
 export const PATTERN_STAGE_LABELS: Record<PatternStage, string> = { near: '快突破', broken: '已突破' };

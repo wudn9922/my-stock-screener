@@ -5,6 +5,7 @@
 - forming：型態成立、收盤還沒突破。near = 距突破價 NEAR_ATR 個 ATR 以內（快突破）。
 - broken：收盤突破後第 days 天（突破當天 = 1）；滿 KEEP_DAYS 天，或收盤跌進型態下半部就移除。
 - V轉整理的小箱還沒成形，沒有突破價，只列 forming。
+- 一字型、大箱型常整天沒成交：QUIET_DAYS 天內有成交就留在清單，並註明最近成交日。
 """
 import argparse
 from collections import Counter
@@ -32,7 +33,9 @@ OUTPUT = "docs/report/chart-patterns.json"
 KEEP_DAYS = 10
 NEAR_ATR = 0.5
 TOUCH_DAYS = 3        # 盤中碰過突破價、收盤沒站上：型態多留幾天等它收上去
-EDGE_ATR = {"box": 0.1, "vbox": 0.1, "flat": 0.1}  # 水平線容差：收盤要超過這麼多才算突破
+EDGE_ATR = {"box": 0.1, "vbox": 0.1, "flat": 0.1, "flatbox": 0.1}  # 水平線容差：收盤要超過這麼多才算突破
+QUIET_DAYS = 7
+QUIET_PATTERNS = {"flat", "flatbox"}
 MIN_TURNOVER = {"TW": 20e6, "US": 5e6}  # 20 日成交金額中位數；一字型本來就沒量，不套用
 MIN_CURRENT = {"TW": 1200, "US": 2500}
 MIN_CURRENT_SHARE = 0.8
@@ -111,7 +114,7 @@ def daily_rows(frame, market):
 
 
 def flat_rows(frame):
-    """用每週收完的週線認一字型，再看之後的日收盤有沒有突破。"""
+    """用每週收完的週線認一字型、大箱型，再看之後的日收盤有沒有突破。"""
     frame = cp.undo_tw_jumps(frame)
     if len(frame) < 500:
         return []
@@ -121,22 +124,22 @@ def flat_rows(frame):
         weeks, ends = weeks.iloc[:-1], ends[:-1]  # 這週還沒收完
     close, high = frame.Close.values, frame.High.values
     atr = cp.atr(frame, cp.PARAMS["atr_len"])
-    latest = None
+    last = len(weeks) - 1
+    now = cp.detect_flat(weeks, last)
     for back in (3, 2, 1, 0):  # 突破那週也可能仍在 20% 內，所以由舊到新，先認最早的突破
-        end = len(weeks) - 1 - back
-        hit = cp.detect_flat(weeks, end)
-        if hit is None:
-            continue
+        hit = now if back == 0 else cp.detect_flat(weeks, last - back)
+        if hit is None or (now and now.weeks > hit.weeks + back):
+            continue  # 現在的箱子往前畫得更長：只突破裡面的小箱不算
         hit = quoted_hit(hit, "TW")
-        u = int(ends[end])
-        while close[u] > hit.level + EDGE_ATR["flat"] * atr[u]:
-            u -= 1  # 這週就已經收在上緣之外（算在允許超出的一兩週裡）
-        row = track("flat", {u: hit}, close, high, atr, wait=len(close))
+        u = int(ends[last - back])
+        while close[u] > hit.level + EDGE_ATR[hit.pattern] * atr[u]:
+            u -= 1  # 這週就已經收在上緣之外（算在允許超出的少數幾週裡）
+        row = track(hit.pattern, {u: hit}, close, high, atr, wait=len(close))
         if row and row["status"] == "broken":
             return [row] if row["days"] <= KEEP_DAYS else []
         if back == 0 and hit.low <= close[-1]:
-            latest = row_of("flat", hit, "forming", close[-1], atr[-1])
-    return [latest] if latest else []
+            return [row_of(hit.pattern, hit, "forming", close[-1], atr[-1])]
+    return []
 
 
 def with_archive(frame, archive, symbol):
@@ -171,7 +174,12 @@ def market_block(market, results):
     as_of, current = Counter(dates.values()).most_common(1)[0]
     require(current >= MIN_CURRENT[market] and current >= MIN_CURRENT_SHARE * len(dates), LABEL,
             f"only {current}/{len(dates)} {market} stocks end on {as_of}")
-    rows = [row for symbol, day, found in results if dates.get(symbol) == as_of for row in found]
+    rows = []
+    for symbol, day, found in results:
+        if dates.get(symbol) == as_of:
+            rows += found
+        elif symbol in dates and 0 < (pd.Timestamp(as_of) - pd.Timestamp(day)).days <= QUIET_DAYS:
+            rows += [{**row, "note": f"{row['note']}，最近成交 {day}"} for row in found if row["pattern"] in QUIET_PATTERNS]
     return {"asOf": as_of, "scanned": current, "rows": sorted(rows, key=lambda row: (row["symbol"], row["pattern"]))}
 
 
