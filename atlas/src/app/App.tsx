@@ -856,6 +856,14 @@ export function App({
   // Only the interactive forecast needs the compact 44px tab-row position; the old ratio is passive.
   const volumeInCompactTabs = mobile && !chartFocus.isFocused && !!onOpenFinancials && !isIndex && showStockForecast;
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
+  // The calendar store has no subscription; render again once it is read so a holiday or closed
+  // session is known before the first layout instead of appearing on an unrelated later render.
+  const [, calendarLoaded] = useState(0);
+  useEffect(() => {
+    let mounted = true;
+    void marketCalendar.ensure(Date.now()).then(() => { if (mounted) calendarLoaded(version => version + 1); });
+    return () => { mounted = false; };
+  }, [todaySessionDate]);
   const currentSession = marketCalendar.session(market, Date.now());
   // Only a covered exchange holiday counts; unavailable calendars do not imply a closure.
   const stockVolumeHoliday = showStockForecast && currentSession === null;
