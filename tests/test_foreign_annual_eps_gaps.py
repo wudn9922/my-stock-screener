@@ -97,6 +97,45 @@ class AnnualGaps(unittest.TestCase):
         self.assertIsNone(review(d, f)[0])
         self.assertIsNone(eps.review(d, f, 778, {}, DAY)[0])
 
+    def test_annual_only_wrong_currency_duration_filing_or_missing_fact_audit(self):
+        d, f = sample()
+        d["currency"] = "CAD"
+        self.assertEqual(review(d, f)[1]["2024-12-31"], "filed-diluted-eps-different-currency-or-unit")
+        d["currency"] = "USD"
+        rows = f["facts"]["us-gaap"]["EarningsPerShareDiluted"]["units"]["USD/shares"]
+        rows[1]["start"] = "2024-07-01"
+        self.assertEqual(review(d, f)[1]["2024-12-31"], "filed-diluted-eps-not-full-year")
+        rows[1].update(start="2024-01-01", form="6-K")
+        self.assertEqual(review(d, f)[1]["2024-12-31"], "annual-length-eps-only-in-nonannual-filing")
+        rows.pop(1)
+        self.assertEqual(review(d, f)[1]["2024-12-31"], "no-filed-standard-diluted-eps-for-period")
+
+    def test_prior_yahoo_tigo_uses_only_same_accession_official_security_proof(self):
+        tigo = "0001628280-24-010449"
+        for accession in (tigo, ACC):
+            with self.subTest(accession=accession):
+                d, f = sample(key="TIGO", cik=912958, acc=accession, filing="2024-03-12",
+                              years=(2021, 2022, 2023), raw=(4.57, 1.27, -.48), stored=(None, 1.27, .48),
+                              basis="Yahoo", factor=1)
+                incomes = [590000000, 177000000, -82000000]
+                d["annual"]["values"]["netIncome"] = incomes
+                d["quality"]["issues"] = ["ifrs", "eps-yahoo-only"]
+                facts = f["facts"].pop("us-gaap")
+                for row, income in zip(facts["NetIncomeLoss"]["units"]["USD"], incomes, strict=True):
+                    row["val"] = income
+                f["facts"]["ifrs-full"] = {"DilutedEarningsLossPerShare": facts["EarningsPerShareDiluted"],
+                                           "ProfitLossAttributableToOwnersOfParent": facts["NetIncomeLoss"]}
+                updated, held = review(d, f)
+                self.assertEqual(updated["annual"]["values"]["epsDiluted"],
+                                 [4.57, 1.27, -.48] if accession == tigo else [None, 1.27, -.48])
+                if accession == tigo:
+                    proof = updated["annual"]["filedEps"][0]["epsDiluted"]
+                    self.assertEqual(proof["overlapYears"], ["2022-12-31", "2023-12-31"])
+                    self.assertEqual(proof["coverUrl"], updated["adrRatio"]["proof"])
+                else:
+                    self.assertEqual(held["2021-12-31"], "listed-security-cover-required")
+                self.assertIsNone(review(updated, f)[0])
+
     def test_annual_fill_does_not_veto_the_next_quarter_eps_write(self):
         d, f = sample()
         prior, _ = review(d, f)

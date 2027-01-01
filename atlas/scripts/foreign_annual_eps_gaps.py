@@ -13,6 +13,7 @@ import us_annual_pe
 RULE = "annual-diluted-gap-v1"
 FIELD = "epsDiluted"
 ACCN = re.compile(r"\d{10}-\d{2}-\d{6}")
+ANNUAL_FORMS = {"20-F", "40-F", "10-K", "20-F/A", "40-F/A", "10-K/A"}
 # The cover binds one listed ticker to its security in one filing; NOT a permanent ticker/ratio whitelist.
 # https://www.sec.gov/Archives/edgar/data/{CIK}/{accession without hyphens}/R1.htm
 DIRECT = {
@@ -63,11 +64,47 @@ def cells(facts, currency, today, tags):
                 start, end, filed = (valid_date(f.get(k)) for k in ("start", "end", "filed"))
                 acc, form = f.get("accn"), f.get("form")
                 if (not all((start, end, filed)) or not end <= filed <= today or
-                        not 350 <= (end-start).days + 1 <= 380 or form not in {"20-F", "40-F", "10-K",
-                        "20-F/A", "40-F/A", "10-K/A"} or not ACCN.fullmatch(acc or "") or not finite(f.get("val"))):
+                        not 350 <= (end-start).days + 1 <= 380 or form not in ANNUAL_FORMS or
+                        not ACCN.fullmatch(acc or "") or not finite(f.get("val"))):
                     continue
                 rows[(acc, form, tax, f["filed"], f["start"], f["end"])][field].add(f["val"])
     return rows
+
+
+def absent_reason_index(facts, currency, tags):
+    """Distinguish an absent period from other-currency, interim and non-annual filing facts."""
+    by_end = defaultdict(set)
+    for tax, (_, diluted, _) in tags.items():
+        for unit, rows in facts.get(tax, {}).get(diluted, {}).get("units", {}).items():
+            for row in rows:
+                end, start = valid_date(row.get("end")), valid_date(row.get("start"))
+                if not end:
+                    continue
+                flags = by_end[row["end"]]
+                flags.add("any")
+                if unit != currency + "/shares":
+                    continue
+                flags.add("currency")
+                if not start or not 350 <= (end-start).days + 1 <= 380:
+                    continue
+                flags.add("duration")
+                if row.get("form") in ANNUAL_FORMS:
+                    flags.add("form")
+    reasons = {}
+    for end, flags in by_end.items():
+        reasons[end] = ("filed-diluted-eps-different-currency-or-unit" if "currency" not in flags else
+                        "filed-diluted-eps-not-full-year" if "duration" not in flags else
+                        "annual-length-eps-only-in-nonannual-filing" if "form" not in flags else
+                        "invalid-or-unmatched-annual-fact-identity")
+    return reasons
+
+
+def ratio_proof(scoped, cik, accession):
+    # #1298 may have changed an old Yahoo basis after actually checking the same filing.
+    # A bare changed basis string cannot substitute for that official security evidence.
+    prefix = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/"
+    proof = scoped.get("proof") or ""
+    return proof if proof.startswith(prefix) and scoped.get("underlying") in {"direct", "ordinary"} else None
 
 
 def gap_fill(doc, facts, cik, covers, day, tags):
@@ -100,15 +137,20 @@ def gap_fill(doc, facts, cik, covers, day, tags):
               str(c.get("cik", "")).lstrip("0") == cik and c.get("accession") == a and
               valid_date(c.get("filed")) and c["filed"] <= day and valid_date(c.get("end"))}
     scoped = doc.get("adrRatio") or {}
+    revisions = (doc.get("quality") or {}).get("revisions") or []
+    prior_yahoo = any((r.get("oldAdrRatio") or {}).get("basis") == "Yahoo"
+                      and (r.get("newAdrRatio") or {}).get("proof") == scoped.get("proof") for r in revisions)
     issues = set((doc.get("quality") or {}).get("issues") or [])
     standards = {std for issue, std in (("foreign-gaap", "us-gaap"), ("ifrs", "ifrs-full")) if issue in issues}
     pos = defaultdict(list)
     for i, e in enumerate(ends):
         pos[at(data.get("secEnd"), i) or e].append(i)
-    held, allfacts = {}, cells(facts.get("facts") or {}, currency, valid_date(day), tags)
+    blocks = facts.get("facts") or {}
+    held, allfacts = {}, cells(blocks, currency, valid_date(day), tags)
+    absent = absent_reason_index(blocks, currency, tags)
     candidates, rejected, comparisons = defaultdict(list), defaultdict(set), defaultdict(dict)
     # Keep independently stored years only: our own fills cannot bootstrap more "proof" on pass two.
-    own = {r["end"] for r in (doc.get("quality") or {}).get("revisions") or []
+    own = {r["end"] for r in revisions
            if (r.get("filedEps") or {}).get("rule") == RULE}
     for (acc, form, tax, filed, start, end), values in allfacts.items():
         if len(pos[end]) != 1 or not values.get(FIELD):
@@ -138,7 +180,8 @@ def gap_fill(doc, facts, cik, covers, day, tags):
             continue
         factor = 1 if direct else cover.get("factor") if public else scoped.get("epsFactor")
         unit = (cover.get("printedUnits") or {}).get(f"{tax}:{tags[tax][1].lower()}|{start}|{end}")
-        if not public and (scoped.get("basis") != "ADR" or scoped.get("periodScoped") or form.startswith("10-K")):
+        if not public and (scoped.get("basis") != "ADR" or scoped.get("periodScoped") or form.startswith("10-K") or
+                           prior_yahoo and not ratio_proof(scoped, cik, acc)):
             reason("listed-security-cover-required")
             continue
         if public and not direct and factor != 1 and unit not in {"ordinary", "ads"}:
@@ -185,7 +228,8 @@ def gap_fill(doc, facts, cik, covers, day, tags):
             held[ends[i]] = "conflicting-filing-values-or-standard"
             continue
         if not options:
-            held[ends[i]] = ",".join(sorted(rejected[i])) or "no-filed-annual-diluted-eps-in-currency"
+            held[ends[i]] = ",".join(sorted(rejected[i])) or absent.get(
+                at(data.get("secEnd"), i) or ends[i], "no-filed-standard-diluted-eps-for-period")
             continue
         winner = None
         for r in sorted(options, key=lambda r: (r.has_cover, r.filed, r.accession), reverse=True):
@@ -222,9 +266,9 @@ def gap_fill(doc, facts, cik, covers, day, tags):
                  "amount": raw, "multiplier": [mult.numerator, mult.denominator], "basisThrough": day, "value": amount,
                  "income": income, "incomeRounding": 0, "listedRatio": factor, "splitDivisor": divisor, "filed": filed,
                  "end": end, "start": start, "overlapYears": witnesses}
-        stamp["ratioAtFill"] = {k: scoped.get(k) for k in ("basis", "epsFactor", "periodScoped")}
-        if public:
-            stamp["coverUrl"] = link + "R1.htm"
+        stamp["ratioAtFill"] = {k: scoped.get(k) for k in ("basis", "epsFactor", "periodScoped", "underlying")}
+        if public or ratio_proof(scoped, cik, acc):
+            stamp["coverUrl"] = ratio_proof(scoped, cik, acc) or link + "R1.htm"
         a["values"].setdefault(FIELD, [None]*len(ends))[i] = amount
         receipts = a.setdefault("filedEps", [None]*len(ends))
         receipts[i] = {**(receipts[i] or {}), FIELD: stamp}
@@ -241,7 +285,7 @@ def receipt_still_on_basis(doc, stamp):
     if stamp.get("rule") != RULE:
         return True
     ratio = doc.get("adrRatio") or {}
-    if {k: ratio.get(k) for k in ("basis", "epsFactor", "periodScoped")} != stamp.get("ratioAtFill"):
+    if {k: ratio.get(k) for k in ("basis", "epsFactor", "periodScoped", "underlying")} != stamp.get("ratioAtFill"):
         return False
     split = doc.get("split") or {}
     if not us_annual_pe.valid_split_entries(split):
