@@ -115,11 +115,11 @@ test('Taiwan opens with the MIS quote while intraday history is still loading', 
     await expect.poll(() => requested).toBe(true);
     await expect(page.getByText('報價載入中…')).toBeVisible();
     releaseLive();
-    await expect(page.getByTestId('header-quote')).toContainText('1,828.00');
+    await expect(page.getByTestId('header-quote').locator('b')).toHaveText('1,828');
     await expect(page.getByTestId('live-time')).toContainText('即時報價');
     releaseHistory();
     await expect(page.getByTestId('ohlc-header')).toContainText('O ');
-    await expect(page.getByTestId('header-quote')).toContainText('1,828.00');
+    await expect(page.getByTestId('header-quote').locator('b')).toHaveText('1,828');
   } finally {
     releaseLive();
     releaseHistory();
@@ -262,9 +262,10 @@ for (const symbol of ['2330.TW', '6488.TWO', '^TWII', '^TWOII']) {
       return route.fulfill({ json: { results, errors: {} } });
     });
     await page.goto(`./?page=chart&symbol=${encodeURIComponent(symbol)}&tf=1D`);
-    const formatted = (value: number) => value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    await expect(page.getByTestId('header-quote')).toContainText(formatted(price));
-    await expect(page.getByTestId('ohlc-header')).toContainText(formatted(price));
+    const digits = symbol.startsWith('^') ? 2 : 0;
+    const formatted = (value: number) => value.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    await expect(page.getByTestId('header-quote').locator('b')).toHaveText(formatted(price));
+    await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText('C ' + formatted(price));
     await expect(page.getByTestId('live-time')).toContainText('即時報價');
     await expect(page.getByTestId('chart-data-state')).toHaveText('即時');
     await openStockMenu(page);
@@ -277,8 +278,8 @@ for (const symbol of ['2330.TW', '6488.TWO', '^TWII', '^TWOII']) {
     await closeStockMenu(page);
     price += symbol.startsWith('^') ? 0.1 : 1;
     await page.clock.fastForward(61_000);
-    await expect(page.getByTestId('header-quote')).toContainText(formatted(price));
-    await expect(page.getByTestId('ohlc-header')).toContainText(formatted(price));
+    await expect(page.getByTestId('header-quote').locator('b')).toHaveText(formatted(price));
+    await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText('C ' + formatted(price));
     expect(requests).toHaveLength(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     if (symbol === '^TWII' || symbol === '2330.TW') await page.screenshot({ path: info.outputPath(`mis-${symbol === '^TWII' ? 'index' : 'stock'}.png`) });

@@ -30,9 +30,39 @@ export function formatHeaderChange(value: number, market: string): string {
   return taiwanHeaderChange.format(Math.abs(value) < .005 ? 0 : value);
 }
 
+export type StockPriceMarket = 'TW' | 'US';
+
+function taiwanStockDigits(price: number) {
+  const digits = price < 50 ? 2 : price < 500 ? 1 : 0;
+  // Historical adjusted prices may not lie on today's price grid. Do not
+  // round off cents that used to be visible in the chart's readout.
+  return Math.abs(price - displayRounded(price, digits)) > 1e-8 ? 2 : digits;
+}
+
+/** Non-stock series keep their own unit and precision. Use the same close
+ * regime for a US candle's OHLC and move (including a move smaller than $1). */
+export function formatStockPrice(value: number | null, market: StockPriceMarket, close: number): string {
+  return formatPrice(value, market === 'US' ? close < 1 ? 4 : 2 : taiwanStockDigits(value ?? close));
+}
+
+export function formatStockMove(value: number, market: StockPriceMarket, close: number, previous: number): string {
+  // Across Taiwan tick tiers, e.g. 49.95 → 50, keep the finer of the two
+  // precisions or a valid cent move can turn into zero on screen.
+  return formatPrice(value, market === 'US' ? close < 1 ? 4 : 2
+    : Math.max(taiwanStockDigits(close), taiwanStockDigits(previous)));
+}
+
+export function percentOfPriceChange(change: number, previous: number): number | null {
+  return Number.isFinite(change) && Number.isFinite(previous) && previous !== 0 ? change / previous * 100 : null;
+}
+
+export function formatSignedPriceChange(change: number, price: (value: number) => string, arrows = false): string {
+  return arrows ? `${change > 0 ? '▲ ' : change < 0 ? '▼ ' : ''}${price(Math.abs(change))}`
+    : `${change > 0 ? '+' : ''}${price(change)}`;
+}
+
 export function formatCandleChange(change: number, previous: number, price: (value: number) => string): string {
-  const signed = `${change > 0 ? '+' : ''}${price(change)}`;
-  return `${signed} (${previous ? formatPercent(change / previous * 100) : '—'})`;
+  return `${formatSignedPriceChange(change, price)} (${formatPercent(percentOfPriceChange(change, previous))})`;
 }
 
 export function formatRatio(value: number | null | undefined): string {

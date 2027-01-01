@@ -1108,8 +1108,9 @@ test('[foreign-flow] a signed-out visitor cannot inherit the previous private ch
   });
   await openPersonalChart(page);
   const flow = page.getByRole('region', { name: '外資買賣超' });
-  await expect(flow).toContainText('FinMind');
+  await expect(flow.locator('button strong')).toHaveText('上市外資');
   await openForeignDetails(flow);
+  await expect(flow).toContainText('FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究');
   await expect(flow).toContainText('+54,321 張');
   await expect(flow).toContainText('持股暫時無法讀取');
   await page.evaluate(() => {

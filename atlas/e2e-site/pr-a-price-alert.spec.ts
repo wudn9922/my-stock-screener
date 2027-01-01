@@ -122,7 +122,7 @@ test('batch14 A4 A5 A6 A22 Taiwan backtest verifies today’s close and the acti
   for (const width of [600, 1440]) {
     await page.setViewportSize({ width, height: width === 600 ? 600 : 950 });
     await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-    await expect(page.getByTestId('ohlc-header')).toContainText('C 2,008.00');
+    await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText('C 2,008');
     await openPanel(page, 'backtest');
     const panel = page.locator('.backtest-panel');
     await expect(panel.getByLabel('初始資金')).toHaveValue('1000000');
