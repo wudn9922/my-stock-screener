@@ -37,6 +37,16 @@ it('gives an index its volume pane only when it has volume', () => {
   }
 });
 
+it('does not open a compact index volume pane for raw quantities hidden by the turnover view', () => {
+  for (const symbol of ['^TWII', '^TWOII']) {
+    const engine = Object.assign(engineFor(symbol, 100), { legacyVolumeVisible: true, timeframe: '1D',
+      indicators: { candlesOnlyScale: false }, bars: [{ volume: 0, volumeUnknown: true }],
+      tradedResult: { bars: [{ volume: 4_070_000 }] }, placeDailyVolume: vi.fn() });
+    engine.syncVolumePane([]);
+    expect(engine.placeDailyVolume).toHaveBeenCalledExactlyOnceWith(false);
+  }
+});
+
 it('updates the compact daily index volume pane only when a same-time patch changes volume availability', () => {
   for (const [symbol, timeframe, phone, before, after, placement] of [
     ['^TWII', '1D', true, 0, 4_800e8, [true]],
