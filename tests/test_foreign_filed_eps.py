@@ -131,6 +131,17 @@ class Originals(unittest.TestCase):
         doc["foreignReporter"] = False
         self.assertIsNone(valuation.foreign_filed_annual(doc, old, q, {}))
 
+    def test_matching_observations_keep_amounts_but_gain_filed_provenance(self):
+        doc = document("TSM", "2025-12-31", 1697604000000, 327.35, 327.35)
+        doc["annual"]["src"] = ["yahoo"]
+        checked, _ = eps.review(doc, None, 1046179, {}, DAY)
+        self.assertEqual(checked["annual"]["values"], doc["annual"]["values"])
+        self.assertEqual(checked["annual"]["fieldSrc"][0]["epsDiluted"], "sec")
+        result = valuation.foreign_filed_annual(checked, {"method": "net income / ADR count"},
+                                                {"priceDate": DAY, "price": 330}, {"TWD": 33.0668})
+        self.assertEqual(result["annualAssessment"]["status"], "filed")
+        self.assertEqual(result["epsAnnual"], round(327.35/33.0668, 4))
+
     def test_unknown_and_correct_historical_multipliers_are_not_changed(self):
         for key in ("BABA", "TSM", "SHEL", "TS", "TEO", "TGS", "CP", "CNQ", "CM", "NVO", "UNKNOWN"):
             doc = document(key, "2015-12-31", 3, 1.1, 1)

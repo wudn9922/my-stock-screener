@@ -283,6 +283,11 @@ def review(document, facts, cik, covers, today):
                 if len(candidates) != 1:
                     reasons["conflicting-filed-columns"] += 1
                     continue
+                # Even if a pre-existing vendor number already matches, the filed EPS and
+                # its exact parent-income anchor are now identified. Preserve their provenance.
+                stamp_source(series, i, field)
+                if old_income == col.income:
+                    stamp_source(series, i, "netIncome")
                 tags = series.setdefault("filedEps", [None] * len(series["end"]))
                 fr = Fraction(str(col.factor))
                 tags[i] = {**(tags[i] or {}), field: {"accn": col.accession, "url": source, "standard": standard,

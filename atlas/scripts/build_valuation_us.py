@@ -447,11 +447,11 @@ def foreign_filed_annual(document, record, quote, rates):
     rate = rates.get(stamp["currency"]) or (prior.get("rate") if prior.get("accession") == stamp["accn"]
                                             and prior.get("currency") == stamp["currency"] else None)
     eps = round4(stamp["value"] / rate) if rate and rate > 0 else None
-    status = "filed" if eps is not None else "review"
+    status = "filed" if eps is not None else ("loss" if stamp["value"] < 0 else "review")
     if eps is not None and us_annual_pe.out_of_range(eps, quote.get("price")):
         eps, status = None, "review"
     return {"epsAnnual": eps, "annualPeriodEnd": row.end, "fiscalYear": row.year, "annualSource": "SEC（財報）",
-            "annualAssessment": {"status": status, "reason": "reported" if status == "filed" else "share-basis"},
+            "annualAssessment": {"status": status, "reason": {"filed": "reported", "review": "share-basis", "loss": "filed-loss"}[status]},
             "foreignFiledAnnual": {"accession": stamp["accn"], "currency": stamp["currency"], "rate": rate,
                                    "period": row.end, "reportedPerListedShare": stamp["value"]}}
 
