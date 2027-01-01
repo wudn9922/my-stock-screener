@@ -1,5 +1,6 @@
 import { test as base, type BrowserContext, type BrowserContextOptions } from '@playwright/test';
 import { networkBoundary } from './network-boundary.mjs';
+import { traceResizeLoops } from './resize-loop';
 import { retryWebKitInternalError } from './webkit-navigation';
 
 export type Boundary = Awaited<ReturnType<typeof networkBoundary>>;
@@ -19,10 +20,12 @@ export const test = base.extend<NetworkFixtures>({
     }
   }, { auto: true }],
   proxy: async ({ networkGuard }, use) => use(networkGuard.proxy),
-  context: async ({ context, networkGuard, browserName }, use) => {
+  context: async ({ context, networkGuard, browserName }, use, testInfo) => {
     await networkGuard.register(context);
     if (browserName === 'webkit') context.on('page', page => retryWebKitInternalError(page));
+    const report = browserName === 'webkit' ? await traceResizeLoops(context, testInfo) : null;
     await use(context);
+    await report?.();
   },
   request: async ({ playwright, baseURL, networkGuard }, use) => {
     const request = await playwright.request.newContext({ baseURL, proxy: networkGuard.proxy });
