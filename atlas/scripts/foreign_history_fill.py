@@ -13,6 +13,7 @@ import re
 
 import build_financials as fin
 import foreign_statements as foreign
+import foreign_period_review as period_review
 import sec_ifrs
 
 AMOUNTS = ("revenue", "netIncome")
@@ -322,14 +323,11 @@ class Facts:
                 if any(not f or f.value != annual_value for f in annual.values()):
                     return None, "annual-restatement-or-disagreement"
                 records = [f for f in annual.values() if f.form in self.basis.annual_forms]
-                if len({f.accn for f in records}) < 2 or not any(
-                        0 <= (date.fromisoformat(f.filed)-end).days <= 183 for f in records):
+                originals = [f for f in records if 0 <= (date.fromisoformat(f.filed)-end).days <= 183]
+                if not originals:
                     refused = "original-and-comparative-annual-required"
                     continue
-                first = min(f.filed for f in records)
-                if not any(f.filed >= (end + timedelta(days=330)).isoformat() for f in records):
-                    refused = "original-and-comparative-annual-required"
-                    continue
+                first = min(f.filed for f in originals)
                 receipts, amounts = {}, []
                 for (left, right), v in zip(((start, e1), (e1+one, e2), (e2+one, e3)), quarters, strict=True):
                     filings = table.get((left, right), {})
@@ -351,18 +349,36 @@ class Facts:
                 first_nine = [f for f in nine.values() if f.filed <= first]
                 later_nine = [f for f in nine.values() if f.filed > first]
                 direct_q4 = [f for f in direct.values() if f.filed >= end.isoformat()]
-                if direct_q4:
+                # Stronger than two comparative filings: the year and its Q4 or first
+                # nine months are explicitly on the SAME accession. Every stored
+                # single has already matched identical concept/currency/period facts.
+                original_accns = {f.accn for f in originals}
+                same_q4 = [f for f in direct_q4 if f.accn in original_accns]
+                same_nine = [f for f in nine.values() if f.accn in original_accns]
+                repeat = len({f.accn for f in records}) >= 2 and any(
+                    f.filed >= (end + timedelta(days=330)).isoformat() for f in records)
+                if same_q4 or same_nine:
+                    bridge = [min(same_q4 or same_nine, key=lambda f: (f.filed, f.accn))]
+                    bridge_kind = "original-year-and-printed-Q4" if same_q4 else "original-year-and-9m"
+                elif not repeat:
+                    refused = "original-and-comparative-annual-required"
+                    continue
+                elif direct_q4:
                     bridge = [min(direct_q4, key=lambda f: f.filed)]
+                    bridge_kind = "reported-Q4"
                 elif first_nine and later_nine:
                     bridge = [min(first_nine, key=lambda f: f.filed), max(later_nine, key=lambda f: f.filed)]
+                    bridge_kind = "original-and-comparative-9m"
                 else:
                     refused = "no-annual-vintage-bridge"
                     continue
-                proof = {"source": "sec", "method": "annual-minus-three-proved-quarters", "concept": tag,
-                         "currency": self.unit, "taxonomy": self.basis.taxonomy, "start": start.isoformat(),
-                         "bridge": "reported-Q4" if direct_q4 else "original-and-comparative-9m",
-                         "accessions": sorted({*receipts.values(), *(f.accn for f in records), *(f.accn for f in bridge)})}
-                results.append((val, proof))
+                printed = direct_q4 and min(direct_q4, key=lambda f: (f.filed, f.accn))
+                proof = {"source": "sec", "method": "filed-single-quarter" if printed else "annual-minus-three-proved-quarters",
+                         "concept": tag, "currency": self.unit, "taxonomy": self.basis.taxonomy, "start": start.isoformat(),
+                         "accn": printed.accn if printed else bridge[-1].accn, "bridge": bridge_kind,
+                         "accessions": sorted({*receipts.values(), *(f.accn for f in records), *(f.accn for f in bridge),
+                                               *((printed.accn,) if printed else ())})}
+                results.append((printed.value if printed else val, proof))
         return (results[0], None) if results else (None, refused)
 
 
@@ -396,10 +412,12 @@ def extend(document, tw, payload, cik, now, *, adr=True, q4=True):
                 row["fy"], row["fq"] = original.get(day, (int(day[:4]), int(day[5:7]) // 3))
             periods[kind] = fin.write_section(ordered, sections["extras"][kind], kind == "quarterly")
     for _, end, parts in targets(periods) if q4 else ():
-        if not payload or not cik or not foreign.same_payload(payload, str(cik).zfill(10)) or not basis or not document.get("currency"):
+        if (not cik or not basis or not document.get("currency")
+                or (payload is not None and not foreign.same_payload(payload, str(cik).zfill(10)))
+                or (payload is None and not period_review.has_printed_q4(document["symbol"], cik, end))):
             reasons.note("unproved-cik-standard-or-currency", "quarterly", end)
             continue
-        if facts is None:
+        if facts is None and payload is not None:
             facts = Facts(payload, basis, document["currency"], now.date().isoformat())
         year = output["annual"][end]
         stored = output["quarterly"].get(end) or fin.period(end, {})
@@ -416,8 +434,16 @@ def extend(document, tw, payload, cik, now, *, adr=True, q4=True):
             if a is None or any(v is None for v in qs):
                 reasons.note("missing-stored-operands", "quarterly", end, name)
                 continue
-            proof, reason = facts.prove(name, a, qs, [d for _, d in parts]+[end])
+            proof, reason = (facts.prove(name, a, qs, [d for _, d in parts]+[end]) if facts else (None, "no-bulk-facts"))
+            printed = period_review.printed_q4(document, cik, end, name, a, qs, [d for _, d in parts], now)
+            if printed and (proof and proof[0] != printed[0] or reason in (
+                    "discontinued-perimeter", "annual-restatement-or-disagreement", "interim-restatement-or-scope-disagreement")):
+                proof, reason = None, "conflicting-filed-Q4"
+            elif printed:
+                proof, reason = printed, None
             if proof is None:
+                if period_review.has_printed_q4(document["symbol"], cik, end) and reason in ("no-bulk-facts","missing-filed-operands"):
+                    reason = "printed-quarter-does-not-match-stored-prior-periods-or-scope"
                 reasons.note(reason, "quarterly", end, name)
                 continue
             cells[name], receipts[name] = proof
@@ -438,4 +464,14 @@ def extend(document, tw, payload, cik, now, *, adr=True, q4=True):
     updated["source"] = document.get("source", fin.SOURCE_MIXED)  # exact added sources are on each cell
     if not foreign.keeps_stored_values(sections, fin.read_sections(updated)):
         raise ValueError("foreign history pass would alter an existing value or source")
+    for kind, end, names, _ in changes:
+        if kind != "quarterly":
+            continue
+        for name in names:
+            row = output[kind][end]
+            receipt = row["extra"][PROOF]["fields"][name]
+            if receipt.get("accn"):
+                record = fin.revision(period_review.Q4_KIND, kind, end, name, None, row["values"][name], now.date().isoformat())
+                record.update(accn=receipt["accn"], source=receipt.get("url"), currency=document["currency"], method=receipt["method"])
+                updated["quality"].setdefault("revisions", []).append(record)
     return updated, changes, reasons
