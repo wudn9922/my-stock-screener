@@ -155,10 +155,11 @@ def filed_facts(document, facts, cik, covers, reasons):
                         days = (date.fromisoformat(f["end"]) - date.fromisoformat(f["start"])).days
                     except (TypeError, ValueError, KeyError):
                         continue
-                    if not 350 <= days <= 380:
-                        continue
-                    groups[(f["start"], f["end"])][k].add(f["val"])
-            for (start, end), cols in groups.items():
+                    kind = "quarterly" if 75 <= days <= 105 else "annual" if 350 <= days <= 380 else None
+                    if kind is None:
+                        continue  # Never treat YTD or six-month columns as single quarters.
+                    groups[(kind, f["start"], f["end"])][k].add(f["val"])
+            for (kind, start, end), cols in groups.items():
                 if (end > cover["end"] or len(cols[income]) != 1 or any(len(v) > 1 for v in cols.values())
                         or any(e[0] > end for e in (document.get("split") or {}).get("events", ()))):
                     reasons["period-conflict-or-share-basis-unconfirmed"] += 1
@@ -174,7 +175,7 @@ def filed_facts(document, facts, cik, covers, reasons):
                     factor = 1 if direct or unit == "ads" else cover["factor"]
                     amount = next(iter(cols[tag]))
                     result.append((standard, evidence.Column(acc, "R1.htm", end, next(iter(cols[income])),
-                                  amount if n == 0 else None, amount if n == 1 else None, factor,
+                                  amount if n == 0 else None, amount if n == 1 else None, factor, kind,
                                   common=next(iter(cols["NetIncomeLossAvailableToCommonStockholdersBasic"]), None))))
     return result
 

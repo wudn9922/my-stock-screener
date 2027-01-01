@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import nullcontext
 from datetime import date
 import json
+from itertools import zip_longest
 from pathlib import Path
 import sys
 import zipfile
@@ -82,14 +83,15 @@ def run(report, day, archive=None, covers=None, valuation_file=None, universe_fi
         decision = valuation.foreign_filed_annual(after, original, quote, {"USD": 1., **(fx or {})})
         if updated or decision and decision.get("epsAnnual") != original.get("epsAnnual"):
             b, a = [build_growth.build_row(key, doc, date.fromisoformat(day)) for doc in (d, after)]
-            growth = {freq: [(i, x, y) for i, (x, y) in enumerate(zip((b or [None]*8)[index] or (),
-                        (a or [None]*8)[index] or (), strict=False)) if x != y]
+            growth = {freq: [(i, x, y) for i, (x, y) in enumerate(zip_longest((b or [None]*8)[index] or (),
+                        (a or [None]*8)[index] or ())) if x != y]
                       for freq, index in (("quarter", 5), ("annual", 7))}
             old_eps = original.get("epsAnnual")
             new_eps = decision.get("epsAnnual") if decision else old_eps
             effects.append({"symbol": key, "annualPeBefore": annual_pe(old_eps, quote.get("price")),
                             "annualPeAfter": annual_pe(new_eps, quote.get("price")),
-                            "oldEpsUsd": old_eps, "newEpsUsd": new_eps, "decision": decision, "growth": growth})
+                            "oldEpsUsd": old_eps, "newEpsUsd": new_eps, "decision": decision, "growth": growth,
+                            "oldGrowthEnd": (b or [None]*5)[3:5], "newGrowthEnd": (a or [None]*5)[3:5]})
     return {"date": day, "archiveUsed": bool(archive), "totals": dict(totals), "heldIssuers": dict(reasons),
             "secondPassChanges": 0, "issuers": entries, "impacts": effects}
 

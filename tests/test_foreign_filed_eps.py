@@ -181,6 +181,29 @@ class ParsedCover(unittest.TestCase):
         c["underlying"] = "direct"
         self.assertIsNone(eps.review(doc, facts, "778", {ACC: c}, DAY)[0])
 
+    def test_only_an_actual_single_quarter_in_a_20f_may_fill_quarterly_eps(self):
+        end = "2025-09-30"
+        cover = {"symbol": "ZZZ", "cik": "777", "accession": ACC, "underlying": "direct", "factor": 1,
+                 "filed": "2026-03-03", "end": "2025-12-31"}
+        f = {"accn": ACC, "filed": cover["filed"], "form": "20-F", "start": "2025-07-01", "end": end}
+        def facts(f):
+            return {"cik": 777, "facts": {"us-gaap": {"EarningsPerShareDiluted": {"units": {"USD/shares": [dict(f, val=.47)]}},
+                   "NetIncomeLoss": {"units": {"USD": [dict(f, val=1000)]}}}}}
+        doc = document("ZZZ", end, 1000, quarterly=True)
+        checked, _ = eps.review(doc, facts(f), "777", {ACC: cover}, DAY)
+        self.assertEqual(checked["quarterly"]["values"]["epsDiluted"], [.47])
+        self.assertIsNone(eps.review(checked, facts(f), "777", {ACC: cover}, DAY)[0])
+        for start in ("2025-01-01", "2025-04-01"):
+            self.assertIsNone(eps.review(doc, facts(f | {"start": start}), "777", {ACC: cover}, DAY)[0])
+
+    def test_source_override_in_one_period_does_not_change_other_certified_rows_on_second_pass(self):
+        section = {"end": ["2024-03-31", "2025-03-31"], "src": ["sec", "yahoo"]}
+        eps.stamp_source(section, 0, "epsBasic")
+        eps.stamp_source(section, 1, "epsBasic")
+        stable = deepcopy(section)
+        eps.stamp_source(section, 0, "epsBasic")
+        self.assertEqual(stable, section)
+
     def test_inline_context_checks_issuer_dim_and_period(self):
         html = '''<xbrli:context id="c"><xbrli:identifier>0000777</xbrli:identifier><xbrli:startdate>2025-01-01</xbrli:startdate>
         <xbrli:enddate>2025-12-31</xbrli:enddate></xbrli:context>
