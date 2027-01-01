@@ -344,6 +344,13 @@ def review(document, facts, cik, covers, today):
                                  for r in (document.get("quality") or {}).get("revisions", ()))):
         bank_interims(copied, cik)
     if not done:
+        if contract and any((x or {}).get("epsDiluted") for x in (copied.get("annual") or {}).get("filedEps") or []):
+            previous = copied.get("adrRatio") or {}
+            if previous.get("epsFactor") == contract.current and not previous.get("proof"):
+                # Same numeric ratio as before. Identify a direct common share correctly
+                # without replacing any old BABA split treatment or re-scaling a value.
+                copied["adrRatio"] = {**previous, "underlying": contract.underlying,
+                                      "proof": url(cik, contract.accession, contract.exhibit)}
         return (None if copied == document else copied), reasons
     quality = copied.setdefault("quality", {})
     quality.setdefault("revisions", []).extend(done)

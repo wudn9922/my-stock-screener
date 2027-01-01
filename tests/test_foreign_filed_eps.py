@@ -134,8 +134,11 @@ class Originals(unittest.TestCase):
     def test_matching_observations_keep_amounts_but_gain_filed_provenance(self):
         doc = document("TSM", "2025-12-31", 1697604000000, 327.35, 327.35)
         doc["annual"]["src"] = ["yahoo"]
+        doc["adrRatio"] = {"epsFactor": 5, "basis": "ADR", "pairs": 4}
         checked, _ = eps.review(doc, None, 1046179, {}, DAY)
         self.assertEqual(checked["annual"]["values"], doc["annual"]["values"])
+        self.assertIn("www.sec.gov", checked["adrRatio"]["proof"])
+        self.assertEqual(checked["adrRatio"]["epsFactor"], 5)
         self.assertEqual(checked["annual"]["fieldSrc"][0]["epsDiluted"], "sec")
         result = valuation.foreign_filed_annual(checked, {"method": "net income / ADR count"},
                                                 {"priceDate": DAY, "price": 330}, {"TWD": 33.0668})
