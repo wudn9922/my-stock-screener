@@ -96,8 +96,17 @@ describe('Taiwan foreign 13-week buying filter', () => {
     expect(serializeFilters(steady)).toBe('fb:13');
     expect(activeChips(steady).map(chip => chip.label)).toEqual(['外資 13 週持續買進']);
     expect(serializeFilters(removeFilter(steady, 'fbuy'))).toBe('');
-    expect(parseFilters('fb:26').fbuy).toBe(false);
+    for (const other of ['fb:26', 'fb:13:2', 'fb:13:3:1']) expect(parseFilters(other).fbuy).toBe(false);
     expect(foreignSteadyPill(file, '9933.TW')?.text).toMatch(/^外資 \+2\.\d\d 點$/);
+  });
+
+  it('can ask for three points instead', () => {
+    const more = parseFilters('fb:13:3');
+    expect(file.stocks['2317.TW']!.buying![0]).toBeGreaterThan(3);
+    expect(symbols(applyFilters(items, more, { market: 'TW', foreignRanking: file }))).toEqual(['2317.TW']);
+    expect(serializeFilters(more)).toBe('fb:13:3');
+    expect(activeChips(more).map(chip => chip.label)).toEqual(['外資 13 週持續買進 ≥3 點']);
+    expect(serializeFilters(removeFilter(more, 'fbuy'))).toBe('');
   });
 
   it('says which stocks cannot be judged, and blocks without figures instead of showing an unfiltered list', () => {

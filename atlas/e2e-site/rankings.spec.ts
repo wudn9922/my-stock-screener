@@ -85,7 +85,7 @@ test('filters Taiwan rows by 13 weeks of foreign buying and never shows unfilter
   const sheet = page.getByRole('dialog', { name: '篩選條件' });
   await sheet.getByRole('button', { name: '籌碼', exact: true }).click();
   await expect(sheet).toContainText('1 檔未滿 13 週');
-  await sheet.getByRole('group', { name: '外資買進' }).getByRole('button', { name: '外資 13 週持續買進' }).click();
+  await sheet.getByRole('group', { name: '外資買進' }).getByRole('button', { name: '外資 13 週持續買進', exact: true }).click();
   await sheet.getByRole('button', { name: '套用（1 檔）' }).click();
   await expect(page.locator('.screener-row')).toHaveCount(1);
   await expect(page.locator('.screener-row')).toContainText('中鼎');
