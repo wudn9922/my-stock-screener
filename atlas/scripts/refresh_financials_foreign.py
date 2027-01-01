@@ -33,6 +33,8 @@ import foreign_breaks as breaks
 import foreign_corrections as corrections
 import foreign_filing_basis as filing_basis
 import foreign_history_fill as history_fill
+import foreign_period_review as period_review
+import foreign_presentation_periods as presentation_periods
 import foreign_older_years as older_years
 import foreign_statements as foreign
 from refresh_financials_us_rotation import MARKET_SEC_GAP, cohort, market_caps
@@ -45,7 +47,7 @@ MAX_FACTS = 180                      # about 0.85 s per company
 ARCHIVE_LIMITS = {"max_facts": 1000, "budget": 360}     # SEC's nightly archive on disk: no request per company
 PENDING_DAYS = 7
 SETTLED_DAYS = 45
-OLDER_RULES = 5                  # raised when the archive pass can find or correct more: every file is searched again
+OLDER_RULES = 6                  # raised when the archive pass can find or correct more: every file is searched again
 EVIDENCE_DAYS = 3                    # SEC frames show a newer annual report
 NEW_REPORT_DAYS = 45
 FRAMES_DAYS = 14                     # the foreign part of us-sec.json is refreshed weekly
@@ -187,6 +189,9 @@ def check(key, document, cik, facts, target, fetch, now):
     """One company's facts → (document or None, log text or None, reason). fetch: Yahoo's timeseries, on demand."""
     if facts is None:
         return None, None, "no-facts"
+    if target and presentation_periods.receipt(cik, document.get("currency"), target):
+        rebuilt, reason = presentation_periods.rebuild(document, cik, facts, target, now)
+        return rebuilt, rebuilt and f"filed presentation currency {document['currency']} -> {target}", reason
     if target:
         rebuilt, reason = foreign.rebuild_currency(document, key, cik, facts, None, target, now)
         if reason is None:
@@ -228,6 +233,10 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
     def target_of(key):
         seen = observations.get(key)
         currency = seen.get("to") if isinstance(seen, dict) else None
+        if key == "DEO" and documents[key]["currency"] == "GBP":
+            # The issuer filed a presentation-currency change notice. Do not wait
+            # for a vendor discrepancy to rediscover it. check() verifies CIK + filing.
+            return "USD"
         return currency if currency != documents[key]["currency"] else None
 
     for key in keys:
@@ -257,6 +266,12 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
 
     def store(key, updated, log, rebuilt=False, source="SEC"):
         document = documents[key]
+        if any(r.get("kind") in (period_review.Q4_KIND, period_review.CURRENCY_KIND) or
+               r.get("why") == "filed-interim-not-fiscal-year" for r in
+               (updated.get("quality") or {}).get("revisions", ())):
+            period_review.protect(updated, document)
+            if updated == document:
+                return
         write_atomic(str(out / f"{key}.json"), updated)
         print(f"{key}: {source} {log}")
         stats["updated"] += 1
@@ -344,7 +359,7 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
                 except PAYLOAD_ERRORS as error:
                     updated, reason = None, "invalid-facts"
                     print(f"::warning::{key}: unusable SEC facts ({type(error).__name__}); file kept")
-            if updated and target and not rebuild:
+            if updated and target and not rebuild and not presentation_periods.receipt(cik, document.get("currency"), target):
                 updated, reason = None, "currency-ready"
                 print(f"::notice::{key}: {log} confirmed by SEC and Yahoo; the stored series waits for approval")
             if updated:
@@ -374,7 +389,8 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             updated, years = older_years.extend(documents[key], key, tickers[key], facts, now)
             if updated:
                 store(key, updated, described(years))
-            updated = breaks.extend(documents[key], tickers[key], facts, now)
+            updated = presentation_periods.preserve_archived_currency(
+                documents[key], breaks.extend(documents[key], tickers[key], facts, now))
         except PAYLOAD_ERRORS as error:
             print(f"::warning::{key}: archive not read ({type(error).__name__}); file kept")
             updated = None
@@ -393,6 +409,12 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             stats["corrected"] += len(changes)
             store(key, checked, f"filing basis: {len(changes)} monetary cells")
         try:
+            checked, _ = period_review.review_annual(documents[key], tickers[key], facts, now)
+            if checked:
+                store(key, checked, "reviewed fiscal durations")
+            half = presentation_periods.update_halves(documents[key], tickers[key], facts, now)
+            if half:
+                store(key, half, "filed half-years; never single quarters")
             fill_history(key, "q4", facts, tickers[key])
         except PAYLOAD_ERRORS as error:
             print(f"{key}: foreign history evidence unusable ({type(error).__name__}); file remains due")
