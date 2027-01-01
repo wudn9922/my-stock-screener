@@ -82,7 +82,7 @@ def groups(payload, ends, as_of):
                 continue
             start, end, filed, acc, form = (fact.get(k) for k in ("start", "end", "filed", "accn", "form"))
             if (not day(start) or not day(end) or not day(filed) or not start < end <= filed <= as_of
-                    or not ACC.fullmatch(str(acc)) or form not in ("10-K", "10-Q", "10-K/A", "10-Q/A")
+                    or not ACC.fullmatch(str(acc)) or form not in ("10-K", "10-Q", "10-K/A", "10-Q/A", "8-K", "8-K/A")
                     or any(fact.get(k) for k in ("segment", "dimensions", "axis", "member"))):
                 continue
             cell = by_period[(start, end, filed, acc, form)]
@@ -224,6 +224,42 @@ def derived_receipt(doc, indexed, i, field):
 
 
 
+def held_reason(valid, field, row, compared, originals):
+    if not valid:
+        return "no-bulk-evidence"
+    if not compared:
+        return "no-matching-sec-duration"
+    if len({g[0] for g in compared}) != 1:
+        return "different-period-starts"
+    if len(originals) != 1:
+        return "no-unique-timely-original"
+    v = originals[0][-1]
+    if field in EPS_TAG and same(eps_of(v, field), row[field]):
+        if (any(t in v for t in COMMON) and finite(row.get("netIncome"))
+                and corroborates(row[field], v.get(SH if field == "epsDiluted" else BSH), common_num(v, field))
+                and row[field] * row["netIncome"] < 0):
+            return "filed-common-earnings-differ-from-parent"
+        return "original-confirms-stored-eps"
+    if field == "netIncome" and same(v.get(NET), row[field]):
+        return "original-confirms-stored-parent-income"
+    if field in MONEY and same(dollar_line(v, field), row[field]):
+        return "original-confirms-stored-line"
+    return "missing-independent-corroboration-or-competing-filing"
+
+
+def held_q4_reason(doc, b, i, field, valid, indexed, sec_end):
+    if at(b.get("fq"), i) != 4:
+        return "not-a-derived-fourth-quarter"
+    end = b["end"][i]
+    if (field in ((doc.get("secQ4EpsFacts") or {}).get(end) or {})
+            or (end in (doc.get("q4EpsSources") or {}))
+            or any(eps_of(g[-1], field) is not None for g in indexed.get(("quarterly", sec_end), []))):
+        return "has-direct-quarter-filing"
+    if not field_derived(doc, i, field):
+        return "no-field-level-derivation-proof"
+    return "missing-unanimous-filed-operands" if valid else "no-bulk-evidence"
+
+
 def review(doc, payload, cik, seen):
     if not eligible(doc):
         return []
@@ -267,7 +303,7 @@ def review(doc, payload, cik, seen):
                 proof = None
                 if field in (*EPS_TAG, *MONEY, "netIncome") and len(unique) == 1 and len({g[0] for g in comp}) == 1:
                     proof = check_filed(row, field, unique[0], comp)
-                cause = "no-bulk-evidence" if not valid else "unproven-or-legitimate-basis"
+                cause = held_reason(valid, field, row, comp, unique)
                 results.append(record(doc, b, p, i, field, old, category, proof, cause, cik, seen))
             basic, eps = (at(b["values"].get(k), i) for k in ("epsBasic", "epsDiluted"))
             if p == "quarterly" and finite(basic) and finite(eps) and eps > basic > 0:
@@ -277,7 +313,7 @@ def review(doc, payload, cik, seen):
                     receipt = derived_receipt(doc, indexed, i, field) if valid and at(b.get("fq"), i) == 4 else None
                     evidence = (None, receipt) if receipt else None
                     results.append(record(doc, b, p, i, field, row[field], "C", evidence,
-                                          "filed-or-derivation-not-proven", cik, seen))
+                                          held_q4_reason(doc, b, i, field, valid, indexed, sec_end), cik, seen))
     return results
 
 
