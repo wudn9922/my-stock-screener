@@ -47,6 +47,74 @@ for (const symbol of ['^TWII', '^TWOII', '^GSPC']) {
   });
 }
 
+// Hold the HTTP response instead of adding sleeps. The chart must handle both
+// completion orders without a resize, symbol change, or a history reload.
+for (const scenario of ['candles-first-404', 'official-first-404', 'candles-first-money', 'candles-first-no-volume'] as const) {
+  test(`TWII compact volume pane follows the available data: ${scenario}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await indexCharts(page);
+    let releaseTurnover!: () => void, releaseCandles!: () => void;
+    const turnoverGate = new Promise<void>(resolve => { releaseTurnover = resolve; });
+    const candlesGate = new Promise<void>(resolve => { releaseCandles = resolve; });
+    const officialFirst = scenario === 'official-first-404';
+    const officialMoney = scenario === 'candles-first-money';
+    const noVolume = scenario === 'candles-first-no-volume';
+    await page.route('**/report/index-turnover/twse.json', async route => {
+      if (!officialFirst) await turnoverGate;
+      if (!officialMoney) return route.fulfill({ status: 404, body: 'not found' });
+      return route.fulfill({ json: {
+        version: 1, symbol: '^TWII', unit: 'TWD', shareUnit: 'shares', firstCheckedSession: '2026-10-08',
+        asOf: '2026-10-08', generatedAt: '2026-10-08T15:41:00Z',
+        source: { provider: '臺灣證券交易所', publisher: '金融監督管理委員會證券期貨局', dataset: '每日市場成交資訊',
+          datasetUrl: 'https://data.gov.tw/dataset/11672', license: '政府資料開放授權條款第1版',
+          licenseUrl: 'https://data.gov.tw/license', notice: '依政府資料開放授權條款第1版釋出。' },
+        rows: [{ date: '2026-10-08', turnoverTwd: 480e9, shares: 7e9, officialClose: '38667.49',
+          source: 'twse', fetchedAt: '2026-10-08T15:41:00Z' }], pending: {},
+      } });
+    });
+    await page.route('**/functions/v1/market-chart**', async route => {
+      const query = new URL(route.request().url()).searchParams, interval = query.get('interval');
+      if (query.has('quotes') || query.get('symbol') !== '^TWII' || !interval) return route.fallback();
+      if (officialFirst && interval === '1d') await candlesGate;
+      if (!noVolume) return route.fallback();
+      const raw = yahooChart('^TWII', interval);
+      for (const quote of raw.chart.result[0]!.indicators.quote) quote.volume = quote.volume.map(() => 0);
+      return route.fulfill({ json: raw });
+    });
+    const chart = page.getByTestId('chart'), header = page.getByTestId('ohlc-header');
+    const legend = page.locator('.chart-stage .chart-plot-frame > .chart-overlay');
+    const label = legend.locator('[data-indicator-volume-label]'), amount = legend.locator('[data-volume-value]');
+    try {
+      await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
+      if (officialFirst) {
+        // Ensure the source choice has actually rendered before returning prices.
+        await expect(label).toHaveText('成交量（參考）');
+        releaseCandles();
+      } else {
+        await expect(header).toContainText('O ');
+        await expect(chart).toHaveAttribute('data-has-bars', '');
+        await expect(label).toHaveText('成交金額');
+        await expect(amount).toHaveText('—');
+        await expect(chart).not.toHaveAttribute('data-compact-volume-pane', '');
+        releaseTurnover();
+      }
+      await expect(header).toContainText('O ');
+      await expect(chart).toHaveAttribute('data-has-bars', '');
+      await expect(label).toHaveText(officialMoney ? '成交金額' : '成交量（參考）');
+      await expect(amount).toHaveText(noVolume ? '—' : officialMoney ? '4,800億元' : '4,070,000 單位');
+      if (noVolume) {
+        await settleLayout(page);
+        await expect(chart).not.toHaveAttribute('data-compact-volume-pane', '');
+      } else {
+        await expect(chart).toHaveAttribute('data-compact-volume-pane', '');
+      }
+    } finally {
+      releaseCandles();
+      releaseTurnover();
+    }
+  });
+}
+
 test('a small index chart reads the held candle: the cursor stays, drags and goes away with a tap', async ({ page, isMobile, browserName }, info) => {
   await indexCharts(page);
   await page.goto('./?page=markets&market=tw');
