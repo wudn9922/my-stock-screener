@@ -190,7 +190,7 @@ TW = {
     "corrected-cell": "這個數字以前更正過，系統不自動改",
 }
 TW_GROUPS = {tw_gaps.NONE: NONE, tw_gaps.PENDING: QUEUED, tw_gaps.PERSON: STUCK}
-TW_WORK = ("refetch", "mops-unread")
+TW_WORK = ("refetch", "mops-unread", "income-refresh")
 
 
 # ---------------------------------------------------------------------------------------------

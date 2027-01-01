@@ -248,6 +248,9 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(self.run_audit()[1]["tw"]["status"], "late")
 
     def test_level_queue_warns_and_a_shrinking_or_waiting_one_does_not(self):
+        # A page on the income producer's current plan is work, unlike a filing not yet due.
+        self.assertTrue(audit.tw_gap("income-refresh").work)
+        self.assertFalse(audit.tw_gap("filing-open").work)
         def entry(work, total=1000):
             return {"id": "us", "checkedOn": "2026-12-21", "total": total, "work": work}
 
