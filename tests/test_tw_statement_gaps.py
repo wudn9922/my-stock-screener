@@ -132,6 +132,18 @@ class ReportParserTest(unittest.TestCase):
         self.assertEqual(parse("bs", html([without, ["2801"] + ["1"] * 8], [BS_HEADER, bs_row("1101", 5000, 3000)])),
                          {"2801": [], "1101": [5000, 3000, None]})
 
+    def test_filing_roster_never_reads_amounts_or_treats_a_bad_response_as_absence(self):
+        table = [["公司代號", "基本每股盈餘", "營業收入"], ["1101", "--", "--"]]
+        self.assertEqual(gaps.filing_roster(html(table), 1), {"1101": [1]})
+        self.assertEqual(gaps.filing_roster("<html>查無資料</html>", 0), {})
+        for text, minimum, error in ((html(table), 2, tw.MopsTransportError),
+                                     (page("bs", "2025Q3"), 0, tw.MopsFormatError),
+                                     (html([table[0]]), 0, tw.MopsFormatError),
+                                     (html(table)[:-7], 0, tw.MopsTransportError),
+                                     ("<html>FOR SECURITY REASONS</html>", 0, tw.MopsBlocked)):
+            with self.subTest(error=error, minimum=minimum), self.assertRaises(error):
+                gaps.filing_roster(text, minimum)
+
 
 class OfficialValuesTest(unittest.TestCase):
     def pages(self, kind, *seasons, codes=CODES, market="sii", **values):
@@ -321,6 +333,43 @@ class HealTest(unittest.TestCase):
         (self.report / "financials" / "1103.TW.json").unlink()
         self.assertEqual(self.go(budget=0)[0], [])
 
+    def test_q4_missing_q3_filing_gets_real_pages_within_same_budget_and_resumes(self):
+        # The annual filing is known. The historical Q3 income backfill was read in all markets, but
+        # compacting it discarded the issuer roster. That receipt alone does NOT prove this issuer was absent.
+        def income(codes):
+            return html([["公司代號", "營業收入", "基本每股盈餘"], *[[code, "--", "--"] for code in codes]])
+        without_q3 = [q for q in ALL_SEASONS if q != "2025Q3"]
+        self.rows = official(seasons=without_q3)
+        ftw.write_atomic(str(self.report / "fundamentals/tw-mops-backfill.json"),
+                         {"pages": {f"2025Q3:{m}": None for m in gaps.MARKETS}})
+        for code in ("1101", "1102"):
+            stored = document(code, [("2025Q4", "revenue"), ("2025Q4", "operatingCashFlow")], without_q3)
+            stored["annual"]["values"]["revenue"] = [100_000]  # annual filing is already present
+            ftw.write_atomic(str(self.report / f"financials/{code}.TW.json"), stored)
+        # Only 1102 reported on another market. No amounts are taken from this roster.
+        self.answers.update({("t163sb04", "2025Q3", m): income(CODES[2:] + (["1102"] if m == "otc" else []))
+                             for m in gaps.MARKETS})
+        initial = self.stored("1101")
+        requests, logs = self.go(write=False)
+        self.assertEqual(requests, [])
+        self.assertIn('MOPS report pages needed: ["filing:2025Q3:sii"]', logs[-1])
+        self.assertIn(["2025Q4", "revenue,operatingCashFlow", "pending", "mops-unread"], self.state["gaps"]["1101"])
+        with mock.patch.object(gaps, "MAX_PAGES", 1):
+            self.assertEqual(self.go()[0], [("t163sb04", "2025Q3", "sii")])
+            self.assertIn(["2025Q4", "revenue,operatingCashFlow", "pending", "mops-unread"], self.state["gaps"]["1101"])
+            self.assertEqual(self.go()[0], [("t163sb04", "2025Q3", "otc")])
+            self.assertIn(["2025Q4", "revenue,operatingCashFlow", "person", "earlier-quarter-missing"],
+                          self.state["gaps"]["1102"])
+            requests, logs = self.go()
+            self.assertEqual(requests, [("t163sb04", "2025Q3", "rotc")])
+        self.assertIn(["2025Q4", "revenue,operatingCashFlow", "none", "half-year"], self.state["gaps"]["1101"])
+        self.assertIn(["2025Q3", "*", "none", "not-filed"], self.state["gaps"]["1101"])
+        self.assertIn(["2025Q3", "*", "person", "filed-not-in-finmind"], self.state["gaps"]["1102"])
+        self.assertIn("MOPS report pages needed: []", logs[-1])
+        self.assertNotIn("mops-unread", str(self.state["gaps"]))
+        self.assertEqual(self.stored("1101"), initial)
+        self.assertEqual(self.go()[0], [])
+
     def test_a_corrected_cell_is_left_alone(self):
         self.nulls = {"1101": [("2026Q3", "totalAssets")]}
         self.go(enabled=False)
@@ -401,7 +450,7 @@ class ReplaceDisagreementsTest(unittest.TestCase):
 
         self.assertEqual(last(), (True, None))
         self.assertEqual(last(checked="2027-01-01"), (False, "refetch"))                # not after the page
-        self.assertEqual(last(final=False), (False, "mops-unread"))
+        self.assertEqual(last(final=False), (False, "income-refresh"))  # t163sb04 producer, not BS / CF queue
         self.assertEqual(last(today=date(2026, 3, 1)), (False, "filing-open"))
 
     def test_incomplete_proof_replaces_nothing(self):
@@ -611,6 +660,21 @@ class ClassifyTest(unittest.TestCase):
         backfill = {"pages": {f"2025Q3:{market}": None for market in gaps.MARKETS}}
         self.assertIn(["2025Q3", "*", "none", "no-source"], self.rows(stored, recent, backfill=backfill))
 
+    def test_no_mops_queue_for_cells_its_reader_cannot_fill(self):
+        for description, currency, seasons, status in (
+                ("no neighbour", "TWD", ["2026Q3"], "no-neighbour"),
+                ("US-dollar figures", "USD", ALL_SEASONS, "no-source")):
+            with self.subTest(description):
+                stored = document("1101", [("2026Q3", "cash")], seasons)
+                stored["currency"] = currency
+                evidence = gaps.Evidence(official(), None, state_of(), TODAY)
+                documents = {"1101": ("1101.TW", stored)}
+                scan = gaps.Scan(documents, evidence, {})
+                self.assertEqual(scan(), {})
+                ledger = gaps.classify(documents, evidence, {}, set(), scan=scan)
+                self.assertIn(status, str(ledger))
+                self.assertNotIn("mops-unread", str(ledger))
+
     def test_null_cells_say_which_source_is_still_open(self):
         nulls = [("2026Q3", "revenue"), ("2026Q3", "pretaxIncome"), ("2026Q3", "cash")]
         stored = document("1101", nulls)
@@ -641,7 +705,10 @@ class ClassifyTest(unittest.TestCase):
         self.assertIn(["2022", "operatingCashFlow", "pending", "refetch"], self.rows(stored, store, state=state))
         stored["annual"]["values"]["netIncome"] = [None, 1]
         old = official({"1101": [*ALL_SEASONS, "2022Q4"]}, seasons=["2022Q4", *ALL_SEASONS], at="2026-10-15")
-        self.assertIn(["2022", "netIncome", "pending", "mops-unread"], self.rows(stored, old))
+        self.assertIn(["2022", "netIncome", "person", "income-unverified"], self.rows(stored, old))
+        # Mark the distinct upstream refresh only if the production income-summary planner will read it.
+        old["data"]["1101"][0][2] = None
+        self.assertIn(["2022", "netIncome", "pending", "income-refresh"], self.rows(stored, old))
 
     def test_every_reason_has_a_class_and_every_refusal_a_reason(self):
         self.assertLessEqual(set(gaps.HELD.values()), set(gaps.REASONS))

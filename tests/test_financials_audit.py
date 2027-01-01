@@ -254,8 +254,11 @@ class AuditTests(unittest.TestCase):
         def rows(*work):
             return [{"date": f"2026-12-{14 + at}", "us": [f"2026-12-{14 + at}", n + 50, n], "foreign": None, "tw": None}
                     for at, n in enumerate(work)]
-        self.assertTrue(audit.trend(entry(500), rows(500, 500, 500, 500, 500))[1])
-        self.assertTrue(audit.trend(entry(520), rows(500, 505, 510, 512, 515))[1])
+        self.assertEqual(audit.trend(entry(500), rows(500, 500, 500, 500, 500))[1][0]["text"],
+                         "該補的清單最近 5 次檢查沒有變少（500 檔 → 500 檔）。")
+        self.assertEqual(audit.trend(entry(204), rows(52, 61, 93, 150, 200))[1][0]["text"],
+                         "該補的清單最近 5 次檢查反而變多（52 檔 → 204 檔）。")
+        self.assertIn("僅小幅減少", audit.trend(entry(499), rows(500, 500, 500, 500, 500))[1][0]["text"])
         self.assertFalse(audit.trend(entry(300), rows(500, 460, 420, 380, 340))[1])
         self.assertFalse(audit.trend(entry(500), rows(500, 500, 500))[1])               # too few runs
         self.assertFalse(audit.trend(entry(9), rows(9, 9, 9, 9, 9))[1])                 # a small remainder is normal
