@@ -36,7 +36,8 @@ def item(series, name, i):
 
 def stamp_source(section, i, name):
     count = len(section["end"])
-    if (section.get("src") or ["yahoo"] * count)[i] != "sec" or section.get("fieldSrc"):
+    overrides = ((section.get("fieldSrc") or [None] * count)[i] or {})
+    if overrides.get(name, (section.get("src") or ["yahoo"] * count)[i]) != "sec":
         tags = section.setdefault("fieldSrc", [None] * count)
         tags[i] = {**(tags[i] or {}), name: "sec"}
 
