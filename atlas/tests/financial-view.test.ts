@@ -5,6 +5,9 @@ import { parseFinancials } from '../src/fundamentals/FinancialHistory';
 import { barLayout, barPath, labelPlan, labelsThatFit, labelWidth } from '../src/ui/financials/barGeometry';
 import {
   buildView,
+  changeCellText,
+  keyChangeText,
+  stripChangeText,
   cagrText,
   cagrPeriods,
   metricPeriodText,
@@ -81,9 +84,13 @@ describe('financials view model', () => {
     expect(bank.metrics.grossMargin.latestIndex).toBeNull();
   });
 
-  it('chip texts: growth in %, margins in pp, multiples in 倍', () => {
+  it('chip texts: growth in %, Chinese percentage points, multiples in 倍', () => {
     expect(yoyText({ value: 2.06, mode: 'growth', label: null, baseIndex: 0 }, 'money')).toEqual({ text: 'YoY +2.1%', tone: 'up' });
-    expect(yoyText({ value: -1.24, mode: 'diff', label: null, baseIndex: 0 }, 'pct')).toEqual({ text: 'YoY -1.2pp', tone: 'down' });
+    const marginChange = { value: -1.24, mode: 'diff', label: null, baseIndex: 0 } as const;
+    expect(yoyText(marginChange, 'pct')).toEqual({ text: 'YoY -1.2 個百分點', tone: 'down' });
+    expect(stripChangeText(marginChange)).toEqual({ text: '-1.2 個百分點', tone: 'down' });
+    expect(keyChangeText(marginChange)).toEqual({ text: '年增 -1.2 個百分點', tone: 'down' });
+    expect(changeCellText(marginChange)).toEqual({ text: '-1.2 個百分點', tone: 'down' });
     expect(yoyText({ value: 0.1, mode: 'diff', label: null, baseIndex: 0 }, 'times').text).toBe('YoY +0.10倍');
     expect(yoyText({ value: -150, mode: 'growth', label: '轉虧', baseIndex: 0 }, 'money').text).toBe('轉虧 -150.0%');
     expect(yoyText(null, 'money').text).toBe('YoY —');

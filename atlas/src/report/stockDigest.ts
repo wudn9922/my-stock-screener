@@ -38,7 +38,7 @@ export function digestText(row: DigestRow): string {
     case 'sec-restatement': return `SEC 財報重編：${row.period} 期間`;
     default: {
       const delta = row.after - row.before;
-      return `${row.period} ${row.kind === 'gross-margin' ? '毛利率' : '營益率'} ${row.before.toFixed(1)}% → ${row.after.toFixed(1)}%（${delta >= 0 ? '+' : ''}${delta.toFixed(1)}pp）`;
+      return `${row.period} ${row.kind === 'gross-margin' ? '毛利率' : '營益率'} ${row.before.toFixed(1)}% → ${row.after.toFixed(1)}%（${delta >= 0 ? '+' : ''}${delta.toFixed(1)} 個百分點）`;
     }
   }
 }
