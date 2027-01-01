@@ -142,9 +142,9 @@ import {
 } from '../market-data/SymbolCatalog';
 import { getStockPeFigures, type PeFigures } from '../fundamentals/peFigures';
 import { restoresDividends, sitePreferences, upDownColors } from './sitePreferences';
-import { displayTicker, formatCalendarDates, formatDateTime, formatHeaderChange, formatPercent, formatPe, formatPrice, toneClass } from '../ui/format';
+import { displayTicker, formatDateTime, formatHeaderChange, formatPercent, formatPe, formatPrice, toneClass } from '../ui/format';
 import type { ChartRequest } from './chartRequest';
-import { marketVolumeUnit } from '../ui/format';
+import { formatCalendarDates, marketVolumeUnit } from '../ui/format';
 import { worldAssetFor } from '../market-data/worldAssets';
 import { worldQuoteStamp } from '../market-data/WorldAssetProvider';
 import type { LocalSymbol } from '../ui/SymbolSearch';
