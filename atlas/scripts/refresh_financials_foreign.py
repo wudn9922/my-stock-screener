@@ -28,6 +28,7 @@ from pathlib import Path
 import time
 
 import build_financials as fin
+import foreign_half_years as half_years
 from build_valuation_us import read_json, write_atomic
 import foreign_breaks as breaks
 import foreign_corrections as corrections
@@ -246,10 +247,17 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
     history_touched = set()
     history_stats = stats["historyFill"] = {"issuers": 0, "periods": 0, "cells": 0, "byField": {}}
 
+    # Check the nightly ZIP directory locally: a new interim filing should not
+    # wait for the historical 45-day sweep. The CIK map is local; don't invoke
+    # client.ticker_map/company_facts (both may fall back to network).
+    half_crcs = dict((previous or {}).get("halfYearCrc") or {})
+
     def save(text):
         index[STATE] = {"version": 1, "checkedOn": today.isoformat(), "status": text, "olderRules": OLDER_RULES,
                         "states": dict(sorted(Counter(entry["state"] for entry in files.values()).items())),
                         "run": stats, "files": dict(sorted(files.items()))}
+        if half_crcs:
+            index[STATE]["halfYearCrc"] = half_crcs
         if archived_checkpoint:
             index[STATE]["archivedAttribution"] = archived_checkpoint
             index[STATE]["archivedRules"] = ARCHIVED_RULES
@@ -309,6 +317,35 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
 
     text, unreached, tickers = "checked" if client else "no-contact", 0, {}
     archive = getattr(client, "archive", None)
+
+    if archive and callable(getattr(archive, "checksum", None)):
+        local = read_json(report / "fundamentals/us-market-progress.json") or {}
+        # Bound time including archive reads. Keep most of the existing job
+        # budget for normal rotations; skipped/failed CIKs resume next night.
+        half_stop = min(stop, clock() + budget / 8)
+        for key in sorted(documents):
+            if clock() >= half_stop:
+                break
+            cik = (local.get("tickerMap") or {}).get(key)
+            if not cik:
+                continue
+            checksum = archive.checksum(cik)
+            if checksum is None:
+                continue
+            basis = foreign.basis_of(documents[key])
+            signature = [str(cik), checksum, documents[key].get("currency"), basis and basis.code]
+            if half_crcs.get(key) == signature:
+                continue
+            try:
+                packet = archive.company_facts(cik)
+                if not packet:
+                    continue
+                half, _ = half_years.apply(documents[key], cik, packet, now)
+                if half:
+                    store(key, half, "filed half-years; outside quarterly and TTM")
+            except (OSError, *PAYLOAD_ERRORS):
+                continue
+            half_crcs[key] = signature
 
     def unsearched(key):
         looked = fin.parse_day(files[key].get("olderAt"))
