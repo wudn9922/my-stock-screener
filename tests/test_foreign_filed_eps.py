@@ -204,6 +204,23 @@ class ParsedCover(unittest.TestCase):
         eps.stamp_source(section, 0, "epsBasic")
         self.assertEqual(stable, section)
 
+    def test_old_cover_without_intermediate_and_current_contracts_does_not_fill(self):
+        end = "2022-12-31"
+        c = {"symbol": "ZZZ", "cik": "777", "accession": ACC, "underlying": "direct", "factor": 1,
+             "filed": "2023-03-03", "end": end}
+        f = {"accn": ACC, "filed": c["filed"], "form": "20-F", "start": "2022-01-01", "end": end}
+        facts = {"cik": 777, "facts": {"us-gaap": {"EarningsPerShareDiluted": {"units": {"USD/shares": [dict(f, val=1.5)]}},
+                "NetIncomeLoss": {"units": {"USD": [dict(f, val=100)]}}}}}
+        doc = document("ZZZ", end, 100)
+        recent = {"2026": c | {"filed": "2026-03-03", "accession": "2026"}}
+        self.assertIsNone(eps.review(doc, facts, "777", {ACC: c, **recent}, DAY)[0])
+        for yr in ("2024", "2025"):
+            recent[yr] = c | {"filed": yr+"-03-03", "accession": yr}
+        repaired, _ = eps.review(doc, facts, "777", {ACC: c, **recent}, DAY)
+        self.assertEqual(repaired["annual"]["values"]["epsDiluted"], [1.5])
+        recent["2025"]["factor"] = 5
+        self.assertIsNone(eps.review(doc, facts, "777", {ACC: c, **recent}, DAY)[0])
+
     def test_inline_context_checks_issuer_dim_and_period(self):
         html = '''<xbrli:context id="c"><xbrli:identifier>0000777</xbrli:identifier><xbrli:startdate>2025-01-01</xbrli:startdate>
         <xbrli:enddate>2025-12-31</xbrli:enddate></xbrli:context>

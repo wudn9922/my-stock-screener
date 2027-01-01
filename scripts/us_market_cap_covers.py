@@ -234,7 +234,7 @@ def pick(report, symbols, clock, observe=None):
     return sorted(found.values(), key=lambda f: (f["filed"], f["accession"]), reverse=True)
 
 
-def latest_facts(facts, cik, today, forms=FORMS):
+def latest_facts(facts, cik, today, forms=FORMS, since=None):
     """Find candidate original accessions (not class counts!) in the already downloaded SEC bulk ZIP."""
     if not isinstance(facts, dict) or str(facts.get("cik", "")).lstrip("0") != str(cik).lstrip("0"):
         return []
@@ -250,7 +250,9 @@ def latest_facts(facts, cik, today, forms=FORMS):
     for fact in units:
         day, filed, acc, form = (fact.get(k) for k in ("end", "filed", "accn", "form"))
         if (form in forms and basis.day(day) and basis.day(filed) and day <= filed <= today
-                and basis.source(str(cik), acc) and (basis.day(today) - basis.day(filed)).days <= (400 if forms == foreign_eps_covers.FORMS else basis.COVER_MAX_AGE)):
+                and basis.source(str(cik), acc)
+                and ((day >= since and filed >= since) if since is not None else
+                     (basis.day(today) - basis.day(filed)).days <= (400 if forms == foreign_eps_covers.FORMS else basis.COVER_MAX_AGE))):
             picked[acc] = {"cik": str(cik), "accession": acc, "filed": filed, "form": form}
     return sorted(picked.values(), key=lambda f: (f["filed"], f["accession"]), reverse=True)
 
@@ -351,11 +353,17 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None, dire
             return json.loads(bulk.read(f"CIK{int(cik):010d}.json"))
         except (KeyError, ValueError, OSError, zipfile.BadZipFile):
             return None
-    eligible = {}
+    eligible, foreign_ends = {}, {}
     from scripts import statement_crosscheck as checks
     for cik, tickers in issuers.items():
         suspects, local_events = set(), []
-        def observe(s, doc, suspects=suspects, local_events=local_events):
+        def observe(s, doc, suspects=suspects, local_events=local_events, cik=cik):
+            if doc.get("foreignReporter") is True:
+                series = doc.get("annual") or {}
+                for i, end in enumerate(series.get("end") or []):
+                    vals = (series.get("values") or {}).get("epsDiluted") or []
+                    if isinstance(end, str) and end >= "2011-01-01" and (i >= len(vals) or vals[i] is None):
+                        foreign_ends[cik] = min(foreign_ends.get(cik, end), end)
             local_events.extend((doc.get("split") or {}).get("events") or [])
             row = symbols[s]
             cap, px = (row[fields.index(k)] for k in ("marketCap", "close"))
@@ -386,10 +394,15 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None, dire
             facts = bulk_facts(cik)
             originals.extend(latest_facts(facts, cik, today))
             foreign = latest_facts(facts, cik, today, foreign_eps_covers.FORMS)
-            for f in foreign[:1]:
+            # Latest original first. For an actual historical gap walk the intervening
+            # 20-F/40-F originals, newest first, at most ONE candidate per CIK per rotation.
+            # A historical contract alone never establishes the current ADS basis.
+            if foreign and cik in foreign_ends:
+                foreign = latest_facts(facts, cik, today, foreign_eps_covers.FORMS, since=foreign_ends[cik])
+            for f in foreign:
                 if f["accession"] not in cached.get("foreignEpsSeen", {}):
-                    # Same queue, same read function, SAME total 24-request ceiling.
                     candidates.append((True, True, -cap, f["accession"], cik, f))
+                    break
         files = {x["accession"]: x for x in originals if str(int(x["cik"])) == cik}
         files = sorted(files.values(), key=lambda f: (f["filed"], f["accession"]), reverse=True)[:2]
         if not files:

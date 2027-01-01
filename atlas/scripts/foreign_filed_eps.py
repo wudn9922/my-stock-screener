@@ -121,7 +121,7 @@ def protect(document, previous=None):
         bank_interims(document, evidence.CONTRACTS[document["symbol"]].cik)
 
 
-def filed_facts(document, facts, cik, covers, reasons):
+def filed_facts(document, facts, cik, covers, reasons, today):
     """Require same SEC accession for class/period/currency/earnings/parent. A cover is not
     evidence that EPS was filed per ordinary share when a depositary or multi-class filer
     may be presenting per ADS/class; those need an explicitly identified printed unit.
@@ -141,6 +141,20 @@ def filed_facts(document, facts, cik, covers, reasons):
                and (c.get("underlying"), c.get("factor")) != (cover["underlying"], cover["factor"])
                for c in covers.values()):
             reasons["later-deposit-agreement-needs-reconciliation"] += 1
+            continue
+        # A historical R1 is not today's deposit agreement. Require a continuous
+        # series of yearly, same-unit filed covers through the current reporting cycle.
+        # Missing intermediate years or the latest original => preserve old values.
+        try:
+            dates = sorted({date.fromisoformat(c["filed"]) for c in covers.values()
+                            if c.get("symbol") == cover["symbol"] and c.get("cik") == cover["cik"]
+                            and c.get("filed", "") >= cover["filed"]})
+            if (not dates or (date.fromisoformat(today) - dates[-1]).days > 400
+                    or any((b-a).days > 460 for a, b in zip(dates, dates[1:], strict=False))):
+                reasons["deposit-agreement-history-not-continuous"] += 1
+                continue
+        except (KeyError, ValueError, TypeError):
+            reasons["deposit-agreement-history-not-continuous"] += 1
             continue
         for standard, (basic, diluted, income) in TAGS.items():
             block = (facts.get("facts") or {}).get(standard, {})
@@ -232,7 +246,7 @@ def review(document, facts, cik, covers, today):
     # For the complex historical cases, never reinterpret an old dated printed column.
     manual_ends = {(c.end, c.kind) for _, c in printed}
     if covers:
-        printed.extend((std, col) for std, col in filed_facts(document, facts, cik, covers, reasons)
+        printed.extend((std, col) for std, col in filed_facts(document, facts, cik, covers, reasons, today)
                        if (col.end, col.kind) not in manual_ends)
     elif facts is None:
         reasons["no-local-companyfacts"] += 1
