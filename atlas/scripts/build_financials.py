@@ -969,36 +969,37 @@ def without_per_share(periods):
     return kept
 
 
-def resolve_eps_basis(stored, new, today_iso, key=None, currency=None, splits=(), *, upgrading=False):
-    """Never infer the listed instrument from EPS/earnings. In an upgrade 'new' is the
-    OLD Yahoo store: preserve its per-share observations rather than publishing SEC ordinary
-    share EPS as per-ADS. On regular refresh preserve the existing observations instead.
-    Only simple, verified listed terms are applied here to SEC-only, unsplit seed periods;
-    issuers with changing deposit terms are reconciled per filing by foreign_filed_eps.
+def resolve_eps_basis(stored, new, today_iso):
     """
-    from foreign_eps_receipts import CONTRACTS
-    from foreign_filed_eps import url
-    if not any(has_eps(v) for v in stored.values()):
+    Foreign reporter without a valid adrRatio: Yahoo's EPS (per ADR) against the stored EPS of the same
+    periods (SEC: per ordinary share). stored / new: {"annual": [periods], "quarterly": [periods]}.
+    → (state, adrRatio or None, reason or None, new periods to merge)
+      None: nothing to compare (no Yahoo EPS, or no EPS stored yet: nothing is on a second basis); merged
+            as usual, judged on a later run once both sides carry EPS.
+      "unity": k = 1, adrRatio written, merged as usual.
+      "rescaled": stored EPS × k (in place), adrRatio written, merged as usual.
+      "replaced": no k (the pairs disagree, or none overlap and the implied share counts give none): the
+            stored EPS and share counts are dropped (in place) and Yahoo's are merged, so the file keeps one
+            basis, Yahoo's per-ADR EPS that matches the quoted price; adrRatio {"epsFactor": 1, "basis":
+            "Yahoo"} settles it (reason says why).
+    """
+    if not any(has_eps(new[name]) for name in new) or not any(has_eps(stored[name]) for name in stored):
         return None, None, None, new
-    src = {r["src"] for rows in stored.values() for r in rows if has_eps([r])}
-    if src == {"yahoo"}:
-        return None, None, None, new   # Yahoo vs Yahoo says nothing about a listed-share contract.
-    contract = CONTRACTS.get(key)
-    if (key in {"TSM", "ASML"} and contract.currency == currency and src == {"sec"} and not splits
-            and all("fieldSrc" not in p["extra"] for rows in stored.values() for p in rows)
-            and today_iso >= "2026-04-16"):
-        if contract.current != 1:
-            for rows in stored.values():
-                scale_eps(rows, contract.current)
-        ratio = {"epsFactor": contract.current, "basis": "ADR", "derivedAt": today_iso,
-                 "proof": url(contract.cik, contract.accession, contract.exhibit), "underlying": contract.underlying}
-        return ("unity" if contract.current == 1 else "rescaled"), ratio, None, new
-    if upgrading:
-        for rows in stored.values():
-            drop_per_share(rows)
-    else:
-        new = {kind: without_per_share(rows) for kind, rows in new.items()}
-    return "unconfirmed", None, "no applicable filed listed-share terms; existing EPS retained", new
+    ratios = eps_ratios(stored["annual"], new["annual"]) + eps_ratios(stored["quarterly"], new["quarterly"])
+    factor, reason = eps_factor(ratios)
+    if factor is None and not ratios:
+        factor = share_count_factor(stored, new)
+        reason = None if factor is not None else "no overlapping EPS period; implied share counts give no ADR ratio"
+    if factor is None:
+        for items in stored.values():
+            drop_per_share(items)
+        ratio = {"epsFactor": 1, "basis": "Yahoo", "derivedAt": today_iso, "pairs": len(ratios)}
+        return "replaced", ratio, reason, new
+    if factor != 1:
+        for items in stored.values():
+            scale_eps(items, factor)
+    ratio = {"epsFactor": clean_ratio(factor), "basis": "ADR", "derivedAt": today_iso, "pairs": len(ratios)}
+    return ("unity" if factor == 1 else "rescaled"), ratio, None, new
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1815,18 +1816,17 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
         if adr_eps_factor(previous) is not None and prior.get("basis") == "ADR":
             adr_ratio = dict(prior)
         else:
-            # This records the data source, NOT an ordinary-share/ADS conversion.
             adr_ratio = {"basis": "Yahoo", "epsFactor": 1, "pairs": 0, "derivedAt": today_iso}
-    elif foreign and adr_eps_factor(previous) is None:
+    elif foreign and adr_eps_factor(previous) is None and not ((previous or {}).get("adrRatio") or {}).get("periodScoped"):
         # Yahoo EPS is per ADR; a stored SEC EPS is per ordinary share. Settled once, before the merge
         state, adr_ratio, reason, merged = resolve_eps_basis(
             {"annual": stored["annual"], "quarterly": stored["quarterly"]},
             {"annual": dedupe(new_annual), "quarterly": dedupe(new_quarterly)},
-            today_iso, key, currency, stored["events"],
+            today_iso,
         )
         info["epsBasis"] = state
         if reason:
-            print(f"::notice::{key}: EPS basis: {reason}")
+            print(f"::notice::{key}: EPS basis: SEC EPS dropped, Yahoo EPS kept ({reason})")
         new_annual, new_quarterly = merged["annual"], merged["quarterly"]
 
     renamed = {"annual": {}, "quarterly": {}}
@@ -2426,7 +2426,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         "splitChecks": 0, "misses": 0, "stopped": None, "failed": False, "corrupt": corrupt,
         "errors": [], "deleted": [],
         "foreign": {"listed": len(foreign), "due": len(foreign_due), "requested": 0, "updated": 0, "errors": 0},
-        "epsBasis": {"unity": 0, "rescaled": 0, "replaced": 0, "unconfirmed": 0}, "receiptHeld": [],
+        "epsBasis": {"unity": 0, "rescaled": 0, "replaced": 0}, "receiptHeld": [],
     }
     foreign_stats = stats["foreign"]
     deadline = clock() + budget_seconds

@@ -98,6 +98,25 @@ class Originals(unittest.TestCase):
         self.assertEqual(valuation.foreign_filed_annual(doc, {}, {"priceDate": "2027-01-12"}, {"JPY": 150})[
             "annualAssessment"]["status"], "review")
 
+    def test_new_quarters_keep_their_eps_unless_the_listed_unit_changed_over_time(self):
+        for ratio, source, expected in [
+            ({"epsFactor": 8, "basis": "ADR", "pairs": 9}, "sec", 2.5),          # one settled factor: as before
+            ({"epsFactor": 1.2, "basis": "filed-period", "periodScoped": True}, "yahoo", 2.5),
+            ({"epsFactor": 1.2, "basis": "filed-period", "periodScoped": True}, "sec", None),
+        ]:
+            with self.subTest(ratio=ratio, source=source):
+                old = document("ZZZ", "2026-06-30", 100, 2, 2, quarterly=True)
+                old["adrRatio"] = ratio
+                new = deepcopy(old)
+                quarter = new["quarterly"]
+                for column, value in ((quarter["end"], "2026-09-30"), (quarter["fy"], 2026), (quarter["fq"], 3),
+                                      (quarter["src"], source)):
+                    column.append(value)
+                for name, column in quarter["values"].items():
+                    column.append(110 if name == "netIncome" else 2.5)
+                eps.protect(new, old)
+                self.assertEqual(quarter["values"]["epsDiluted"], [2, expected])
+
     def test_existing_scheduler_applies_without_bulk_or_calls(self):
         now = datetime(2027, 1, 1, tzinfo=timezone.utc)
         doc = document("CNI", "2025-12-31", 4720000000)
@@ -119,7 +138,7 @@ class Originals(unittest.TestCase):
             self.assertEqual(second["corrected"], 0)
             self.assertEqual(json.loads((out/"CNI.json").read_text())["annual"]["values"]["epsDiluted"], [7.57])
 
-    def test_valuation_never_publishes_foreign_derived_eps_and_uses_fx_once(self):
+    def test_valuation_uses_a_proven_filed_eps_and_fx_once_else_keeps_the_estimate(self):
         doc = self.checked("MFG", "2026-03-31", 1158031000000, None, 100.584)
         q = {"priceDate": DAY, "price": 10}
         val = valuation.foreign_filed_annual(doc, {}, q, {"JPY": 150})
@@ -127,7 +146,7 @@ class Originals(unittest.TestCase):
         self.assertEqual(valuation.foreign_filed_annual(doc, val, q, {}), val)
         doc["annual"].pop("filedEps")
         old = {"method": "net income / ADR count", "epsAnnual": .7}
-        self.assertIsNone(valuation.foreign_filed_annual(doc, old, q, {})["epsAnnual"])
+        self.assertIsNone(valuation.foreign_filed_annual(doc, old, q, {"JPY": 150}))     # no receipt: today's P/E stays
         doc["foreignReporter"] = False
         self.assertIsNone(valuation.foreign_filed_annual(doc, old, q, {}))
 

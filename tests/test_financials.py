@@ -1440,11 +1440,10 @@ class ForeignCurrencyTest(unittest.TestCase):
         self.assertTrue(document["foreignReporter"])
         self.assertEqual(annual["src"], ["sec", "sec", "sec", "yahoo"])        # only the newer year is added
         self.assertEqual(values(annual, "revenue")["2023-12-31"], 2100 * BN)  # SEC value kept
-        # Yahoo cannot certify an ADS contract: keep stored SEC observations, including an empty new EPS.
-        self.assertEqual(info["epsBasis"], "unconfirmed")
-        self.assertNotIn("adrRatio", document)
-        self.assertEqual(values(annual, "epsDiluted")["2023-12-31"], values(twd_sec_document()["annual"], "epsDiluted")["2023-12-31"])
-        self.assertIsNone(values(annual, "epsDiluted")["2025-12-31"])
+        # the synthetic SEC EPS give no ADR ratio against Yahoo's: one basis kept, Yahoo's (per ADR)
+        self.assertEqual(info["epsBasis"], "replaced")
+        self.assertEqual(document["adrRatio"]["basis"], "Yahoo")
+        self.assertIn("eps-yahoo-only", document["quality"]["issues"])
         self.assertEqual(values(annual, "revenue")["2025-12-31"], 3600 * BN)
         # The SEC gap is filled from the same-currency Yahoo value
         fy23 = statement(synth.TW_ANNUAL, "2023-12-31", synth.TW_RATIOS)
@@ -1700,9 +1699,7 @@ class AdrEpsBasisTest(unittest.TestCase):
         document, info, notices = merge_quietly(stored, self.adr_payload(quarterly=synth.TW_QUARTERLY[:4]))
         self.assertEqual(notices, [])
         self.assertEqual(info["epsBasis"], "rescaled")
-        self.assertEqual(document["adrRatio"], {"epsFactor": 5, "basis": "ADR", "derivedAt": TODAY.isoformat(),
-            "proof": "https://www.sec.gov/Archives/edgar/data/1046179/000162828026025362/exhibit21.htm",
-            "underlying": "ordinary"})
+        self.assertEqual(document["adrRatio"], {"epsFactor": 5, "basis": "ADR", "derivedAt": TODAY.isoformat(), "pairs": 14})
         self.assertIn("adr-eps-rescaled", document["quality"]["issues"])
         eps = values(document["annual"], "epsDiluted")
         for end, revenue, _ in synth.TW_ANNUAL[:3]:
@@ -1730,36 +1727,38 @@ class AdrEpsBasisTest(unittest.TestCase):
 
     def test_asml_type_is_unity_and_nothing_is_rescaled(self):
         stored = sec_file(synth.TW_ANNUAL[:3], ORDINARY)
-        stored.update(symbol="ASML", currency="EUR")
-        payload = synth.build("ASML", synth.TW_ANNUAL, [], synth.TW_RATIOS, "EUR")
-        document, info = build(payload, "ASML", previous=stored)
+        payload = synth.build("TSM", synth.TW_ANNUAL, [], synth.TW_RATIOS, "TWD")   # one ADR = one share
+        document, info, notices = merge_quietly(stored, payload)
+        self.assertEqual(notices, [])
         self.assertEqual(info["epsBasis"], "unity")
         self.assertEqual(document["adrRatio"]["epsFactor"], 1)
-        self.assertIn("exhibit21.htm", document["adrRatio"]["proof"])
         self.assertNotIn("adr-eps-rescaled", document["quality"]["issues"])
         self.assertEqual(values(document["annual"], "epsDiluted"), values(stored["annual"], "epsDiluted") | {
             "2025-12-31": adr_eps(3600 * BN, ORDINARY)})
 
-    def test_disagreeing_ratios_never_erase_the_sec_eps(self):
+    def test_disagreeing_ratios_drop_the_sec_eps_and_keep_yahoos(self):
         stored = sec_file(synth.TW_ANNUAL[:3], ORDINARY)
         for field in ("epsBasic", "epsDiluted"):
             column = stored["annual"]["values"][field]
             column[1] = round(column[1] * 1.6, 2)
             column[2] = round(column[2] * 0.6, 2)
-        document, info, notices = merge_quietly(stored, self.adr_payload())
-        self.assertEqual(info["epsBasis"], "rescaled")
-        self.assertFalse(notices)
-        self.assertIn("exhibit21", document["adrRatio"]["proof"])
-        self.assertEqual(document["adrRatio"]["epsFactor"], 5)
-        self.assertNotIn("eps-yahoo-only", document["quality"]["issues"])
-        self.assertIn("adr-eps-rescaled", document["quality"]["issues"])
+        payload = self.adr_payload()
+        document, info, notices = merge_quietly(stored, payload)
+        self.assertEqual(info["epsBasis"], "replaced")
+        self.assertEqual(len(notices), 1)
+        self.assertTrue(notices[0].startswith("::notice::TSM: EPS basis: SEC EPS dropped, Yahoo EPS kept (pair "),
+                        notices[0])
+        self.assertEqual(document["adrRatio"]["basis"], "Yahoo")
+        self.assertEqual(document["adrRatio"]["epsFactor"], 1)
+        self.assertIn("eps-yahoo-only", document["quality"]["issues"])
+        self.assertNotIn("adr-eps-rescaled", document["quality"]["issues"])
         eps = values(document["annual"], "epsDiluted")
-        for end, old in values(stored["annual"], "epsDiluted").items():
-            self.assertAlmostEqual(eps[end], old * 5, places=3)
+        for end, revenue, _ in synth.TW_ANNUAL[:3]:                              # every EPS is Yahoo's, per ADR
+            self.assertAlmostEqual(eps[end], adr_eps(revenue), delta=0.05)
         self.assertEqual(eps["2025-12-31"], adr_eps(3600 * BN))
-        self.assertEqual(values(document["annual"], "revenue")["2025-12-31"], 3600 * BN)
+        self.assertEqual(values(document["annual"], "revenue")["2025-12-31"], 3600 * BN)   # other fields merged
 
-    def test_no_overlapping_period_uses_contract_not_implied_shares(self):
+    def test_no_overlapping_period_takes_k_from_the_implied_share_counts(self):
         old = sec_file([("2019-12-31", 1900 * BN, ORDINARY), ("2020-12-31", 1950 * BN, ORDINARY)], ORDINARY)
         sec_2020 = values(old["annual"], "epsDiluted")["2020-12-31"]
         document, info, notices = merge_quietly(old, self.adr_payload())
@@ -1771,13 +1770,13 @@ class AdrEpsBasisTest(unittest.TestCase):
         self.assertAlmostEqual(values(document["annual"], "epsDiluted")["2020-12-31"], sec_2020 * 5, delta=0.05)
         self.assertEqual(values(document["annual"], "revenue")["2023-12-31"], 2162 * BN)
 
-    def test_no_overlap_and_wrong_implied_share_count_keeps_the_filed_eps(self):
+    def test_no_overlap_and_no_share_count_ratio_drops_the_sec_eps(self):
         old = sec_file([("2019-12-31", 1900 * BN, ORDINARY), ("2020-12-31", 1950 * BN, ORDINARY)], ORDINARY,
                        eps_scale=3.7)                                       # implied shares off by 3.7: no k
         document, info, notices = merge_quietly(old, self.adr_payload())
-        self.assertEqual(info["epsBasis"], "rescaled")
-        self.assertEqual(notices, [])
-        self.assertEqual(values(document["annual"], "epsDiluted")["2020-12-31"], values(old["annual"], "epsDiluted")["2020-12-31"] * 5)
+        self.assertEqual(info["epsBasis"], "replaced")
+        self.assertIn("implied share counts give no ADR ratio", notices[0])
+        self.assertIsNone(values(document["annual"], "epsDiluted")["2020-12-31"])
         self.assertIsNotNone(values(document["annual"], "epsDiluted")["2023-12-31"])
 
     def test_file_without_eps_is_merged_and_judged_on_the_next_run(self):
@@ -1786,8 +1785,8 @@ class AdrEpsBasisTest(unittest.TestCase):
         self.assertEqual(values(first["annual"], "epsDiluted")["2024-12-31"], adr_eps(2894 * BN))
         self.assertNotIn("adrRatio", first)
         second, info, _ = merge_quietly(first, self.adr_payload(), now=NOW + timedelta(days=1))
-        self.assertIsNone(info["epsBasis"])
-        self.assertNotIn("adrRatio", second)
+        self.assertEqual(info["epsBasis"], "unity")
+        self.assertEqual(second["adrRatio"]["epsFactor"], 1)
 
     def test_stored_adr_ratio_is_kept_and_not_judged_again(self):
         # EPS already on the ADR basis, and off by 30% from Yahoo: a new judgement would not pass

@@ -43,41 +43,26 @@ def stamp_source(section, i, name):
 
 
 def reject_unproven_writes(document, previous):
-    """Past vendor multipliers may describe stored observations, not future SEC facts.
-    Keep historical observations, including blank cells; a later original must have a
-    per-field receipt instead of reusing that factor on another year or a new GAAP basis.
+    """Where the terms of the listed unit changed over the years (periodScoped), no single factor turns a new SEC
+    per-share amount into the quoted unit: it needs a per-field receipt, and until then the stored cell stays.
+    Yahoo's EPS is already per quoted unit, and every other issuer keeps using its one settled factor.
     """
-    if (previous.get("split") or {}).get("events", []) != (document.get("split") or {}).get("events", []):
+    if (not (previous.get("adrRatio") or {}).get("periodScoped") or previous.get("currency") != document.get("currency")
+            or (previous.get("split") or {}).get("events", []) != (document.get("split") or {}).get("events", [])):
         return  # Yesterday's basis must not be reapplied over a new corporate action.
-    old_ratio = previous.get("adrRatio") or {}
-    if (not previous.get("foreignReporter") or previous.get("currency") != document.get("currency")
-            or not (old_ratio.get("periodScoped") or old_ratio.get("basis") == "ADR"
-                    and old_ratio.get("pairs") and not old_ratio.get("proof"))):
-        return
     for kind in ("annual", "quarterly"):
         old, new = previous.get(kind) or {}, document.get(kind) or {}
         indices = {e: i for i, e in enumerate(old.get("end") or [])}
         for i, end in enumerate(new.get("end") or []):
+            sources = (new.get("fieldSrc") or [None] * len(new["end"]))[i] or {}
+            stamps = (new.get("filedEps") or [None] * len(new["end"]))[i] or {}
             for field in NAMES:
                 fresh = item(new, field, i)
                 prior = item(old, field, indices[end]) if end in indices else None
-                if fresh == prior or fresh is None:
+                if (fresh is None or fresh == prior or sources.get(field, (new.get("src") or ["yahoo"])[i]) != "sec"
+                        or (stamps.get(field) or {}).get("value") == fresh):
                     continue
-                stamps = new.get("filedEps") or []
-                stamped = (stamps[i] or {}).get(field) if i < len(stamps) else {}
-                if stamped and stamped.get("value") == fresh:
-                    continue
-                # Two registered statements or a later corrected split with an independently
-                # proven, per-cell receipt is not simply a write using yesterday's ratio.
                 new["values"][field][i] = prior
-                if end in indices and i < len(new.get("fieldSrc") or []):
-                    prior_src = (old.get("fieldSrc") or [None]*len(old["end"]))[indices[end]] or {}
-                    cur = dict(new["fieldSrc"][i] or {})
-                    if field in prior_src:
-                        cur[field] = prior_src[field]
-                    else:
-                        cur.pop(field, None)
-                    new["fieldSrc"][i] = cur or None
                 holds = new.setdefault("epsHeld", [None] * len(new["end"]))
                 holds[i] = {**(holds[i] or {}), field: "listed-share-basis-unconfirmed"}
 

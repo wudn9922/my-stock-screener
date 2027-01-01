@@ -410,8 +410,7 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
     # The domestic USD writer can apply a known ADR factor, not discover one.
     # Reconcile an unproven basis via the matching-currency foreign upgrade instead.
     migrated_foreign = bool(stored and previous.get("currencyHistory") and previous.get("foreignReporter"))
-    if migrated_foreign and (adr_eps_factor(previous) is None or previous["adrRatio"].get("basis") != "ADR"
-                             or not previous["adrRatio"].get("proof")):
+    if migrated_foreign and (adr_eps_factor(previous) is None or previous["adrRatio"].get("basis") != "ADR"):
         info.update(status="skipped", reason="confirmed foreign currency history; use the foreign SEC upgrade")
         return None, info
     if stored is not None and stored["currency"] not in (None, CURRENCY):
@@ -727,9 +726,9 @@ def _eps_detail(state, ratio, reason):
     if state == "rescaled":
         text = f"EPS basis: SEC EPS x {ratio['epsFactor']:g} (per ADR)"
     elif state == "unity":
-        text = "EPS basis: filed listed-share ratio 1"
-    elif state == "unconfirmed":
-        text = "EPS basis: no verified deposit agreement, existing per-share values retained"
+        text = "EPS basis: ADR ratio 1, SEC and Yahoo EPS agree"
+    elif state == "replaced":
+        text = "EPS basis: no ADR ratio, SEC EPS and share counts dropped, Yahoo's kept"
     else:
         text = "EPS: nothing to compare"
     return text + (f" ({reason})" if reason else "")
@@ -786,7 +785,7 @@ def upgrade_document(previous, sec, key, now, fetch_splits=None):
     stored = {"annual": sec_stored["annual"], "quarterly": sec_stored["quarterly"]}
     new = {"annual": dedupe(yahoo["annual"]), "quarterly": dedupe(yahoo["quarterly"])}
     # None (no SEC EPS at all): every EPS of the result comes from Yahoo, one basis, so they are merged
-    eps_state, ratio, reason, new = resolve_eps_basis(stored, new, today_iso, key, sec["currency"], yahoo["events"], upgrading=True)
+    eps_state, ratio, reason, new = resolve_eps_basis(stored, new, today_iso)
     info.update(epsBasis=eps_state, adrRatio=ratio, detail=_eps_detail(eps_state, ratio, reason))
 
     renamed = {"annual": {}, "quarterly": {}}
