@@ -180,6 +180,71 @@ for cik, sym, curr, filed, accn, exhibit, unit, yr, last, income, ni, rev_label 
     }
 
 
+# Primary reported tables outside the standard companyfacts concepts. The same
+# annual/quarter checks apply per field; a matching revenue cannot certify income.
+for sym, cik, end, ends, tax, filed, accn, filename, rev, ni in (
+    (
+        "DQ",
+        "0001477641",
+        "2025-12-31",
+        ("2025-03-31", "2025-06-30", "2025-09-30"),
+        "us-gaap",
+        "2026-03-02",
+        "0001104659-26-021859",
+        "tm267710d1_ex99-1.htm",
+        (665_415_000, 221_711_000, "Revenues"),
+        (-170_514_000, -7_280_000, "Net loss attributable to Daqo shareholders"),
+    ),
+    (
+        "PLGO",
+        "0001636639",
+        "2025-12-31",
+        ("2025-03-31", "2025-06-30", "2025-09-30"),
+        "us-gaap",
+        "2026-02-25",
+        "0001628280-26-011674",
+        "ex-991earningspressrelease.htm",
+        (2_500_500_000, 600_900_000, "Total revenues"),
+        (225_500_000, 117_800_000, "Net income/(loss)"),
+    ),
+    (
+        "TRX",
+        "0001173643",
+        "2025-08-31",
+        ("2024-11-30", "2025-02-28", "2025-05-31"),
+        "ifrs-full",
+        "2025-12-02",
+        "0001171843-25-007699",
+        "exh_991.htm",
+        (57_613_000, 23_504_000, "Revenue per financial statements"),
+        None,
+    ),
+    (
+        "GP",
+        "0001584547",
+        "2025-03-31",
+        ("2024-06-30", "2024-09-30", "2024-12-31"),
+        "ifrs-full",
+        "2026-07-10",
+        "0001062993-26-003606",
+        "exhibit99-2.htm",
+        (19_847_279, 4_284_134, "Revenues"),
+        (-18_663_448, -3_833_914, "Loss for the period"),
+    ),
+):
+    OPERATING[cik] = sym
+    Q4[cik, end] = {
+        "currency": "USD",
+        "taxonomy": tax,
+        "filed": filed,
+        "accn": accn,
+        "doc": filename,
+        "ends": ends,
+        "revenue": rev,
+        "netIncome": ni,
+    }
+
+
 def has_printed_q4(symbol, cik, end):
     key = str(cik).zfill(10)
     return OPERATING.get(key) == symbol and (key, end) in Q4

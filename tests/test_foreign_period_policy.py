@@ -99,6 +99,25 @@ class PeriodTest(unittest.TestCase):
             policy.protect(out)
             self.assertEqual(out["quarterly"]["values"]["netIncome"][-1], 5_425_000_000)
 
+    def test_printed_DQ_revenue_matches_but_not_last_thousand_of_owner_loss(self):
+        ends = ("2025-03-31", "2025-06-30", "2025-09-30")
+        d = doc(
+            "DQ",
+            "USD",
+            [("2025-12-31", {"revenue": 665415000, "netIncome": -170514000})],
+            [
+                (end, {"revenue": v * 1000, "netIncome": n * 1000})
+                for end, v, n in zip(ends, (123914, 75189, 244601), (-71837, -76478, -14918), strict=True)
+            ],
+            basis="foreign-gaap",
+        )
+        d["quarterly"]["fq"] = [1, 2, 3]
+        out, _, why = fills.extend(d, None, None, "0001477641", NOW, adr=False)
+        self.assertEqual(out["quarterly"]["values"]["revenue"][-1], 221711000)
+        self.assertIsNone(out["quarterly"]["values"]["netIncome"][-1])
+        self.assertIn("printed-quarter-does-not-match", why.periods["quarterly:2025-12-31"]["netIncome"])
+        self.assertEqual(out["quality"]["revisions"][-1]["accn"], "0001104659-26-021859")
+
     def test_known_interim_removal_transition_kept_domestic_untouched(self):
         years = [
             ("2025-03-31", {"netIncome": 99}),
