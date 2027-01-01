@@ -130,8 +130,9 @@ class DetectorTests(unittest.TestCase):
         hit = cp.detect_flat(weeks, len(weeks) - 1)
         self.assertEqual(hit.pattern, "flatbox")
         self.assertLess(hit.weeks, cp.FLAT["line_weeks"])
-        self.assertEqual(build.flat_rows(data)[0]["pattern"], "flatbox")
         self.assertEqual(build.flat_rows(self.flat_frame())[0]["pattern"], "flat")
+        with mock.patch.dict(cp.FLAT, line_weeks=999):
+            self.assertEqual(build.flat_rows(self.flat_frame())[0]["pattern"], "flatbox")
 
     def test_flat_line_needs_a_quiet_half_year(self):
         weeks = cp.weekly(self.flat_frame())
