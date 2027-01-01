@@ -116,6 +116,54 @@ for (const mode of ['guest', 'rejected-token', 'signed-in'] as const) {
   });
 }
 
+test('LINE 熱門 distinguishes a loading row from a row with no usable trend', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-10-09T16:00:00Z'));
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await trending(page, ['NVDA', 'AAPL']);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ status: 404 }));
+  const requested = new Set<string>();
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const nvda = yahooChart('NVDA', '1d');
+  const aapl = yahooChart('AAPL', '1d');
+  const only = aapl.chart.result[0]!;
+  const series = only.indicators.quote[0]!;
+  only.timestamp = only.timestamp.slice(-1);
+  only.indicators.quote = [{
+    open: series.open.slice(-1), high: series.high.slice(-1), low: series.low.slice(-1),
+    close: series.close.slice(-1), volume: series.volume.slice(-1),
+  }];
+  await page.route('https://edge.test/functions/v1/market-chart**', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    const symbol = query.get('symbol');
+    if (query.get('interval') !== '1d' || (symbol !== 'NVDA' && symbol !== 'AAPL')) return route.fallback();
+    requested.add(symbol);
+    await held;
+    return route.fulfill({ json: symbol === 'NVDA' ? nvda : aapl });
+  });
+  try {
+    await page.goto('./?page=watchlist');
+    await expect(rows(page)).toHaveCount(2);
+    await expect.poll(() => requested.size).toBe(2);
+    const [first, second] = await rows(page).all();
+    for (const row of [first!, second!]) {
+      await expect(row.locator('.wb-quote')).toHaveAttribute('aria-busy', 'true');
+      await expect(row.locator('.wb-quote > b')).toHaveText('載入中');
+      await expect(row.locator('.wb-spark-cell small')).toHaveText('載入中');
+      await expect(row.getByRole('img')).toHaveAccessibleName('走勢載入中');
+      await expect(row).not.toContainText('暫無走勢');
+    }
+
+    release();
+    await expect(first!.locator('.wb-spark-cell small')).toHaveText('近半年日線');
+    await expect(first!.locator('.wb-spark polyline')).toHaveCount(1);
+    await expect(second!.locator('.wb-spark-cell small')).toHaveText('暫無走勢');
+    await expect(second!.locator('.wb-spark polyline')).toHaveCount(0);
+    await expect(second!.locator('.wb-quote > b')).toHaveText(only.indicators.quote[0]!.close[0]!.toFixed(2));
+  } finally { release(); }
+});
+
 test('each daily quote shows its own trading date separately from the newer after-hours print', async ({ page }) => {
   const now = '2026-10-09T22:30:00Z';
   await page.clock.install({ time: new Date(now) });
