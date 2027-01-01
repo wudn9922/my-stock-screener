@@ -464,6 +464,7 @@ def extend(document, tw, payload, cik, now, *, adr=True, q4=True):
     updated["source"] = document.get("source", fin.SOURCE_MIXED)  # exact added sources are on each cell
     if not foreign.keeps_stored_values(sections, fin.read_sections(updated)):
         raise ValueError("foreign history pass would alter an existing value or source")
+    updated["quality"]["revisions"] = list(updated["quality"].get("revisions") or [])
     for kind, end, names, _ in changes:
         if kind != "quarterly":
             continue
@@ -472,6 +473,6 @@ def extend(document, tw, payload, cik, now, *, adr=True, q4=True):
             receipt = row["extra"][PROOF]["fields"][name]
             if receipt.get("accn"):
                 record = fin.revision(period_review.Q4_KIND, kind, end, name, None, row["values"][name], now.date().isoformat())
-                record.update(accn=receipt["accn"], source=receipt.get("url"), currency=document["currency"], method=receipt["method"])
+                record.update(accn=receipt["accn"], source=receipt.get("url") or period_review.filed_url(cik, receipt["accn"]), currency=document["currency"], method=receipt["method"])
                 updated["quality"].setdefault("revisions", []).append(record)
     return updated, changes, reasons

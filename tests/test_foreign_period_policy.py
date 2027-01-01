@@ -65,6 +65,7 @@ class PeriodTest(unittest.TestCase):
                 )
             ),
         )
+        d["quality"]["revisions"] = []
         etn = deepcopy(d)
         etn["symbol"] = "FNGO"
         self.assertFalse(policy.has_printed_q4(etn["symbol"], "0000927971", "2025-10-31"))
@@ -78,6 +79,7 @@ class PeriodTest(unittest.TestCase):
             self.assertEqual(out["quarterly"]["values"]["netIncome"][-1], 5_432_000_000)
             self.assertNotIn("epsDiluted", out["quarterly"]["values"])
             self.assertEqual(out["quality"]["revisions"][0]["accn"], r["accn"])
+            self.assertEqual(d["quality"]["revisions"], [])
             out["quarterly"]["values"]["netIncome"][-1] = 5_434_000_000
             policy.protect(out)
             self.assertEqual(out["quarterly"]["values"]["netIncome"][-1], 5_432_000_000)
