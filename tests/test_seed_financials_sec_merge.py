@@ -1546,6 +1546,10 @@ class AdrBasisSeedTest(unittest.TestCase):
         self.assertIsNone(document)
         self.assertEqual(info["status"], "skipped")
         previous["adrRatio"] = {"basis": "ADR", "epsFactor": 5, "pairs": 3}
+        held, why = sec.merge_into_document(previous, result, "TEST", NOW)
+        self.assertIsNone(held)
+        self.assertEqual(why["status"], "skipped")
+        previous["adrRatio"]["proof"] = "https://www.sec.gov/Archives/edgar/data/777/000000077726000001/R1.htm"
         document, info = sec.merge_into_document(previous, result, "TEST", NOW)
         self.assertEqual(info["status"], "ok")
         self.assertTrue(document["foreignReporter"])

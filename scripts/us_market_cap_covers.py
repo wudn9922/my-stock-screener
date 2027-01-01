@@ -24,6 +24,7 @@ from urllib.request import Request
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from atlas.scripts.sec_edgar_throttle import ArchivesThrottle, configured_agent
+from scripts import foreign_eps_covers
 from scripts import us_market_cap_basis as basis
 from scripts import us_market_cap_inline as inline
 
@@ -233,17 +234,23 @@ def pick(report, symbols, clock, observe=None):
     return sorted(found.values(), key=lambda f: (f["filed"], f["accession"]), reverse=True)
 
 
-def latest_facts(facts, cik, today):
+def latest_facts(facts, cik, today, forms=FORMS):
     """Find candidate original accessions (not class counts!) in the already downloaded SEC bulk ZIP."""
     if not isinstance(facts, dict) or str(facts.get("cik", "")).lstrip("0") != str(cik).lstrip("0"):
         return []
     units = (facts.get("facts", {}).get("dei", {}).get("EntityCommonStockSharesOutstanding", {})
              .get("units", {}).get("shares", []))
+    if forms == foreign_eps_covers.FORMS:
+        units = list(units)
+        for tax, tag in (("ifrs-full", "DilutedEarningsLossPerShare"), ("us-gaap", "EarningsPerShareDiluted")):
+            for unit, entries in facts.get("facts", {}).get(tax, {}).get(tag, {}).get("units", {}).items():
+                if unit.endswith("/shares"):
+                    units.extend(entries)
     picked = {}
     for fact in units:
         day, filed, acc, form = (fact.get(k) for k in ("end", "filed", "accn", "form"))
-        if (form in FORMS and basis.day(day) and basis.day(filed) and day <= filed <= today
-                and basis.source(str(cik), acc) and (basis.day(today) - basis.day(filed)).days <= basis.COVER_MAX_AGE):
+        if (form in forms and basis.day(day) and basis.day(filed) and day <= filed <= today
+                and basis.source(str(cik), acc) and (basis.day(today) - basis.day(filed)).days <= (400 if forms == foreign_eps_covers.FORMS else basis.COVER_MAX_AGE)):
             picked[acc] = {"cik": str(cik), "accession": acc, "filed": filed, "form": form}
     return sorted(picked.values(), key=lambda f: (f["filed"], f["accession"]), reverse=True)
 
@@ -376,7 +383,13 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None, dire
             if before != (cached.get("lastFiling"), cached.get("pendingAction"), cached.get("action")):
                 save(store)
         if cik in extra:
-            originals.extend(latest_facts(bulk_facts(cik), cik, today))
+            facts = bulk_facts(cik)
+            originals.extend(latest_facts(facts, cik, today))
+            foreign = latest_facts(facts, cik, today, foreign_eps_covers.FORMS)
+            for f in foreign[:1]:
+                if f["accession"] not in cached.get("foreignEpsSeen", {}):
+                    # Same queue, same read function, SAME total 24-request ceiling.
+                    candidates.append((True, True, -cap, f["accession"], cik, f))
         files = {x["accession"]: x for x in originals if str(int(x["cik"])) == cik}
         files = sorted(files.values(), key=lambda f: (f["filed"], f["accession"]), reverse=True)[:2]
         if not files:
@@ -396,15 +409,16 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None, dire
         if attempted >= limit:
             break
         try:
+            attempted += 1
             result = read(f)
             if result is None:  # offline corpus lacks this exact accession
+                attempted -= 1
                 continue
-            attempted += 1
         except HTTPError as e:
             if e.code == 404:
-                attempted += 1
                 result = b""
             elif e.code in (403, 429):
+                attempted -= 1  # refused page was not read; this lane ends immediately
                 break  # refused: no new source/identity, retain all receipts
             else:
                 failures += 1
@@ -418,6 +432,30 @@ def scan(report, store, today, read, limit, save, bulk=None, original=None, dire
             continue
         table = CoverTable()
         table.feed(result.decode("utf-8", errors="replace"))
+        if f["form"] in foreign_eps_covers.FORMS:
+            slot = store["issuers"].setdefault(cik, {})
+            recs = foreign_eps_covers.read_cover(table.rows, f, issuers[cik], filed_date)
+            if any(c["underlying"] != "direct" for c in recs.values()) and original:
+                if attempted >= limit:
+                    # Never consume a 25th request. Retry the existing cover with enough budget another night.
+                    continue
+                attempted += 1
+                try:
+                    body = original(f)
+                except HTTPError as exc:
+                    if exc.code != 404:
+                        break
+                    body = None
+                except (OSError, ValueError):
+                    break
+                units = foreign_eps_covers.printed_units(body, cik) if body else {}
+                for c in recs.values():
+                    c["printedUnits"] = units
+            slot.setdefault("foreignEpsSeen", {})[acc] = bool(recs)
+            if recs:
+                slot.setdefault("foreignEps", {})[acc] = recs
+            save(store)
+            continue
         obs, reason = cover_rows(table.rows, f, issuers[cik])
         slot = store["issuers"].setdefault(cik, {})
         slot["lastFiling"] = max(slot.get("lastFiling", ""), f["filed"])

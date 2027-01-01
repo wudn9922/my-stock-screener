@@ -318,28 +318,29 @@ class CurrencyTest(unittest.TestCase):
         return foreign.rebuild_currency(document or self.document, "FPI", CIK, facts or self.facts,
                                         payload or self.payload, target, NOW)
 
-    def test_sec_and_yahoo_rebuild_one_currency_with_a_fresh_eps_basis(self):
+    def test_sec_and_yahoo_rebuild_one_currency_without_inventing_eps_basis(self):
         rebuilt, reason = self.rebuild()
         self.assertIsNone(reason)
         self.assertEqual((rebuilt["currency"], rebuilt["annual"]["end"]),
                          ("USD", ["2023-12-31", "2024-12-31", "2025-12-31"]))
         self.assertEqual(cell(rebuilt, "annual", "2023-12-31", "revenue"), amounts("2023-12-31", False, 2)["revenue"])
-        self.assertEqual(rebuilt["adrRatio"]["epsFactor"], 4)          # not the ratio measured across two currencies
-        self.assertEqual(cell(rebuilt, "annual", "2025-12-31", "epsBasic"), self.years["2025-12-31"]["epsBasic"])
+        self.assertNotIn("adrRatio", rebuilt)  # neither cross-currency nor Yahoo overlap proves a factor
+        self.assertIsNone(cell(rebuilt, "annual", "2025-12-31", "epsBasic"))
+        self.assertEqual(rebuilt["currencyHistory"][-1]["epsHold"], "listed-share-terms-unconfirmed")
         self.assertEqual(rebuilt["quarterly"]["end"], ["2026-06-30"])
         note = rebuilt["currencyHistory"][-1]
         self.assertEqual((note["from"], note["to"], note["previousAdrRatio"]["epsFactor"]), ("EUR", "USD", 5))
         self.assertIn("currency-changed", rebuilt["quality"]["issues"])
 
-    def test_coarse_filed_eps_gives_way_to_yahoo_in_the_rebuild(self):
+    def test_coarse_filed_eps_and_yahoo_cannot_establish_share_unit_on_rebuild(self):
         for block in self.facts["facts"]["ifrs-full"].values():
             for fact in block["units"].get("USD/shares", []):
                 if fact["end"] == "2025-12-31":
                     fact["val"] = 0.02                                              # filed to the cent, 1 ADR = 4 shares
         self.years["2025-12-31"].update(epsBasic=0.0855, epsDiluted=0.0855)
         rebuilt, _ = self.rebuild(yahoo((self.years, {"2026-06-30": {"revenue": 9, "netIncome": 1}}), "USD"))
-        self.assertEqual(rebuilt["adrRatio"]["epsFactor"], 4)
-        self.assertEqual(cell(rebuilt, "annual", "2025-12-31", "epsBasic"), 0.0855)
+        self.assertNotIn("adrRatio", rebuilt)
+        self.assertIsNone(cell(rebuilt, "annual", "2025-12-31", "epsBasic"))
 
     def test_without_two_agreeing_sources_the_series_stays(self):
         other = deepcopy(self.years)
@@ -509,7 +510,9 @@ class RunTest(unittest.TestCase):
         stats = self.run_job(client, NOW + timedelta(days=8), mock.Mock(return_value=case.payload), rebuild=True)
         self.assertEqual((stats["rebuilt"], self.index()["currencyObservations"]), (1, {}))
         self.assertEqual(self.index()["items"]["FPI"]["currency"], "USD")
-        self.assertEqual(self.ledger()["FPI"]["state"], "ok")
+        self.assertEqual(self.ledger()["FPI"]["state"], "none")  # No published ADS terms to fill the new currency EPS.
+        self.assertEqual(json.loads((self.out / "FPI.json").read_text())["currencyHistory"][-1]["epsHold"],
+                         "listed-share-terms-unconfirmed")
 
     def test_yahoo_refresh_keeps_the_ledger_and_asks_weekly_for_a_pending_file(self):
         document = {**stored(), "checkedAt": "2026-11-10"}
@@ -523,7 +526,7 @@ class RunTest(unittest.TestCase):
 
     def test_trailing_year_eps_is_not_an_annual_period(self):
         document = stored()
-        payload = yahoo(({"2026-06-30": {"epsBasic": 9}, "2026-12-31": {"epsBasic": 9}}, {}), "USD")
+        payload = yahoo(({"2026-06-30": {"epsBasic": 9}, "2026-12-31": {"epsBasic": 9, "revenue": 1000}}, {}), "USD")
         later = NOW + timedelta(days=90)
         updated, _ = fin.update_document(document, payload, "FPI", later)
         self.assertEqual(updated["annual"]["end"][-2:], ["2025-12-31", "2026-12-31"])

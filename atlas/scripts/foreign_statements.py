@@ -508,7 +508,15 @@ def rebuild_currency(document, key, cik, facts, payload, target, now):
     rebuilt, _ = fin.update_document(fresh, payload, key, now)
     if rebuilt is None or rebuilt["currency"] != target:
         return None, "currency-unconfirmed"
-    if drop_coarse_eps(fresh, rebuilt):
+    if not (rebuilt.get("adrRatio") or {}).get("proof"):
+        # There is no older amount in the NEW currency to preserve; never publish the
+        # unconverted ordinary-share column or guess the listed-share unit from Yahoo.
+        for kind in fin.PERIOD_TYPES:
+            for name in EPS_FIELDS:
+                if name in rebuilt[kind]["values"]:
+                    rebuilt[kind]["values"][name] = [None] * len(rebuilt[kind]["end"])
+        rebuilt["currencyHistory"][-1]["epsHold"] = "listed-share-terms-unconfirmed"
+    elif drop_coarse_eps(fresh, rebuilt):
         rebuilt, _ = fin.update_document(rebuilt, payload, key, now)      # Yahoo's EPS for the periods it covers
     quarters = rebuilt["quarterly"]["end"]
     if stored["quarterly"] and (not quarters or quarters[-1] < stored["quarterly"][-1]["end"]):

@@ -352,7 +352,7 @@ class UpgradeWiringTests(unittest.TestCase):
         code, text = run_main(["--foreign", "--upgrade", "--no-splits", "--report-dir", report, "--out", out,
                                "--state", state_path], client=client)
         self.assertEqual(code, sec.EXIT_DONE)
-        self.assertIn("[1/2] AAA upgraded annual=6 quarters=6 level=good (EPS basis: SEC EPS x 5 (per ADR))", text)
+        self.assertIn("[1/2] AAA upgraded annual=6 quarters=6 level=good (EPS basis: no verified deposit agreement", text)
         self.assertIn("[2/2] BBB upgraded annual=6 quarters=6", text)
         self.assertIn("  processed: 2 of 2 ticker(s)", text)
         self.assertNotIn("merged into existing file", text)
