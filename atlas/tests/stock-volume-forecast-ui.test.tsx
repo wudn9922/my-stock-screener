@@ -91,6 +91,12 @@ describe('native stock volume readouts', () => {
     expect(panel(fields)).toContain('原因已核對');
     expect(panel(fields)).not.toContain('+21.6%');
   });
+  it('uses the stock chip on a known holiday even without a forecast, not on an unknown day', () => {
+    const view = (holiday?: boolean) => renderToStaticMarkup(<SameTimeVolumeChip symbol="2330.TW" forecast={null}
+      ratio={null} indexVolume={null} indexVolumeMissing={false} holiday={holiday} />);
+    expect(view(true)).toContain('今日休市');
+    expect(view()).toBe('');
+  });
   it('never falls back to daily totals when the stock source is pending or has zero observations', () => {
     const legacy = { status:'ok', ratio:22, currentVolume:22_000, previousVolume:1_000, date:sample.date,
       previousDate:'2026-10-07', cutoff:'', source:'daily', stale:false, comparison:'full-session' } as const;

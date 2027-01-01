@@ -50,9 +50,10 @@ test("relative strength compares shared dates, switches benchmark/period and pre
   await page.getByTestId("stock-tab-analysis").click();
   await page.getByTestId("stock-tab-research").click();
   const panel = page.getByRole("region", { name: "個股與大盤強弱比較" });
-  await expect(panel.getByTestId("relative-strength-result")).toContainText(
-    "大盤",
-  );
+  const comparison = panel.getByTestId("relative-strength-result");
+  await expect(comparison).toContainText(/台積電 [^·]+ · 加權指數 /);
+  await expect(comparison).toContainText("大盤");
+  await expect(comparison).not.toContainText("2330.TW");
   await expect(
     panel
       .getByRole("img", { name: "個股與大盤累積報酬比較" })
@@ -60,9 +61,8 @@ test("relative strength compares shared dates, switches benchmark/period and pre
       .first(),
   ).toBeVisible();
   await panel.getByLabel("比較基準", { exact: true }).selectOption("^TWOII");
-  await expect(panel.getByTestId("relative-strength-result")).toContainText(
-    "^TWOII",
-  );
+  await expect(comparison).toContainText("櫃買指數");
+  await expect(comparison).not.toContainText("^TWOII");
   await panel.getByLabel("相對強弱期間").selectOption("21");
   await expect(panel).toContainText("21 個共同交易日");
   const shared = page.url();
@@ -89,7 +89,7 @@ test("relative strength compares shared dates, switches benchmark/period and pre
     await expect(page.getByTestId("stock-tab-research")).toHaveAttribute("aria-current", "page");
     await expect(panel.getByLabel("比較基準", { exact: true })).toHaveValue("^TWOII");
     await expect(panel.getByLabel("相對強弱期間")).toHaveValue("21");
-    await expect(panel.getByTestId("relative-strength-result")).toContainText("^TWOII");
+    await expect(panel.getByTestId("relative-strength-result")).toContainText("櫃買指數");
     await expect(panel).toContainText("21 個共同交易日");
   };
   await page.getByTestId("stock-tab-analysis").click();
@@ -156,7 +156,8 @@ test("custom comparison requests only a verified symbol and preserves market RS"
   const result = panel.getByTestId("relative-strength-result");
   const rank = panel.getByTestId("stock-rs");
   const benchmark = panel.getByLabel("比較基準", { exact: true });
-  await expect(result).toContainText("SPY");
+  await expect(result).toContainText("標普 500 ETF");
+  await expect(result).toContainText("Apple");
   await expect(rank).toContainText("76");
   await benchmark.selectOption({ label: "自訂股票／ETF" });
   const input = panel.getByLabel("比較股票代號");
@@ -173,11 +174,11 @@ test("custom comparison requests only a verified symbol and preserves market RS"
   expect(requested).not.toContain("QQQ");
   await input.press("Enter");
   await expect(result).toContainText("QQQ");
-  await expect(panel.getByRole("img", { name: "AAPL 與 QQQ 累積報酬比較" })).toBeVisible();
+  await expect(panel.getByRole("img", { name: /Apple.* 與 QQQ 累積報酬比較/ })).toBeVisible();
   await expect(rank).toContainText("76");
-  await expect(rank).toContainText("基準 SPY");
+  await expect(rank).toContainText("基準 標普 500 ETF");
   await benchmark.selectOption("SPY");
-  await expect(result).toContainText("SPY");
+  await expect(result).toContainText("標普 500 ETF");
   await benchmark.selectOption({ label: "自訂股票／ETF" });
   await expect(result).toContainText("QQQ");
   expect(requested.filter(symbol => symbol === "QQQ")).toHaveLength(1);
@@ -581,11 +582,11 @@ test('OTC research defaults to TPEx but keeps an explicit TAIEX choice and tradi
   const panel = page.getByRole('region', { name: '個股與大盤強弱比較' });
   const benchmark = panel.getByLabel('比較基準', { exact: true });
   await expect(benchmark).toHaveValue('^TWOII');
-  await expect(panel.getByTestId('relative-strength-result')).toContainText('^TWOII');
+  await expect(panel.getByTestId('relative-strength-result')).toContainText('櫃買指數');
   await expect(panel.getByTestId('research-return-range')).toHaveText(/起點 \d{4}\/\d{2}\/\d{2} · 至 \d{4}\/\d{2}\/\d{2}/);
   await benchmark.selectOption('^TWII');
   await expect(benchmark).toHaveValue('^TWII');
-  await expect(panel.getByTestId('relative-strength-result')).toContainText('^TWII');
+  await expect(panel.getByTestId('relative-strength-result')).toContainText('加權指數');
   await expect(page).toHaveURL(url => url.searchParams.get('benchmark') === '^TWII');
   await page.reload();
   await expect(benchmark).toHaveValue('^TWII');

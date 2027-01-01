@@ -112,6 +112,22 @@ async function openForecastDetails(page: Page) {
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
+test('a confirmed Taiwan holiday shows 今日休市 without reading a new forecast', async ({ page }) => {
+  await page.clock.install({ time: new Date('2027-01-01T02:32:00Z') });
+  await mockSite(page);
+  await mockCalendar(page);
+  const reads: string[] = [];
+  await page.route('**/market-chart?*volumeProfile=*', route => {
+    reads.push(route.request().url());
+    return route.fallback();
+  });
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await expect(estimateChip(page)).toHaveAttribute('data-status', 'market_closed');
+  await expect(estimateChip(page)).toContainText('今日休市');
+  await expect(estimateChip(page)).not.toContainText('收盤量暫不估算');
+  expect(reads).toEqual([]);
+});
+
 test('late 5m data reports the actual lag without comparing a partial candle', async ({ page }) => {
   await chart(page, '2317.TW', [
     { date: '2026-10-07', buckets: 54, volume: () => 1000 },
