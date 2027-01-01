@@ -735,6 +735,7 @@ class UsGaapForeignTests(unittest.TestCase):
         self.assertEqual(doc["usGaapCurrencies"], {CNY: 5, "USD": 2})
         self.assertNotIn("ifrsCurrencies", doc)
         self.assertEqual(set(doc) - set(fin.DOCUMENT_KEYS), {"secConcepts", "usGaapCurrencies"})
+        self.assertEqual(doc["quality"]["level"], "partial")
         self.assertEqual(doc["quality"]["issues"], ["foreign-currency", "foreign-gaap", "foreign-gaap-fallback"])
         self.assertEqual(doc["secConcepts"]["revenue"], sorted(["Revenues", RC]))
         self.assertEqual(doc["annual"]["values"]["epsDiluted"][-1], 14.8)
@@ -944,6 +945,7 @@ class DailyForeignCodesTests(unittest.TestCase):
         self.assertIs(updated["foreignReporter"], True)
         self.assertIn("foreign-gaap", updated["quality"]["issues"])
         self.assertIn("foreign-gaap-fallback", updated["quality"]["issues"])
+        self.assertEqual(updated["quality"]["level"], "partial")
 
 
 if __name__ == "__main__":

@@ -651,7 +651,9 @@ const historySchema = z
     const month = finiteOrNull(raw.fyEndMonth);
     const split = recordOf(raw.split);
     const quality = recordOf(raw.quality);
-    const level = quality.level;
+    const issues = [...new Set(arrayOf(quality.issues).filter((issue): issue is string => typeof issue === 'string' && ISSUE.test(issue)))];
+    const level = quality.level === 'good' && issues.some(issue => issue === 'foreign-gaap' || issue === 'eps-yahoo-only')
+      ? 'partial' : quality.level;
     const count = (value: unknown) => {
       const number = finiteOrNull(value);
       return number === null ? null : Math.max(0, Math.floor(number));
@@ -688,11 +690,7 @@ const historySchema = z
         level: level === 'good' || level === 'partial' || level === 'limited' ? level : null,
         annualYears: count(quality.annualYears),
         quarters: count(quality.quarters),
-        issues: [
-          ...new Set(
-            arrayOf(quality.issues).filter((issue): issue is string => typeof issue === 'string' && ISSUE.test(issue)),
-          ),
-        ],
+        issues,
         revisions: parseRevisions(quality.revisions),
       },
     };
