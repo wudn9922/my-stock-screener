@@ -1600,7 +1600,7 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
             if reason in gaps.HELD}
     state["mopsPages"] = gaps.prune_pages(state["mopsPages"], scan)
     found = gaps.classify(documents, evidence, {**held, **refused, **waiting, **eps_held, **insurance_held},
-                          disagreements() | set(eps_held))
+                          disagreements() | set(eps_held), scan=scan)
     # --tickers runs look at some stocks only; the others keep their record while they are in the listing.
     state["gaps"] = {**{code: row for code, row in state["gaps"].items() if code in state["fetch"] and code not in listing},
                      **found}

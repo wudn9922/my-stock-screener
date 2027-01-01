@@ -24,6 +24,8 @@ the year makes the year-to-date difference wrong for the quarter (6776 2026Q2).
 "gapsCheckedOn": last day the record covered the whole listing.
 "mopsPages": {"bs:2026Q3:sii": {"at", "final", "status": "ok" | reason, "values": {code: [amounts] | null}}}, only the
 codes that needed the page; null = the company is not in it, [] = its row could not be read.
+The same request budget also covers final t163sb04 filing rosters ("filing" keys): [1] = this issuer appeared.
+These receipts establish filing presence only; they are never used to calculate or publish a financial figure.
 """
 from collections import Counter
 from datetime import date
@@ -47,7 +49,9 @@ REASONS = {
     "monthly-confirms": NONE,       # the monthly revenue proves the stored quarter; the year to date was restated
     "filing-open": PENDING,         # the season is not final yet
     "refetch": PENDING,             # FinMind has not been asked since it could have the figure
-    "mops-unread": PENDING,         # the official report that decides it has not been read (again) yet
+    "mops-unread": PENDING,         # an actual page in this run's Scan (including a missing filing roster)
+    "income-refresh": PENDING,      # the income-summary producer, not this statement reader, has a refresh due
+    "income-unverified": PERSON,    # no scheduled page can confirm the final, comparable income figures
     "filed-not-in-finmind": PERSON,  # MOPS has the report, FinMind does not
     "differs-from-mops": PERSON,    # a stored figure is more than 2% off the MOPS quarter
     "neighbour-disagrees": PERSON,  # the report contradicts the company's stored neighbouring figures
@@ -166,6 +170,7 @@ class Evidence:
         except tw.StoreError:
             store = {"fetch": {}, "data": {}}
         self.rows = store["data"]
+        self.income_due = {season for season, _ in tw.mops_plan(store, today)}
         self.covered = {key for key, markets in store["fetch"].items()
                         if all((markets.get(market) or {}).get("final") for market in MARKETS)}
         self.reread = {key for key, markets in store["fetch"].items()
@@ -175,9 +180,9 @@ class Evidence:
         self.page_day = {key: max(str(markets[market].get("at")) for market in tw.LISTED_TYPEKS)
                          for key, markets in store["fetch"].items()
                          if all((markets.get(market) or {}).get("final") for market in tw.LISTED_TYPEKS)}
-        pages = backfill.get("pages") if isinstance(backfill, dict) else None
-        self.read = {key for key in {label.split(":")[0] for label in pages or ()}
-                     if all(f"{key}:{market}" in pages for market in MARKETS)}
+        self.backfill = (backfill.get("pages") or {}) if isinstance(backfill, dict) else {}
+        self.read = {key for key in {label.split(":")[0] for label in self.backfill}
+                     if all(f"{key}:{market}" in self.backfill for market in filing_markets(key))}
 
     def filed(self, code, season):
         """True / False when MOPS shows it, None when it is not known."""
@@ -229,6 +234,21 @@ def comparable(kind, stored, season):
     return [stored.get(season, {}).get(field) for field in BALANCE]
 
 
+def filing_markets(season):
+    return MARKETS if tw.parse_season(season)[0] >= tw.FIRST_ROTC_YEAR else tw.LISTED_TYPEKS
+
+
+def filing_roster(text, minimum):
+    """Presence only. Require a complete income statement (not another table with a company-code column).
+    Include issuers even when their numeric row is unusable; an unreadable value is not proof of non-filing."""
+    tables, codes = tw.mops_company_tables(text, minimum)
+    for header, _ in tables:
+        tw.column_map(header)
+    if tables and not codes:
+        raise tw.MopsFormatError("income filing table has no readable company codes")
+    return dict.fromkeys(codes, [1])
+
+
 # ---------------------------------------------------------------------------------------------
 # Pages: what is needed, reading one, looking a company up
 # ---------------------------------------------------------------------------------------------
@@ -238,7 +258,8 @@ def lookup(pages, kind, season, symbol, today):
     code, _, suffix = symbol.rpartition(".")
     own = "otc" if suffix == "TWO" else "sii"
     problem = None
-    for market in sorted(MARKETS, key=lambda item: (item != own, MARKETS.index(item))):
+    markets = filing_markets(season) if kind == "filing" else MARKETS
+    for market in sorted(markets, key=lambda item: (item != own, MARKETS.index(item))):
         if market == tw.HISTORY_TYPEK and today < tw.final_date(*tw.parse_season(season)):
             continue                                        # 興櫃 only for final seasons, as tw.json
         key = f"{kind}:{season}:{market}"
@@ -349,8 +370,9 @@ def read_pages(pages, scan, http, hits_of, store, today, deadline, sleep, clock,
         page = {"at": today.isoformat(), "final": final, "values": {}}
 
         def fetch(kind=kind, season=season, market=market):
-            return tw.fetch_mops(http, season, market, store, report=REPORTS[kind][0], today=today, deadline=deadline,
-                                 parse=report_parser(kind, hits_of), clock=clock)
+            return tw.fetch_mops(http, season, market, store, today=today, deadline=deadline, clock=clock,
+                                 report=tw.MOPS_REPORT if kind == "filing" else REPORTS[kind][0],
+                                 parse=filing_roster if kind == "filing" else report_parser(kind, hits_of))
 
         try:
             try:
@@ -370,45 +392,102 @@ def read_pages(pages, scan, http, hits_of, store, today, deadline, sleep, clock,
         except tw.MopsTransportError as error:
             stopped = f"{key}: {error}"
             break
-        status, compared, wrong = page_status(kind, season, entries, scan.stored)
+        # A filing roster has no financial amounts to accept or compare.
+        status, compared, wrong = ("ok", 0, 0) if kind == "filing" else page_status(kind, season, entries, scan.stored)
         previous = pages.get(key) or {}
         kept = previous.get("values", {}) if previous.get("status") == "ok" else {}
         if status == "ok":
             page["values"] = {code: entries.get(code) for code in sorted({*kept, *codes})}
         pages[key] = {**page, "status": status}
-        log(f"MOPS {key}: {len(entries)} companies, {wrong}/{compared} stored figures over 2% off, {status}; "
-            f"read for {len(codes)} companies")
+        check = "filing roster" if kind == "filing" else f"{wrong}/{compared} stored figures over 2% off, {status}"
+        log(f"MOPS {key}: {len(entries)} companies, {check}; read for {len(codes)} companies")
     if stopped:
         log(f"::warning::MOPS balance sheet / cash flow part stopped: {stopped}")
     return requested
 
 
 class Scan:
-    """The report pages the null balance sheet / cash flow cells still need: {code: [page keys]} when called."""
+    """Actionable statement pages and filing-evidence pages for the same periods and fields the ledger classifies."""
 
     def __init__(self, documents, evidence, pages):
         self.evidence, self.pages = evidence, pages
-        self.stored, self.sources, self.symbols = {}, {}, {}
+        self.stored, self.sources, self.symbols, self.currencies, self.questions = {}, {}, {}, {}, {}
         for code, (symbol, document) in documents.items():
             self.symbols[code] = symbol
+            self.currencies[code] = document.get("currency")
             self.stored[code], self.sources[code] = quarters_of(document)
+            self.questions[code] = self.filing_questions(code)
+
+    def periods(self, code):
+        last = (self.evidence.state["fetch"].get(code) or (None, None))[1]
+        seasons = [season for season in self.stored[code] if last is None or season <= last]
+        if not seasons:
+            return
+        newest = max([*seasons, *(s for s in self.evidence.rows.get(code, {}) if s <= (last or ""))])
+        season = max(min(seasons), shift(newest, 1 - QUARTERS))
+        while season <= newest:
+            yield season
+            season = shift(season, 1)
+
+    def filing_questions(self, code):
+        """Ledger period → the income filing that decides it. No annual-minus-half-year inference."""
+        questions, stored, evidence = {}, self.stored[code], self.evidence
+        if code not in evidence.state["fetch"]:
+            return questions
+        for season in self.periods(code):
+            if season not in stored:
+                if (evidence.filed(code, season) is None and evidence.final(season) and evidence.answered(code, season)
+                        and season not in evidence.read):
+                    questions[season] = season
+            elif season.endswith("Q4") and any(stored[season].get(f) is None for f in (*INCOME, *CASH_FLOW)):
+                before = shift(season, -1)
+                if (before not in stored and evidence.filed(code, before) is None
+                        and evidence.filed(code, season) is True):
+                    questions[season] = before
+        return questions
+
+    def filing_check(self, code, target):
+        """A compacted historical backfill page is a receipt, not a roster. Never infer absence from it."""
+        if tw.parse_season(target)[0] < tw.FIRST_IFRS_YEAR:
+            return "income-unverified", None
+        if not self.evidence.final(target):
+            return "filing-open", None
+        for market in filing_markets(target):
+            if code in (self.evidence.backfill.get(f"{target}:{market}") or {}):
+                return "ok", None
+        return lookup(self.pages, "filing", target, self.symbols[code], self.evidence.today)
+
+    def filing_reason(self, code, season):
+        target = self.questions[code].get(season)
+        if target is None:
+            return None
+        status, _ = self.filing_check(code, target)
+        return {"need": "mops-unread",
+                "ok": "filed-not-in-finmind" if target == season else "earlier-quarter-missing",
+                "absent": "not-filed" if target == season else "half-year"}.get(status, status)
 
     def cells(self, code):
         """[(kind, season)] of the null cells a report may fill: filed, final enough and not settled by the filings."""
         last = (self.evidence.state["fetch"].get(code) or (None, None, None))[1]
         stored = self.stored[code]
-        for season in sorted(stored)[-QUARTERS:]:
+        if self.currencies[code] != "TWD":
+            return
+        for season in self.periods(code):
+            if season not in stored:
+                continue
             if self.sources[code][season] != "finmind" or last is None or season > last:
                 continue
             if self.evidence.today < fmo.due_date(season):
                 continue
             for kind, (_, fields) in REPORTS.items():
                 missing = [field for field in fields if stored[season].get(field) is None]
-                if missing and unfiled(self.evidence, code, season, stored, kind) is None:
+                if missing and unfiled(self, code, season, kind) is None:
                     yield kind, season
 
     def interested(self, kind, season):
         """Every company with an open cell this page decides or checks, so that no page is requested twice."""
+        if kind == "filing":
+            return sorted(code for code, questions in self.questions.items() if season in questions.values())
         return sorted(code for code in self.stored for open_kind, item in self.cells(code)
                       if open_kind == kind and season in (item, *neighbours(kind, item, self.stored[code])[:1]))
 
@@ -418,6 +497,10 @@ class Scan:
             keys = {key for kind, season in self.cells(code)
                     for key in official_values(self.pages, kind, season, self.symbols[code], self.stored[code],
                                                self.evidence.today)[2]}
+            for target in set(self.questions[code].values()):
+                status, key = self.filing_check(code, target)
+                if status == "need":
+                    keys.add(key)
             if keys:
                 needed[code] = sorted(keys)
         return needed
@@ -429,7 +512,11 @@ def prune_pages(pages, scan):
     if newest is None:
         return pages
     oldest = shift(newest, -QUARTERS)
-    return {key: page for key, page in sorted(pages.items()) if key.split(":")[1] >= oldest}
+    # A stock's own 20-quarter window may end earlier than the market's. Retain its still-relevant filing
+    # receipts (including negative answers), or the same historical roster would be queued on every run.
+    asked = {target for questions in scan.questions.values() for target in questions.values()}
+    return {key: page for key, page in sorted(pages.items())
+            if key.split(":")[1] >= oldest or (key.startswith("filing:") and key.split(":")[1] in asked)}
 
 
 def official_updates(documents, scan, pages, now, log):
@@ -585,7 +672,8 @@ def replace_disagreements(documents, evidence, financial, doubtful, now, log, mo
         if not (quarter < 4 and exact(quarter + 1)):
             checked, read = evidence.state["fetch"].get(code, ("",))[0], evidence.page_day.get(season)
             if not evidence.final(season) or read is None:
-                waiting[code, season, field] = "mops-unread" if evidence.final(season) else "filing-open"
+                waiting[code, season, field] = ("filing-open" if not evidence.final(season) else
+                                                "income-refresh" if season in evidence.income_due else "income-unverified")
                 continue
             if checked <= read:
                 waiting[code, season, field] = "refetch"
@@ -705,32 +793,40 @@ def replaced_quarters(document, reasons=(WRONG_QUARTER,)):
 # ---------------------------------------------------------------------------------------------
 # Classification
 # ---------------------------------------------------------------------------------------------
-def unfiled(evidence, code, season, stored, kind="pl"):
+def unfiled(scan, code, season, kind="pl"):
     """The reason no report can give the cell, or None. Balance sheets need no earlier quarter."""
+    evidence, stored = scan.evidence, scan.stored[code]
     if evidence.filed(code, season) is False:
         return "not-filed"
     if kind == "bs" or season.endswith("Q1"):
         return None
     before = shift(season, -1)
     filed = evidence.filed(code, before)
-    if season.endswith("Q4") and evidence.filed(code, season) is True and filed is None and before not in stored:
-        return "mops-unread"  # Annual was filed; missing Q3 page coverage is not proof no Q3 was filed.
+    if season in scan.questions[code]:
+        return scan.filing_reason(code, season)
+    if season.endswith("Q4") and filed is True and before not in stored:
+        return "earlier-quarter-missing"
     return "half-year" if filed is False or (filed is None and before not in stored) else None
 
 
-def quarter_rows(code, evidence, stored, sources, held, disagreements):
+def quarter_rows(code, scan, held, disagreements):
     """[(season, field or "*", reason)] of one company's last QUARTERS quarters."""
-    last = (evidence.state["fetch"].get(code) or (None, None, None))[1]
-    seasons = [season for season in stored if last is None or season <= last]
-    if not seasons:
-        return
-    # After the newest stored quarter only a quarter MOPS shows as filed is missing.
-    first, newest = min(seasons), max([*seasons, *(season for season in evidence.rows.get(code, {}) if season <= (last or ""))])
-    season = max(first, shift(newest, 1 - QUARTERS))
-    while season <= newest:
+    evidence, stored, sources = scan.evidence, scan.stored[code], scan.sources[code]
+    # The fallback (also used by offline classification without a preceding fill) must be the actual reader's verdict.
+    statement_reasons = {}
+    for kind, season in scan.cells(code):
+        _, reasons, _ = official_values(scan.pages, kind, season, scan.symbols[code], stored, evidence.today)
+        statement_reasons.update({(season, field): reason for field, reason in reasons.items()})
+    for season in scan.periods(code):
         filed = evidence.filed(code, season)
         asked = evidence.answered(code, season)
         if season not in stored:
+            # A previous-quarter lookup for Q4 can also settle the missing Q3 itself, even when older
+            # backfill receipts had no issuer lists. Never open a new request here without a Scan target.
+            if filed is None and season in scan.questions[code].values():
+                status, _ = scan.filing_check(code, season)
+                if status in ("ok", "absent"):
+                    filed = status == "ok"
             if filed is False:
                 reason = "not-filed"
             elif not evidence.final(season):
@@ -738,7 +834,7 @@ def quarter_rows(code, evidence, stored, sources, held, disagreements):
             elif not asked:
                 reason = "refetch"
             else:
-                reason = "filed-not-in-finmind" if filed else "no-source" if season in evidence.read else "mops-unread"
+                reason = "filed-not-in-finmind" if filed else scan.filing_reason(code, season) or "no-source"
             yield season, "*", reason
         for field in FIELDS if season in stored else ():
             if stored[season].get(field) is not None:
@@ -747,7 +843,7 @@ def quarter_rows(code, evidence, stored, sources, held, disagreements):
                         "differs-from-mops" if evidence.final(season) else "filing-open")
                 continue
             kind = "bs" if field in BALANCE else "cf" if field in CASH_FLOW else "pl"
-            reason = unfiled(evidence, code, season, stored, kind)
+            reason = unfiled(scan, code, season, kind)
             if reason is None:
                 reason = held.get((code, season, field))
                 if sources[season] != "finmind":
@@ -757,13 +853,12 @@ def quarter_rows(code, evidence, stored, sources, held, disagreements):
                 elif reason is None and not asked:
                     reason = "refetch"
                 elif reason is None and kind != "pl":
-                    reason = "mops-unread"
+                    reason = statement_reasons.get((season, field), "no-source")
                 elif reason is None:
                     # A MOPS pair without this line, or a season before tw.json / a line MOPS is not read for.
                     pair = filed and (season.endswith("Q1") or evidence.filed(code, shift(season, -1)))
                     reason = "no-line" if pair and field != "pretaxIncome" else "no-source"
             yield season, field, reason
-        season = shift(season, 1)
 
 
 def year_rows(code, evidence, document, held):
@@ -787,7 +882,7 @@ def year_rows(code, evidence, document, held):
             elif item is None:
                 reason = ("filed-not-in-finmind" if filed else "no-source") if evidence.answered(code, season) else "refetch"
             elif field == "netIncome" and season in evidence.reread:
-                reason = "mops-unread"
+                reason = "income-refresh" if season in evidence.income_due else "income-unverified"
             elif field == "operatingCashFlow" and not asked:
                 reason = "refetch"
             else:
@@ -797,15 +892,15 @@ def year_rows(code, evidence, document, held):
             yield str(year), field, reason
 
 
-def classify(documents, evidence, held, disagreements):
+def classify(documents, evidence, held, disagreements, *, scan=None):
     """The "gaps" record of every fetched stock (module notes), without the stocks that have none."""
     result = {}
+    scan = scan or Scan(documents, evidence, evidence.state["mopsPages"])
     for code, (_, document) in sorted(documents.items()):
         if code not in evidence.state["fetch"]:
             continue
-        stored, sources = quarters_of(document)
         rows = {}
-        for found in (quarter_rows(code, evidence, stored, sources, held, disagreements),
+        for found in (quarter_rows(code, scan, held, disagreements),
                       year_rows(code, evidence, document, held)):
             for period, field, reason in found:
                 rows.setdefault((period, reason), []).append(field)
