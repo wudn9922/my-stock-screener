@@ -49,11 +49,11 @@ test('Batch 15: waits for the current Taiwan close, then prices both P/Es on the
   const price=page.getByTestId('header-quote');
   try {
     await expect(page.getByTestId('stock-close-pending')).toHaveText('收盤資料更新中…');
-    await expect(price).not.toContainText('251.50');
+    await expect(price.locator('b')).not.toHaveText('251.5');
     await expect(page.getByTestId('live-time')).toHaveCount(0);
     if (info.project.name === 'desktop-chromium') await page.screenshot({path:info.outputPath('pwa-b15-04-tw-close-loading-600.png')});
   } finally { release(); }
-  await expect(price).toContainText('247.00');
+  await expect(price.locator('b')).toHaveText('247.0');
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveAttribute('title', /未驗證是否包含零股/);
   await expect(page.getByTestId('stock-close-pending')).toHaveCount(0);
   await expect(page.getByTestId('valuation')).toContainText('TTM6.7');
@@ -92,7 +92,7 @@ test('2382: 13:46 shows the 13:12 print and provisional candle until the confirm
   });
   await page.goto('./?page=chart&symbol=2382.TW&tf=1D');
   const quote = page.getByTestId('header-quote'), provisional = page.getByTestId('provisional-tw-daily');
-  await expect(quote).toContainText('286.00');
+  await expect(quote.locator('b')).toHaveText('286.0');
   const compactHeader = await page.locator('.ws-header-compact').isVisible();
   await expect(page.getByTestId('live-time').filter({hasText:'收盤價尚未取得 · 12/28 日線，成交時間未確認'}).last()).toBeAttached();
   if (compactHeader) await expect(page.locator('.ws-live-short:visible')).toHaveText('待收盤價 · 12/28 時間未明');
@@ -105,18 +105,18 @@ test('2382: 13:46 shows the 13:12 print and provisional candle until the confirm
   await expect(provisional).toContainText('今日 K 棒暫定');
   const volume = page.getByTestId('stock-volume-forecast').filter({visible:true});
   await expect(volume).toContainText('今日量尚未取得');
-  await expect(page.getByTestId('ohlc-header')).toContainText('C 286.00');
+  await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText('C 286.0');
   await expect.poll(()=>closeReads).toBeGreaterThan(0);
   phase = 'price-only';
   await page.clock.fastForward(61_000);
-  await expect(quote).toContainText('295.50');
+  await expect(quote.locator('b')).toHaveText('295.5');
   await expect(provisional).toContainText('尚待完整日線（開高低收）');
-  await expect(page.getByTestId('ohlc-header')).toContainText('C 286.00');
+  await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText('C 286.0');
   phase = 'range';
   await page.clock.fastForward(61_000);
-  await expect(quote).toContainText('295.50');
+  await expect(quote.locator('b')).toHaveText('295.5');
   await expect(provisional).toHaveCount(0);
-  await expect(page.getByTestId('ohlc-header')).toContainText('C 295.50');
+  await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText('C 295.5');
   // The drawn series refreshes independently of the frozen backtest snapshot.
   await expect(volume).toContainText('收盤量 30 張');
   const finished = closeReads;
@@ -213,8 +213,8 @@ test('Batch 15: verified five-minute closing auction has volume and prior-candle
   await page.goto(`./?page=chart&symbol=${symbol}&tf=5m`);
   await expect(page.getByTestId('tw-candle-coverage')).toContainText('收盤集合競價 12/15 13:30 台北');
   const chartReadout=page.getByTestId('ohlc-header');
-  await expect(chartReadout).toContainText('C 247.00');
-  await expect(chartReadout).toContainText('+2.00 (+0.82%)');
+  await expect(chartReadout.locator('.inspection-token').last()).toHaveText('C 247.0');
+  await expect(chartReadout.locator('.inspection-change')).toHaveText('+2.0 (+0.82%)');
   const auctionVolume=page.locator('[data-legacy-volume] [data-volume-value]');
   await expect(auctionVolume).toHaveText('3,660 張');
   await expect(auctionVolume).toHaveAttribute('title', /3,660,000 股.*一般整股交易，不含零股/);
@@ -275,3 +275,46 @@ test('Batch 17: a loss reads horizontally beside the full company name at workst
   await expect(ttm).toHaveCSS('white-space', 'nowrap');
   await expect(ttm).toBeInViewport({ ratio: 1 });
 });
+
+// Same quote and candle pair on both screens, using the reported prices.
+// The TW OHLC pair is from the 2026/12/30–31 archive; ABR reproduces
+// the reported low-price vendor reading, not permanent archive history.
+for (const row of [
+  { ticker: '2357.TW', open: [792, 792], high: [805, 804], low: [788, 792], close: [800, 801],
+    time: ['09:00:00+08:00', '13:30:00+08:00'],
+    after: ['801', '1', '+0.13%', 'C 801', '+1 (+0.13%)'] },
+  { ticker: 'ABR', open: [.77, .76], high: [.79, .8], low: [.75, .72], close: [.78, .79],
+    time: ['09:30:00-05:00', '16:00:00-05:00'],
+    after: ['0.7900', '0.0100', '+1.28%', 'O 0.7600 H 0.8000 L 0.7200 C 0.7900', '+0.0100 (+1.28%)'] },
+]) {
+  test(`Batch 48: ${row.ticker} headline and latest day candle agree`, async ({ page, isMobile }, info) => {
+    const symbol = row.ticker, day = '2026-12-31', prev = '2026-12-30';
+    const [open, close] = row.time;
+    const closeStamp = Date.parse(`${day}T${close}`);
+    await page.clock.setFixedTime(new Date(closeStamp + 30 * 60_000));
+    if (isMobile) await page.setViewportSize({ width: 390, height: 844 });
+    await mockMarketLogin(page);
+    await mockSite(page);
+    await page.route('**/report/market-calendar.json', r => r.fulfill({ json: JSON.parse(calendar) }));
+    await page.route('**/functions/v1/market-chart**', route => {
+      const args = new URL(route.request().url()).searchParams;
+      const batch = args.get('quotes')?.split(',').includes(symbol);
+      if (!batch && (args.get('symbol') !== symbol || args.get('interval') !== '1d')) return route.fallback();
+      const payload = yahooChart(symbol, '1d'), series = payload.chart.result[0]!;
+      series.timestamp = [prev, day].map(date => Date.parse(`${date}T${open}`) / 1000);
+      series.indicators.quote = [{ open: row.open, high: row.high, low: row.low, close: row.close, volume: [2253043, 1721272] }];
+      Object.assign(series.meta, {
+        regularMarketTime: closeStamp / 1000, regularMarketPrice: row.close[1], chartPreviousClose: row.close[0],
+      });
+      return route.fulfill({ json: batch ? { asOf: (closeStamp + 30 * 60_000) / 1000, results: { [symbol]: payload }, errors: {} } : payload });
+    });
+    await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+    const headline = page.getByTestId('header-quote'), legend = page.getByTestId('ohlc-header');
+    const [price, change, pct, ohlc, move] = row.after;
+    await expect(headline.locator('b')).toHaveText(price!);
+    await expect(headline.locator('span').filter({ hasText: pct! })).toHaveText(new RegExp(`^(?:▲ |\\+)${change!.replace('.', '\\.')} \\(${pct!.replace('+', '\\+').replace('.', '\\.')}\\)$`));
+    await expect(legend.locator('.inspection-prices')).toContainText(ohlc!);
+    await expect(legend.locator('.inspection-change')).toHaveText(move!);
+    if (info.project.name === 'mobile-chromium') await page.screenshot({ path: info.outputPath(`${symbol}-after-390.png`) });
+  });
+}

@@ -47,9 +47,9 @@ for (const [name, date, symbol] of [
   ['美股感恩節', '2026-11-26T16:00:00Z', 'AAPL'],
 ] as const) test(`D1 ${name} keeps the initial close and does not poll`, async ({ page }) => {
   const state = await setup(page, date, { symbol });
-  await expect(page.getByTestId('ohlc-header')).toContainText('1,201.00');
+  await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText(symbol === '2330.TW' ? 'C 1,201' : 'C 1,201.00');
   await page.clock.fastForward(181_000);
-  await expect(page.getByTestId('ohlc-header')).toContainText('1,201.00');
+  await expect(page.getByTestId('ohlc-header').locator('.inspection-token').last()).toHaveText(symbol === '2330.TW' ? 'C 1,201' : 'C 1,201.00');
   expect(state.batches).toHaveLength(1); expect(state.reads()).toBe(1);
 });
 

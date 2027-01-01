@@ -616,10 +616,10 @@ test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change b
     return route.fulfill({ json: packet });
   });
   await page.goto('./?page=chart&symbol=2454.TW&tf=5m');
-  await inspectCandle(page, '+15.00 (+1.22%)');
+  await inspectCandle(page, '+15 (+1.22%)');
   const legend = page.getByRole('group', { name: '2454.TW 圖例' });
   const readout = legend.getByTestId('ohlc-header');
-  await expect(readout).toContainText('+15.00 (+1.22%)');
+  await expect(readout).toContainText('+15 (+1.22%)');
   await expectInspectionDate(page, readout, '2026/12/07 09:05');
   await expect(legend.locator('.indicator-chips')).toBeVisible();
   const coverage = page.getByTestId('tw-candle-coverage');
@@ -901,14 +901,14 @@ test('[chart-resume] Taiwan intraday price and latest candle close follow the pr
   });
   await page.goto(`./?page=chart&symbol=${symbol}&tf=5m`);
   const header = page.getByTestId('header-quote'), candle = page.getByTestId('ohlc-header');
-  await expect(header).toContainText('2,000.00');
-  await expect(candle).toContainText('C 2,000.00');
+  await expect(header.locator('b')).toHaveText('2,000');
+  await expect(candle.locator('.inspection-token').last()).toHaveText('C 2,000');
   await expect(page.getByTestId('live-time')).toContainText('讀取於 09:10:40 台北');
   newer = true;
   await page.clock.fastForward(61_000);
-  await expect(header).toContainText('2,005.00');
+  await expect(header.locator('b')).toHaveText('2,005');
   await expect(header).toContainText('+0.75%');
-  await expect(candle).toContainText('C 2,005.00');
+  await expect(candle.locator('.inspection-token').last()).toHaveText('C 2,005');
   await expect(page.getByTestId('live-time')).toContainText('成交於 09:10:50 台北');
 });
 

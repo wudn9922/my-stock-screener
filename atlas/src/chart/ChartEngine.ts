@@ -73,7 +73,7 @@ import { PinnedCrosshairTouch, type PinSpot } from './PinnedCrosshair';
 import { RightEdgeTicks } from './RightEdgeTicks';
 import { chartTimeZone, marketTimeOptions, taipeiChartLabel } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice, CrosshairTickMask } from './AxisAppearance';
-import { formatCandleChange, formatDateTime, formatPrice, formatMarketVolume, formatMarketVolumeDetail, formatVolumeAxis, marketVolumeUnit, TURNOVER_UNIT } from '../ui/format';
+import { formatCandleChange, formatDateTime, formatPrice, formatStockMove, formatStockPrice, type StockPriceMarket, formatMarketVolume, formatMarketVolumeDetail, formatVolumeAxis, marketVolumeUnit, TURNOVER_UNIT } from '../ui/format';
 import { hasUnverifiedChartVolume } from './RutVolumePresentation';
 export interface InspectedPriceStudy { name: string; text: string; color: string }
 export interface ChartCallbacks {
@@ -168,6 +168,7 @@ export class ChartEngine {
   private symbol = '';
   private pricePrecision = 2;
   private priceFormatter?: (price: number) => string;
+  private stockReadoutMarket?: { symbol: string; market: StockPriceMarket | null };
   private timeframe: Timeframe = '1D';
   private bars: Bar[] = [];
   private atr: number | null = null;
@@ -1407,6 +1408,14 @@ export class ChartEngine {
     this.syncInspectionBounds();
     this.scheduleVisualFrame();
   };
+  setStockReadoutMarket(symbol: string, market: StockPriceMarket | null) {
+    if (this.stockReadoutMarket?.symbol === symbol && this.stockReadoutMarket.market === market) return;
+    this.stockReadoutMarket = { symbol, market };
+    // React calls this from a layout effect, sometimes while a ResizeObserver is
+    // delivering. Repaint the legend on the next frame so its new width cannot
+    // resize an observed element inside that delivery (WebKit reports a loop).
+    if (this.symbol === symbol) this.scheduleVisualFrame();
+  }
   private renderHeader() {
     // The floating legend must never tint price badges or axis ticks. Axis
     // sizes vary as price formats, pane series and crosshair labels change.
@@ -1437,14 +1446,17 @@ export class ChartEngine {
     const index = this.barIndices.get(b.time) ?? -1,
       previous = index > 0 ? this.bars[index - 1].close : b.open,
       change = b.close - previous;
-    const price = this.priceFormatter ?? ((value: number) => formatPrice(value, this.pricePrecision));
+    const market = this.stockReadoutMarket?.symbol === this.symbol ? this.stockReadoutMarket.market : null;
+    const price = market ? (value: number) => formatStockPrice(value, market, b.close)
+      : this.priceFormatter ?? ((value: number) => formatPrice(value, this.pricePrecision));
+    const movePrice = market ? (value: number) => formatStockMove(value, market, b.close, previous) : price;
     const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time)
       ?? (this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, b.time) : null);
     const dateLabel = candleDay ? formatDateTime(candleDay, false) + ' 日K' : this.mapper?.market.market === 'TW'
       ? taipeiChartLabel(b.time as UTCTimestamp, this.timeframe)
       : this.timeframe === '1D' && this.mapper ? calendarDate(b.time, this.mapper.market).replaceAll('-', '/') : '';
     const prices = [`O ${price(b.open)}`, `H ${price(b.high)}`, `L ${price(b.low)}`, `C ${price(b.close)}`];
-    const move = formatCandleChange(change, previous, price);
+    const move = formatCandleChange(change, previous, movePrice);
     let note = '';
     if (b.volumeSuspect) {
       const clock = new Date(b.time * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' });

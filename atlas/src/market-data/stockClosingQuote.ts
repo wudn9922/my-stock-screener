@@ -88,6 +88,19 @@ export function usDailyClose(symbol: string, tf: Timeframe, series: BarResult, q
   return { headline, day, hasPrevious: !!previous };
 }
 
+/** Use the chart's comparison basis only when the headline is the same
+ * observation: a regular daily candle, the same local date and the same
+ * price. Different live quotes and longer chart periods remain separate. */
+export function matchingDailyPreviousClose(symbol: string, tf: Timeframe, series: BarResult | null,
+  quote: Pick<Quote, 'symbol' | 'price' | 'asOf'> | null): number | null {
+  if (tf !== '1D' || !series || series.session !== 'regular' || quote?.symbol !== symbol) return null;
+  const bar = series.bars.at(-1), previous = series.bars.at(-2);
+  if (!bar || !previous || !Number.isFinite(quote.price) || !Number.isFinite(bar.close)
+    || !Number.isFinite(previous.close) || previous.close <= 0 || Math.abs(bar.close - quote.price) > 1e-8) return null;
+  const market = getMarketProfile(symbol);
+  return calendarDate(bar.time, market) === calendarDate(quote.asOf, market) ? previous.close : null;
+}
+
 /** Display-only reading. Never feeds an estimate, historical profile or comparison with another feed. */
 export interface DailyClosingVolume { date: string; shares: number | null }
 export function chartClosingVolume(symbol: string, daily: BarResult | null, now: number, provisional: boolean,

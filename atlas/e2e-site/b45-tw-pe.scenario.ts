@@ -75,7 +75,7 @@ test('390px 詳細選股卡：近四季獲利、年度虧損與近四季虧損',
   await expect(page).toHaveURL(/page=chart/);
   await page.reload(); // Discard the screener sparkline's earlier (missing) archive fixture.
   await expect(page.getByTestId('active-symbol')).toContainText('9933');
-  await expect(page.getByTestId('header-quote')).toContainText('58.00');
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('58.0');
   await expect(page.getByTestId('valuation')).toContainText('TTM8.4');
   await expect(page.getByTestId('valuation')).toContainText('31.0');
 });
