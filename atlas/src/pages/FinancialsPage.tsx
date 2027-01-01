@@ -44,7 +44,7 @@ import { CompanyOverview } from '../ui/financials/CompanyOverview';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
-import { BDC_METRIC_IDS, CHART_PERIODS, addedUpNote, adrEpsNote, buildView, explainView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
+import { BDC_METRIC_IDS, CHART_PERIODS, addedUpNote, adrEpsNote, buildView, overviewPeriod, explainView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
 import '../ui/figures.css';
 import '../ui/financials.css';
 import { loadStatementGaps, statementGapsFor, type StatementGapsFile } from '../report/statementGaps';
@@ -355,6 +355,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   else if (!('data' in result))
     body = <PageState kind="error" title={result.status === 'invalid' ? '財報資料無法辨識' : '財報資料載入失敗'} message={result.message} onRetry={retry} />;
   else if (history && displayHistory && view && annualView && (!showQuarterly || quarterlyView)) {
+    const overview = overviewPeriod(displayHistory, view, annualView);
     const issues = history.quality.issues;
     const splitEvents = history.split.events;
     const adrNote = adrEpsNote(history);
@@ -391,8 +392,8 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {showQuarterly && quarterlyView && <QuarterStrip history={displayHistory} quarterly={quarterlyView} gaps={gaps} />}
         {basisToggle}
         <div className="fin-folds fin-folds-wide">
-          <KeyMetrics history={displayHistory} view={view} />
-          {!view.bdc && <SummaryChips history={displayHistory} annual={annualView} current={view} />}
+          <KeyMetrics history={displayHistory} view={overview} />
+          {!view.bdc && <SummaryChips history={displayHistory} annual={annualView} current={overview} />}
         </div>
       </>
     ) : part === 'valuation' ? (
