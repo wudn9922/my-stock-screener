@@ -1,5 +1,7 @@
 import type { FinancialsAudit } from "../report/financialsAudit";
 import { HelpDisclosure } from "./HelpDisclosure";
+import { DataStatusStockLink, type DataStatusNavigate } from "./DataStatusStockLink";
+import { formatCalendarDates } from "./format";
 
 const laneNames = { us: "美國公司", foreign: "外國公司（在美上市）", tw: "台股" } as const;
 const statusLabels = { ok: "補件正常", late: "需要注意", stale: "補件停擺", unchecked: "尚未檢查" } as const;
@@ -12,7 +14,7 @@ const groups = [
 const shortShown = 50;
 const number = (value: number) => value.toLocaleString("zh-TW");
 
-function Lane({ lane }: { lane: FinancialsAudit["lanes"][number] }) {
+function Lane({ lane, navigate }: { lane: FinancialsAudit["lanes"][number]; navigate: DataStatusNavigate }) {
   return (
     <li className="data-status-hold">
       <div className="financials-audit-title">
@@ -46,7 +48,7 @@ function Lane({ lane }: { lane: FinancialsAudit["lanes"][number] }) {
         {lane.stuck.length > 0 && <HelpDisclosure label={lane.groups.stuck > lane.stuck.length
           ? `卡住的股票（市值最大的 ${lane.stuck.length} 檔）` : `卡住的股票（${lane.stuck.length} 檔）`}>
           <ul className="financials-audit-stuck">
-            {lane.stuck.map(([symbol, text]) => <li key={symbol}><b>{symbol}</b><span>{text}</span></li>)}
+            {lane.stuck.map(([symbol, text]) => <li key={symbol}><DataStatusStockLink symbol={symbol} page="financials" navigate={navigate} /><span>{formatCalendarDates(text)}</span></li>)}
           </ul>
         </HelpDisclosure>}
       </>}
@@ -54,13 +56,13 @@ function Lane({ lane }: { lane: FinancialsAudit["lanes"][number] }) {
   );
 }
 
-export function FinancialsAuditSection({ audit }: { audit: FinancialsAudit }) {
+export function FinancialsAuditSection({ audit, navigate }: { audit: FinancialsAudit; navigate: DataStatusNavigate }) {
   const outside = audit.unquoted;
   return (
     <section className="console-card" aria-label="財報完整度">
       <h3>財報完整度</h3>
       <p>每天自動核對全部股票的財報。每檔只算在一格；排隊中是正常的補件進度，不是錯誤。</p>
-      <ul className="data-status-list">{audit.lanes.map(lane => <Lane key={lane.id} lane={lane} />)}</ul>
+      <ul className="data-status-list">{audit.lanes.map(lane => <Lane key={lane.id} lane={lane} navigate={navigate} />)}</ul>
       {outside && outside.US + outside.TW > 0
         && <p>另有美股 {number(outside.US)} 檔、台股 {number(outside.TW)} 檔近期沒有成交或行情，不在這次核對名單內。</p>}
     </section>

@@ -23,6 +23,7 @@ import { HelpDisclosure } from "./HelpDisclosure";
 import { ArchiveHealthSection } from "./ArchiveHealthSection";
 import { FinancialsAuditSection } from "./FinancialsAuditSection";
 import { StatementCrossCheckSection } from "./StatementCrossCheckSection";
+import { DataStatusStockLink, type DataStatusNavigate } from "./DataStatusStockLink";
 import "./dataStatus.css";
 
 const taipei = (value: string | null) =>
@@ -73,7 +74,7 @@ function ArchiveStaleUS({ audit }: { audit: NonNullable<DataStatus["archiveStale
   );
 }
 
-function HeldInputs({ holds }: { holds: DataStatus["heldInputs"] }) {
+function HeldInputs({ holds, navigate }: { holds: DataStatus["heldInputs"]; navigate: DataStatusNavigate }) {
   return (
     <section className="console-card" aria-label="品質檢查暫停項目">
       <h3>品質檢查暫停項目</h3>
@@ -94,8 +95,10 @@ function HeldInputs({ holds }: { holds: DataStatus["heldInputs"] }) {
                   （上次 {change.previousCount} 檔，{taipei(change.previousObservedAt)}）</p>}
                 {hold.count > 0 && <p>原因：{(Object.keys(hold.reasonCounts) as (keyof typeof HOLD_REASON_LABELS)[])
                   .map(reason => `${HOLD_REASON_LABELS[reason]} ${hold.reasonCounts[reason]} 檔`).join("、")}</p>}
-                {hold.samples.length > 0 && <p>例：{hold.samples
-                  .map(({ symbol, reason }) => `${symbol}（${HOLD_REASON_LABELS[reason]}）`).join("、")}</p>}
+                {hold.samples.length > 0 && <p>例：{hold.samples.map(({ symbol, reason }, i) =>
+                  <span key={symbol}>{i > 0 && "、"}<DataStatusStockLink symbol={symbol}
+                    page={key === "financialCurrency" ? "financials" : "chart"} navigate={navigate} />
+                    （{HOLD_REASON_LABELS[reason]}）</span>)}</p>}
               </>}
             </li>
           );
@@ -125,7 +128,7 @@ function DigestOutcome({ outcome }: { outcome: NonNullable<DataStatus["artifactO
   );
 }
 
-export function DataStatusPanel() {
+export function DataStatusPanel({ navigate }: { navigate: DataStatusNavigate }) {
   const [state, setState] = useState<DataStatusResult>();
   const [attempt, setAttempt] = useState(0);
   const [now, setNow] = useState(() => Date.now());
@@ -193,11 +196,11 @@ export function DataStatusPanel() {
           重新載入狀態
         </button>
       </div>
-      {data.financialsAudit && <FinancialsAuditSection audit={data.financialsAudit} />}
-      {data.statementCrossCheck && <StatementCrossCheckSection result={data.statementCrossCheck} />}
+      {data.financialsAudit && <FinancialsAuditSection audit={data.financialsAudit} navigate={navigate} />}
+      {data.statementCrossCheck && <StatementCrossCheckSection result={data.statementCrossCheck} navigate={navigate} />}
       {data.archiveHealth && <ArchiveHealthSection snapshot={data.archiveHealth} />}
       {data.archiveStaleUS && <ArchiveStaleUS audit={data.archiveStaleUS} />}
-      <HeldInputs holds={data.heldInputs} />
+      <HeldInputs holds={data.heldInputs} navigate={navigate} />
       {data.artifactOutcomes && <DigestOutcome outcome={data.artifactOutcomes.stockDigest} />}
       {groupDataStatus(data.sources)
         .filter((group) => group.sources.length)
