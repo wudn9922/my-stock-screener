@@ -105,6 +105,13 @@ def eps_of(v, field):
     return explicit if explicit is not None else both
 
 
+def dilution_conflict(diluted, basic):
+    """Diluted above basic by more than subtraction explains. Annual minus three quarters of rounded EPS on a changing
+    share count is off by a cent or two either way (Agilent 2022Q4: 1.24 and 1.23); that is no reason to blank a quarter."""
+    return (finite(diluted) and finite(basic) and diluted > basic > 0
+            and diluted - basic > max(.0201, .05 * basic))
+
+
 def corroborates(eps, shares, numerator):
     return (finite(eps) and finite(shares) and finite(numerator) and shares > 0 and eps*numerator > 0
             and abs(eps * shares - numerator) <= .00500001 * shares)
@@ -156,8 +163,12 @@ def check_filed(row, field, original, compared):
             return None
         if not corroborates(eps, shares, common_num(v, field)):
             return None
+    if field in EPS_TAG and new * v[NET] < 0 and same(common_num(v, field), -v[NET]):
+        return None  # a loss entered as a positive common numerator (PROF 2025): the same slip on both sides
     for peer in compared:
         w = peer[-1]
+        if field == "netIncome" and same(w.get(NET), old) and (eps_of(w, "epsDiluted") or eps_of(w, "epsBasic") or 0) * old > 0:
+            return None  # a later filing corrected profit and EPS together (QUIT 2012Q3, a loss first entered as a gain)
         # Competing later evidence that confirms its own number is not refuted.
         x = w.get(NET) if field == "netIncome" else eps_of(w, field)
         if x is None or same(x, new):
@@ -405,7 +416,7 @@ def review(doc, payload, cik, seen):
                 cause = held_reason(valid, field, row, comp, unique)
                 results.append(record(doc, b, p, i, field, old, category, proof, cause, cik, seen))
             basic, eps = (at(b["values"].get(k), i) for k in ("epsBasic", "epsDiluted"))
-            if p == "quarterly" and finite(basic) and finite(eps) and eps > basic > 0:
+            if p == "quarterly" and dilution_conflict(eps, basic):
                 for field in EPS_TAG:
                     if field in candidates and not same(at(b["values"].get(field), i), row[field]):
                         continue  # already corrected from direct SEC evidence this pass

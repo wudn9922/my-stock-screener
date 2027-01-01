@@ -1271,6 +1271,7 @@ def fill_q4_eps(annual, quarterly, *, reject_dilution=False):
     balance-sheet values of a Q4 are never changed.
     → [(end, field)] of the values filled.
     """
+    from domestic_conflicts import dilution_conflict
     years, quarters = {}, {}
     for item in annual:
         if item.get("src") == Q4_EPS_SOURCE:
@@ -1325,7 +1326,7 @@ def fill_q4_eps(annual, quarterly, *, reject_dilution=False):
                 continue
             proposals[field] = clean_value(value)
         combined = {**item["values"], **proposals}
-        if reject_dilution and (combined.get("epsDiluted") or 0) > (combined.get("epsBasic") or 0) > 0:
+        if reject_dilution and dilution_conflict(combined.get("epsDiluted"), combined.get("epsBasic")):
             continue  # Reject only the new calculations. Directly filed sides are left untouched.
         for field, value in proposals.items():
             item["values"][field] = value

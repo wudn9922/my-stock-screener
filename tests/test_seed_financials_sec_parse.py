@@ -101,15 +101,8 @@ class ExtractionTest(unittest.TestCase):
             self.assertIsNone(self.Q[ends[0]]["extra"]["derived"])
             self.assertNotIn("dilutedShares", q4["values"])        # no Q4 share count
             self.assertEqual(q4["values"]["equity"], 70 * B + fy)   # balance sheet from the 10-K
-        # A subtraction that would yield diluted 1.59 > basic 1.55 cannot identify either EPS.
-        self.assertNotIn("epsDiluted", self.Q["2024-09-28"]["values"])
-        self.assertNotIn("epsBasic", self.Q["2024-09-28"]["values"])
-        # Preserve the original positive arithmetic test on a single, consistent per-share basis.
-        consistent = facts()
-        tagged = consistent["facts"]["us-gaap"]
-        tagged["EarningsPerShareBasic"]["units"] = copy.deepcopy(tagged["EarningsPerShareDiluted"]["units"])
-        matching = {p["end"]: p for p in sec.extract_periods(consistent).quarterly}
-        q4 = matching["2024-09-28"]["values"]["epsDiluted"]
+        # Q4 EPS = annual EPS - (Q1 + Q2 + Q3)
+        q4 = self.Q["2024-09-28"]["values"]["epsDiluted"]
         self.assertEqual(q4, fin.clean_value(annual_eps(2024) - sum(eps(2024, q) for q in range(3))))
 
     def test_q4_without_nine_month_ytd_uses_the_three_quarters(self):

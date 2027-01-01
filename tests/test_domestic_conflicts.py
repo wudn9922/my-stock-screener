@@ -190,14 +190,33 @@ class Conflicts(unittest.TestCase):
         vals.pop(d.COMMON[0])
         self.assertFalse(d.proposed_is_supported(vals,"epsDiluted",-2,row))
 
+    def test_a_cent_of_subtraction_rounding_is_no_conflict(self):
+        for diluted, basic, conflict in [(1.24, 1.23, False), (.06, .05, False), (.22, .20, False), (5.14, 5.0, False),
+                                         (.37, .07, True), (1.82, 1.67, True), (1.0, 1.1, False), (-.2, -.3, False),
+                                         (None, 1, False)]:
+            self.assertEqual(d.dilution_conflict(diluted, basic), conflict, (diluted, basic))
+
+    def test_an_original_that_entered_its_loss_as_a_gain_is_not_restored(self):
+        # PROF 2025: net loss, but EPS and the common numerator were both tagged positive.
+        row = {"netIncome": -200, "dilutedShares": 100, "epsDiluted": -2, "epsBasic": -2}
+        slip = ("2022-01-01", "2023-02-01", OLD, "10-K", {d.NET: -200, d.SH: 100, d.EPS: 2, d.COMMON[0]: 200})
+        self.assertIsNone(d.check_filed(row, "epsDiluted", slip, [slip]))
+        # QUIT 2012Q3: later filings turned both profit and EPS around; shares are not repeated there.
+        row = {"netIncome": -200, "dilutedShares": 100, "epsDiluted": 2, "epsBasic": 2}
+        first = ("2022-01-01", "2023-02-01", OLD, "10-K", {d.NET: 200, d.SH: 100, d.EPS: 2})
+        later = ("2022-01-01", "2024-02-01", ACC, "10-K", {d.NET: -200, d.BOTH: -2})
+        self.assertIsNone(d.check_filed(row, "netIncome", first, [first, later]))
+        later[-1][d.BOTH] = 2                                   # profit alone turned negative: a slip of the later one
+        self.assertEqual(d.check_filed(row, "netIncome", first, [first, later])[0], 200)
+
     def test_repair_does_not_reinsert_bad_q4_after_extraction(self):
         from test_repair_q4_eps import stored_document
         for is_foreign in (False, True):
             x = stored_document()
             x["foreignReporter"] = is_foreign
-            x["quarterly"]["values"]["epsBasic"][-1] = .20
+            x["quarterly"]["values"]["epsBasic"][-1] = .15
             fin.repair_q4_document(x)
-            self.assertEqual(x["quarterly"]["values"]["epsBasic"][-1], .20)
+            self.assertEqual(x["quarterly"]["values"]["epsBasic"][-1], .15)
             self.assertEqual(x["quarterly"]["values"]["epsDiluted"][-1], .21 if is_foreign else None)
 
     def test_real_cli_path_bulk_dryrun_etag_and_no_network(self):

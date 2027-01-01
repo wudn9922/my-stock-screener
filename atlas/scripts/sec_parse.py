@@ -1377,6 +1377,7 @@ def _annual_period(facts, end, orders):
 
 def _quarter_period(facts, end, orders):
     """→ (period, used concepts, issues, latest `filed` of its revenue / net income) or None."""
+    from domestic_conflicts import dilution_conflict
     values, used, issues = {}, {}, set()
     derived = set()
     filed = ""
@@ -1398,8 +1399,8 @@ def _quarter_period(facts, end, orders):
     # (ADI, AMD, HPQ: −33.47 for a profitable quarter): null, never stored
     income = values.get("netIncome")
     # Weighted per-share numbers are not additive across a changing share base. When a
-    # subtraction makes diluted > basic > 0, reject only the derived side, never a filed EPS.
-    bad_dilution = not facts.foreign_now and is_q4 and values.get("epsDiluted", 0) > values.get("epsBasic", 0) > 0
+    # subtraction makes diluted exceed basic by more than rounding, reject only the derived side, never a filed EPS.
+    bad_dilution = not facts.foreign_now and is_q4 and dilution_conflict(values.get("epsDiluted"), values.get("epsBasic"))
     for name in Q4_PER_SHARE_FIELDS:
         if name in derived and (bad_dilution or income and values.get(name) and (values[name] > 0) != (income > 0)):
             del values[name]
