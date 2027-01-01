@@ -856,7 +856,17 @@ export function App({
   // Only the interactive forecast needs the compact 44px tab-row position; the old ratio is passive.
   const volumeInCompactTabs = mobile && !chartFocus.isFocused && !!onOpenFinancials && !isIndex && showStockForecast;
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
+  // The calendar store has no subscription; render again once it is read so a holiday or closed
+  // session is known before the first layout instead of appearing on an unrelated later render.
+  const [, calendarLoaded] = useState(0);
+  useEffect(() => {
+    let mounted = true;
+    void marketCalendar.ensure(Date.now()).then(() => { if (mounted) calendarLoaded(version => version + 1); });
+    return () => { mounted = false; };
+  }, [todaySessionDate]);
   const currentSession = marketCalendar.session(market, Date.now());
+  // Only a covered exchange holiday counts; unavailable calendars do not imply a closure.
+  const stockVolumeHoliday = showStockForecast && currentSession === null;
   const marketClosed = currentSession !== null &&
     Date.now() / 1000 >= (currentSession?.close ?? marketDateTime(todaySessionDate, market.sessionCloseMinutes, market));
   // A confirmed permission refusal restores just the old Yahoo comparison, never feeds Yahoo bars
@@ -1934,7 +1944,7 @@ export function App({
             />
           </div>
           {volumeInCompactTabs && stockView === 'chart' && volumeReadoutVisible && (
-            <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={stockForecast} dailyClose={dailyClosingVolume} />
+            <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={stockForecast} dailyClose={dailyClosingVolume} holiday={stockVolumeHoliday} />
           )}
         </div>
       )}
@@ -2218,7 +2228,7 @@ export function App({
                   {indexTurnover && <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={indexTurnover} />}
                   {!indexTurnover && officialTurnover && <OfficialTurnoverChip key={symbol} day={officialTurnover} />}
                   {!indexTurnover && !officialTurnover && !volumeInCompactTabs && !unverifiedChartVolume && volumeReadoutVisible && (
-                    <SameTimeVolumeChip symbol={symbol} dailyClose={dailyClosingVolume} ratio={sameTime} forecast={volumeResearch.forecast} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
+                    <SameTimeVolumeChip symbol={symbol} dailyClose={dailyClosingVolume} holiday={stockVolumeHoliday} ratio={sameTime} forecast={volumeResearch.forecast} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}
           </div>
