@@ -45,7 +45,7 @@ test('metric explanations occupy no extra row until opened and remain keyboard a
   expect(Math.abs((await metric.boundingBox())!.height - closed.height)).toBeLessThanOrEqual(1);
 
   const provenance = institutional.locator('.research-provenance').first();
-  await expect(provenance.locator(':scope > summary')).toContainText('2026-10-22');
+  await expect(provenance.locator(':scope > summary')).toContainText('資料來源 · 2026/10/22');
   await expect(provenance.locator('a')).not.toBeVisible();
   await provenance.locator(':scope > summary').click();
   await expect(provenance.locator('a')).toBeVisible();
