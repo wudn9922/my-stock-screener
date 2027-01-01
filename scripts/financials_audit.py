@@ -171,6 +171,8 @@ TW = {
     "filing-open": "申報期還沒結束",
     "refetch": "等下一輪重新抓取",
     "mops-unread": "等讀取公開資訊觀測站的報表",
+    "income-refresh": "等官方損益表重新核對",
+    "income-unverified": "缺少能核實損益數字的正式報表",
     "provisional": "官方數字還是初版，等定案",
     "filed-not-in-finmind": "官方已有報表，但資料商沒有收錄",
     "differs-from-mops": "已存的數字和官方差超過 2%",
@@ -188,7 +190,7 @@ TW = {
     "corrected-cell": "這個數字以前更正過，系統不自動改",
 }
 TW_GROUPS = {tw_gaps.NONE: NONE, tw_gaps.PENDING: QUEUED, tw_gaps.PERSON: STUCK}
-TW_WORK = ("refetch", "mops-unread")
+TW_WORK = ("refetch", "mops-unread", "income-refresh")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -274,14 +276,16 @@ def tw_gap(code):
     return Verdict(TW_GROUPS.get(tw_gaps.REASONS.get(code), STUCK), TW.get(code, UNKNOWN), code in TW_WORK)
 
 
-def tw_stock(code, document, rows, evidence):
+def tw_stock(symbol, document, rows, evidence):
+    code = symbol.rsplit(".", 1)[0]
     fetched = evidence.state["fetch"].get(code)
     if document is None:
         return [tw_gap("no-source" if fetched and fetched[2] == "empty" else "refetch")]
     if not fetched:
         return [tw_gap(None)]
     found = []
-    stored, sources = tw_gaps.quarters_of(document)
+    scan = tw_gaps.Scan({code: (symbol, document)}, evidence, evidence.state["mopsPages"])
+    stored = scan.stored[code]
     due = fmo.due_season(evidence.today)
     if max(stored, default="") < due:
         if evidence.filed(code, due) is False:
@@ -298,7 +302,7 @@ def tw_stock(code, document, rows, evidence):
         known |= cells
         counts[reason] += len(cells)
     counts[None] = sum((period, field) not in known for found_rows in (
-        tw_gaps.quarter_rows(code, evidence, stored, sources, {}, ()), tw_gaps.year_rows(code, evidence, document, {}))
+        tw_gaps.quarter_rows(code, scan, {}, ()), tw_gaps.year_rows(code, evidence, document, {}))
         for period, field, _ in found_rows)
     return found + by_frequency(+counts, tw_gap)
 
@@ -436,7 +440,7 @@ def tw_lane(report, universe, today):
         status, stored = fin.load_document(str(report / "financials" / f"{key}.json"), key)
         code = key.rsplit(".", 1)[0]
         verdicts = ([Verdict(STUCK, UNREADABLE)] if status == "corrupt"
-                    else tw_stock(code, stored, state["gaps"].get(code), evidence))
+                    else tw_stock(key, stored, state["gaps"].get(code), evidence))
         stocks[key] = cap, chosen(verdicts)
     listed = {key.rsplit(".", 1)[0] for key in keys}
     gaps = {code: rows for code, rows in state["gaps"].items() if code in listed}
@@ -471,7 +475,9 @@ def trend(entry, rows):
     drop = max(MIN_DROP, MIN_DROP_SHARE * peak)
     if len(runs) < TREND_RUNS or min(runs[0][2], entry["work"]) <= floor or entry["work"] <= peak - drop:
         return before, []
-    return before, [warning("late", f"該補的清單最近 {TREND_RUNS} 次檢查幾乎沒有變少（{runs[0][2]:,} 檔 → {entry['work']:,} 檔）。")]
+    start, end = runs[0][2], entry["work"]
+    change = "反而變多" if end > start else "沒有變少" if end == start else "僅小幅減少"
+    return before, [warning("late", f"該補的清單最近 {TREND_RUNS} 次檢查{change}（{start:,} 檔 → {end:,} 檔）。")]
 
 
 def judged(entry, rows, sessions_behind):

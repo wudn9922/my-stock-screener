@@ -9,7 +9,10 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timezone
+from decimal import ROUND_CEILING, Decimal
+import json
 from functools import partial
 from pathlib import Path
 import sys
@@ -35,6 +38,19 @@ MIN_CURRENT = {"TW": 1200, "US": 2500}
 MIN_CURRENT_SHARE = 0.8
 
 
+PRICE_TICKS = json.loads((ROOT / "config/breakout-price-ticks.json").read_text())
+
+
+def quoted_hit(hit, market):
+    """Turn a geometric resistance level into the first tradable price on or above it."""
+    if hit.level is None:
+        return hit
+    price = Decimal(str(hit.level))
+    step = next(Decimal(str(step)) for upper, step in PRICE_TICKS[market] if upper is None or price < upper)
+    level = (price / step).to_integral_value(rounding=ROUND_CEILING) * step
+    return replace(hit, level=float(level))
+
+
 def market_of(symbol):
     return "TW" if symbol.endswith((".TW", ".TWO")) else "US"
 
@@ -49,7 +65,7 @@ def row_of(pattern, hit, status, close, atr, **extra):
     row = {"pattern": pattern, "status": status, "note": hit.note, "low": round(float(hit.low), 4)}
     if hit.level is not None:
         level = float(hit.level)
-        row.update(level=round(level, 4), distPct=round((level / close - 1) * 100, 2))
+        row.update(level=level, close=float(close), distPct=round((level / close - 1) * 100, 2))
         if status == "forming":
             row["near"] = bool(close >= level - NEAR_ATR * atr)
     return {**row, **extra}
@@ -86,6 +102,7 @@ def daily_rows(frame, market):
     found = {}
     for t in range(N - KEEP_DAYS - TOUCH_DAYS, N):
         for pattern, hit in cp.scan_frame(frame, t, atr).items():
+            hit = quoted_hit(hit, market)
             unbroken = t - hit.broke
             if hit.level is None or close[unbroken] <= hit.level + EDGE_ATR.get(pattern, 0) * atr[unbroken]:
                 found.setdefault(pattern, {}).setdefault(unbroken, hit)
@@ -110,6 +127,7 @@ def flat_rows(frame):
         hit = cp.detect_flat(weeks, end)
         if hit is None:
             continue
+        hit = quoted_hit(hit, "TW")
         u = int(ends[end])
         while close[u] > hit.level + EDGE_ATR["flat"] * atr[u]:
             u -= 1  # 這週就已經收在上緣之外（算在允許超出的一兩週裡）

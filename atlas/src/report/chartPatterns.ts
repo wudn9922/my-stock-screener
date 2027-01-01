@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import Decimal from 'decimal.js';
+import priceTicks from '../../../config/breakout-price-ticks.json' with { type: 'json' };
 import { forgetOptionalArtifactMissing, recordOptionalArtifactError, recordOptionalArtifactSuccess, rememberOptionalArtifactMissing, wasOptionalArtifactMissing } from './optionalArtifact';
 import { reportUrl } from './loadReport';
 
@@ -17,7 +19,7 @@ export interface PatternFilter { kinds: ChartPattern[]; stage: PatternStage | nu
 
 const row = z.object({
   symbol: z.string().min(1), pattern: z.enum(CHART_PATTERNS), status: z.enum(['forming', 'broken']),
-  note: z.string(), low: z.number(), level: z.number().positive().optional(), distPct: z.number().optional(),
+  note: z.string(), close: z.number().positive().optional(), low: z.number(), level: z.number().positive().optional(), distPct: z.number().optional(),
   near: z.boolean().optional(), days: z.number().int().min(1).optional(),
 }).refine(entry => entry.status === 'forming' || entry.days !== undefined);
 export type PatternRow = z.infer<typeof row>;
@@ -34,7 +36,18 @@ export function parseChartPatterns(raw: unknown): ChartPatterns | null {
     const source = result.data.markets[key];
     if (!source) continue;
     const bySymbol = new Map<string, PatternRow[]>();
-    for (const entry of source.rows) bySymbol.set(entry.symbol, [...(bySymbol.get(entry.symbol) ?? []), entry]);
+    for (const row of source.rows) {
+      // Older v1 files lack the close and may contain an off-grid median. Keep their
+      // membership until the next scan (old rows have no ATR), but never show an illegal quote.
+      let entry = row;
+      if (row.close === undefined && row.level !== undefined) {
+        const [, step] = priceTicks[key].find(([upper]) => upper === null || row.level! < upper)!;
+        const level = new Decimal(row.level).div(step!).ceil().times(step!).toNumber();
+        if (row.level !== level) entry = { ...row, level, distPct: row.distPct === undefined ? undefined
+          : ((1 + row.distPct / 100) * level / row.level - 1) * 100 };
+      }
+      bySymbol.set(entry.symbol, [...(bySymbol.get(entry.symbol) ?? []), entry]);
+    }
     parsed[key] = { asOf: source.asOf, bySymbol };
   }
   return parsed;
@@ -48,17 +61,31 @@ export function matchingPatterns(file: ChartPatterns | null | undefined, marketK
     .sort((a, b) => Number(b.near ?? false) - Number(a.near ?? false));
 }
 
-export interface NearBreakout { symbol: string; pattern: ChartPattern; level: number; distPct: number }
+export interface NearBreakout { symbol: string; pattern: ChartPattern; level: number; distPct: number; close?: number }
 /** Every stock about to break out, once each with its nearest breakout price, the closest first. */
-export function nearBreakouts(file: ChartPatterns | null | undefined, marketKey: 'TW' | 'US'): NearBreakout[] {
+export function nearBreakouts(file: ChartPatterns | null | undefined, marketKey: 'TW' | 'US',
+  sameDayClose?: (symbol: string) => number | null | undefined): NearBreakout[] {
   const found: NearBreakout[] = [];
   for (const [symbol, rows] of file?.[marketKey]?.bySymbol ?? []) {
-    const nearest = rows.flatMap(({ near, pattern, level, distPct }) =>
-      near && level !== undefined && distPct !== undefined ? [{ symbol, pattern, level, distPct }] : [])
+    const nearest = rows.flatMap(({ near, pattern, level, distPct, close: saved }) => {
+      if (!near || level === undefined || distPct === undefined) return [];
+      const close = saved ?? sameDayClose?.(symbol);
+      return [close != null && close > 0 ? { symbol, pattern, level, close, distPct: (level - close) / close * 100 }
+        : { symbol, pattern, level, distPct }];
+    })
       .sort((a, b) => a.distPct - b.distPct)[0];
     if (nearest) found.push(nearest);
   }
   return found.sort((a, b) => a.distPct - b.distPct || a.symbol.localeCompare(b.symbol));
+}
+
+export function breakoutDistanceText({ close, level, distPct }: NearBreakout): string {
+  // Old files rounded the distance to two decimals: without a matching close they cannot prove equality.
+  if (close === undefined) return '收盤待核對';
+  if (distPct === 0) return '到價';
+  if (distPct > 0) return `${distPct.toFixed(1)}%`;
+  const above = (close - level) / level * 100;
+  return above < 0.05 ? '已突破 <0.1%' : `已突破 +${above.toFixed(1)}%`;
 }
 
 /** 「W底／ABC 差1.3%」, 「箱型 突破第3天」 or just the name while there is no breakout price yet. */

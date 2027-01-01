@@ -103,6 +103,7 @@
 .near-price > small.down { color: var(--down-text); }
 .near-price > small.flat { color: var(--text-3); }
 .near-gap > b { color: var(--accent-text); font-size: 16px; font-weight: 700; white-space: nowrap; }
+.near-gap > b.up { color: var(--up-text); white-space: normal; text-align: right; }
 .near-gap > small { color: var(--text-3); }
 .near-empty { margin: 0; padding: 24px 12px; color: var(--text-2); text-align: center; }
 /* This list has no dock above the tab bar. */

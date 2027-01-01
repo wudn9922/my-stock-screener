@@ -26,6 +26,7 @@ const subscribeVisibility = (notify: () => void) => {
 export function WatchlistSessionSpark({
   symbol,
   active,
+  loading,
   quote,
   history,
   dailyBar,
@@ -36,6 +37,7 @@ export function WatchlistSessionSpark({
   /** The row’s change against the previous close, shared with the verified intraday line. */
   change?: number | null;
   active: boolean;
+  loading: boolean;
   showHistoryCaption: boolean;
   quote?: Quote;
   dailyBar?: Pick<Bar, 'time' | 'close'>;
@@ -97,13 +99,13 @@ export function WatchlistSessionSpark({
   const path = candidate && candidate.count >= 2 ? candidate : null;
   const waiting = print && active && visible && !(seed?.symbol === symbol && seed.day === day)
     && !(failedSeed?.symbol === symbol && failedSeed.day === day);
-  const caption = path ? '分時走勢' : history?.points ? '近半年日線' : waiting ? '載入中' : '暫無走勢';
+  const caption = path ? '分時走勢' : history?.points ? '近半年日線' : loading || waiting ? '載入中' : '暫無走勢';
   const shownTime = print?.time;
   const capturedAt = shownTime === undefined ? '' : formatDateTime(shownTime) + ' 台北';
   const note = path
     ? (quote?.dataState === 'live' ? '最新點：證交所 MIS；歷史線：Yahoo' : 'Yahoo 成交（可能延遲）') +
       ' · ' + caption + ' · 最後成交 ' + capturedAt
-    : print ? `分時成交點不足；${caption}` : sparkFallbackNote(caption, inRegularSession(getMarketProfile(symbol), Date.now(), 0), access.status === 'signed-out');
+    : print ? `分時成交點不足；${caption}` : caption === '載入中' ? '走勢載入中' : sparkFallbackNote(caption, inRegularSession(getMarketProfile(symbol), Date.now(), 0), access.status === 'signed-out');
   return (
     <span className="wb-spark-cell" title={note}>
       <svg

@@ -248,14 +248,20 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(self.run_audit()[1]["tw"]["status"], "late")
 
     def test_level_queue_warns_and_a_shrinking_or_waiting_one_does_not(self):
+        # A page on the income producer's current plan is work, unlike a filing not yet due.
+        self.assertTrue(audit.tw_gap("income-refresh").work)
+        self.assertFalse(audit.tw_gap("filing-open").work)
         def entry(work, total=1000):
             return {"id": "us", "checkedOn": "2026-12-21", "total": total, "work": work}
 
         def rows(*work):
             return [{"date": f"2026-12-{14 + at}", "us": [f"2026-12-{14 + at}", n + 50, n], "foreign": None, "tw": None}
                     for at, n in enumerate(work)]
-        self.assertTrue(audit.trend(entry(500), rows(500, 500, 500, 500, 500))[1])
-        self.assertTrue(audit.trend(entry(520), rows(500, 505, 510, 512, 515))[1])
+        self.assertEqual(audit.trend(entry(500), rows(500, 500, 500, 500, 500))[1][0]["text"],
+                         "該補的清單最近 5 次檢查沒有變少（500 檔 → 500 檔）。")
+        self.assertEqual(audit.trend(entry(204), rows(52, 61, 93, 150, 200))[1][0]["text"],
+                         "該補的清單最近 5 次檢查反而變多（52 檔 → 204 檔）。")
+        self.assertIn("僅小幅減少", audit.trend(entry(499), rows(500, 500, 500, 500, 500))[1][0]["text"])
         self.assertFalse(audit.trend(entry(300), rows(500, 460, 420, 380, 340))[1])
         self.assertFalse(audit.trend(entry(500), rows(500, 500, 500))[1])               # too few runs
         self.assertFalse(audit.trend(entry(9), rows(9, 9, 9, 9, 9))[1])                 # a small remainder is normal

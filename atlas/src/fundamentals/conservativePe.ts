@@ -109,7 +109,7 @@ function positiveAnnualEps(rows: EpsObservation[]): RuleResult {
     return { applicable: false, reason: '年度財報期別不連續或不明' };
   for (const row of rows) {
     if (!valid(row)) return { applicable: false, reason: `${row.end} EPS 缺值、低信心或無法還原` };
-    if (row.eps <= 0) return { applicable: false, reason: `${row.end} EPS 非正值（${row.eps}）` };
+    if (row.eps <= 0) return { applicable: false, reason: `${row.end} EPS 非正值（${row.eps.toFixed(2)}）` };
   }
   return { applicable: true, values: rows.map(row => row.eps!) };
 }
@@ -121,7 +121,7 @@ function assessFiveYearGrowth(annual: EpsObservation[]): RuleResult {
   if (!checked.applicable) return checked;
   const flat = rows.findIndex((row, i) => i > 0 && row.eps! <= rows[i - 1]!.eps!);
   return flat < 0 ? checked
-    : { applicable: false, reason: `${rows[flat]!.end} EPS 未高於前一年（${rows[flat - 1]!.eps} → ${rows[flat]!.eps}）` };
+    : { applicable: false, reason: `${rows[flat]!.end} EPS 未高於前一年（${rows[flat - 1]!.eps!.toFixed(2)} → ${rows[flat]!.eps!.toFixed(2)}）` };
 }
 
 const growthShareOf = (values: number[]) => values.slice(1).filter((v, i) => v > values[i]!).length / (values.length - 1);

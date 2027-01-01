@@ -52,7 +52,7 @@ it('B25–26: distinguishes regular trading, a pending close and two verified al
 
 it('B27: absolute holdings never borrow the signed flow formatter or a negative tick', () => {
   expect(bandAxisFormat([], true).formatter(-500)).toBe('');
-  expect(bandAxisFormat([], true).formatter(17_489_871.123)).toBe('17,489,871');
+  expect(bandAxisFormat([], true).formatter(17_489_871.123)).toBe('1,749 萬張');
   expect(sparseHoldingScale(() => ({ priceRange: { minValue: 0, maxValue: .3 } }))?.priceRange?.minValue).toBe(0);
 });
 

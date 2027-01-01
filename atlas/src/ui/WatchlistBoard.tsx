@@ -167,6 +167,7 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
     return () => { live = false; };
   }, [near, row.symbol, row.name]);
   const [failure, setFailure] = useState<string | null>(null);
+  const [historySettled, setHistorySettled] = useState(false);
   useEffect(() => {
     if (!near) return;
     let live = true;
@@ -182,9 +183,11 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
         setHistoryNote(result.archive ? '近 6 個月 · GitHub 永久封存' : '近 6 個月 · Yahoo／原資料來源');
         if (merged?.splitMismatch) replaceSplitHistory();
         setFailure(result.bars.length ? null : '來源沒有有效的日 K 資料');
+        setHistorySettled(true);
       } },
       (error: unknown) => { if (live) {
         setFailure(loadFailureReason(error));
+        setHistorySettled(true);
         if (isMarketLoginRequired(error)) onLoginRequired?.();
       } },
     );
@@ -229,7 +232,10 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
     ? quote.changePct : regularQuote?.price === print.price && regularQuote.asOf === print.time && Number.isFinite(regularQuote.changePercent)
       ? regularQuote.changePercent : null;
   const quoteDay = hidingOldDaily ? null : cachedDay;
-  const waitingForQuote = !print && (awaitingLive || (hidingOldDaily && !failure));
+  // A row can mount before either its archived history or first quote arrives.
+  const loadingRowData = !historySettled || (!failure && (calendarPending || awaitingLive));
+  const loadingPrice = shownPrice == null && cachedQuote?.close == null && loadingRowData;
+  const waitingForQuote = !print && (loadingPrice || awaitingLive || (hidingOldDaily && !failure));
   const quoteDayId = useId();
   const ticker = displayTicker(row.symbol);
   const rawName = row.name !== row.symbol ? row.name : resolvedName?.symbol === row.symbol ? resolvedName.name : null;
@@ -254,10 +260,10 @@ function SupportedQuoteRow({ row, first, onOpen, onLoginRequired, calendarPendin
           <b>{ticker}</b>
           {fullName && <small title={fullName}>{fullName}</small>}
         </span>
-        <WatchlistSessionSpark symbol={row.symbol} active={live} history={quote} quote={regularQuote} dailyBar={dailyBar} showHistoryCaption={first} change={changePct}/>
+        <WatchlistSessionSpark symbol={row.symbol} active={live} loading={loadingRowData} history={quote} quote={regularQuote} dailyBar={dailyBar} showHistoryCaption={first} change={changePct}/>
         <span className={waitingForQuote ? 'wb-quote wb-quote-pending' : 'wb-quote'} aria-busy={waitingForQuote || undefined}
-          title={print ? undefined : hidingOldDaily ? '等待較新的日線資料' : awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
-          {hidingOldDaily && !print ? <b className="wb-quote-skeleton" aria-label="等待較新的日線資料">—</b> : <b>{formatPrice(shownPrice)}</b>}
+          title={print ? undefined : loadingPrice ? '行情載入中' : hidingOldDaily ? '等待較新的日線資料' : awaitingLive ? '更新最新報價中，暫時顯示上一筆日線' : undefined}>
+          {loadingPrice ? <b>載入中</b> : hidingOldDaily && !print ? <b className="wb-quote-skeleton" aria-label="等待較新的日線資料">—</b> : <b>{formatPrice(shownPrice)}</b>}
           <span className="wb-quote-detail">
             {print ? <time id={quoteDayId} className="wb-quote-date" dateTime={new Date(print.time * 1000).toISOString()} title={formatDateTime(print.time) + ' 台北報價'}>{print.label}</time> : quoteDay && <time id={quoteDayId} className="wb-quote-date" dateTime={quoteDay} title={`日線日期 ${quoteDay.replaceAll('-', '/')}`}>日線 {quoteDay.slice(5).replace('-', '/')}</time>}
             <small className={`wb-change ${tone}`}>

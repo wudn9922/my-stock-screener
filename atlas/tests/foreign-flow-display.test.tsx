@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ListedFlowLoading, ListedFlowNotice, listedState } from '../src/ui/ForeignFlowRegion';
-import { datedFlow, lotAxisFormat } from '../src/ui/ForeignPaneLegend';
+import { datedFlow, holdingLegendLots, lotAxisFormat } from '../src/ui/ForeignPaneLegend';
 import { sparseHoldingScale } from '../src/ui/ForeignOwnershipTrend';
 
 const account = { settled: true, userId: 'fixture', revision: '1', error: null };
@@ -29,7 +29,10 @@ it('renders both signed and zero lots with a date only when a prior observation 
   expect(datedFlow({ value: -2738001, date: '2026-12-14' })).toBe('-2,738 張（12/14）');
   expect(datedFlow({ value: 0, date: '2026-12-14' })).toBe('0 張（12/14）');
   expect(datedFlow()).toBeUndefined();
-  expect([4000, 80000, -4546.9, -0.2].map(lotAxisFormat.formatter)).toEqual(['4,000', '80,000', '-4,547', '0']);
+  expect(holdingLegendLots(17_470_003_000)).toBe('1,747.0 萬張');
+  expect([18_000_000, -12_345, 10_001, 9_999].map(lotAxisFormat.formatter))
+    .toEqual(['1,800 萬張', '-1.2 萬張', '1 萬張', '9,999 張']);
+  expect([4000, 80000, -4546.9, -0.2].map(lotAxisFormat.formatter)).toEqual(['4,000 張', '8 萬張', '-4,547 張', '0 張']);
 });
 
 it('pads sparse 6488 absolute shares without introducing a zero anchor or changing the histogram', () => {
