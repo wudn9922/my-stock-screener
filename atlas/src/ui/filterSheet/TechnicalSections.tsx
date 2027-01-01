@@ -71,7 +71,7 @@ export function TechnicalSections(props: TechnicalSectionsProps) {
         </p>
       </Section>
       <Section title="K 線型態" unavailable={availability.kp} notice={props.patternsAsOf ? `${props.patternsAsOf} 收盤` : null}
-        hint="收盤後計算。可複選，符合任一型態即列出。快突破＝收盤距突破價不到半個 ATR；已突破會保留 10 個交易日，收盤跌進型態下半部就提早移除。V轉整理的小箱還沒成形，沒有突破價。">
+        hint={`收盤後計算。可複選，符合任一型態即列出。快突破＝收盤距突破價不到半個 ATR；已突破會保留 10 個交易日，收盤跌進型態下半部就提早移除。V轉整理的小箱還沒成形，沒有突破價。${market === 'TW' ? '準一字型＝以前大漲過，現價不到高點的一半、在近三年低檔，最近 6 週走平，也沒有突破價。' : ''}`}>
         <div className="fs-chips" role="group" aria-label="K 線型態">
           {patternsOf(market).map(kind => <button key={kind} type="button" className={`fs-chip ${kp?.kinds.includes(kind) ? 'active' : ''}`}
             aria-pressed={!!kp?.kinds.includes(kind)} onClick={() => togglePattern(kind)}>{CHART_PATTERN_LABELS[kind]}</button>)}

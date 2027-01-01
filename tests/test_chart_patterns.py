@@ -91,9 +91,9 @@ class DetectorTests(unittest.TestCase):
             self.assertIsNotNone(detect(data))
 
     def test_flat_line_needs_two_tops_and_two_bottoms_like_a_box(self):
-        self.assertEqual(cp._edge_touches([10, 7, 10, 7], [8, 5, 8, 5], 10, 5, 0.25), 4)
-        self.assertEqual(cp._edge_touches([10, 10, 7, 7], [8, 8, 5, 5], 10, 5, 0.25), 2)  # 只是由上往下滑
-        self.assertEqual(cp._edge_touches([10, 10], [5, 5], 10, 5, 0.25), 0)  # 一根長 K 不算兩邊
+        self.assertEqual(len(cp._edge_touches([10, 7, 10, 7], [8, 5, 8, 5], 10, 5, 0.25)), 4)
+        self.assertEqual(len(cp._edge_touches([10, 10, 7, 7], [8, 8, 5, 5], 10, 5, 0.25)), 2)  # 只是由上往下滑
+        self.assertEqual(len(cp._edge_touches([10, 10], [5, 5], 10, 5, 0.25)), 0)  # 一根長 K 不算兩邊
         weeks = cp.weekly(self.flat_frame())
         with mock.patch.dict(cp.FLAT, min_touches=99):
             self.assertIsNone(cp.detect_flat(weeks, len(weeks) - 1))
@@ -108,8 +108,35 @@ class DetectorTests(unittest.TestCase):
         weeks = cp.weekly(data)
         T = len(weeks) - 1
         self.assertIsNone(cp.detect_flat(weeks, T))
-        with mock.patch.dict(cp.FLAT, min_touches=3):
+        with mock.patch.dict(cp.FLAT, min_touches=3, half_year=1):
             self.assertIsNotNone(cp.detect_flat(weeks, T))
+
+    def test_flat_line_box_starts_after_the_fall_into_it(self):
+        weeks = cp.weekly(self.flat_frame())
+        high, low, close = (weeks[name].values.copy() for name in ("High", "Low", "Close"))
+        T, start = len(weeks) - 1, len(weeks) - 60
+        close[start - 8:start] = 36
+        high[start:start + 3], low[start:start + 3], close[start:start + 3] = 31.9, 31, 31.5
+        begin, top, _ = cp._two_sided_box(high, low, close, start, T, 31.9, 28.5, cp.FLAT)
+        self.assertGreater(begin, start + 2)
+        self.assertLess(top, 31.5)
+
+    def test_flat_line_needs_a_quiet_half_year(self):
+        weeks = cp.weekly(self.flat_frame())
+        with mock.patch.dict(cp.FLAT, half_year=0.01):
+            self.assertIsNone(cp.detect_flat(weeks, len(weeks) - 1))
+
+    def test_pre_flat_is_a_past_runner_lying_still_at_a_three_year_low(self):
+        closes = np.concatenate([np.full(300, 20.0), np.linspace(20, 60, 200), np.linspace(60, 30, 300), np.linspace(30, 15, 40), np.full(40, 15.0)])
+        data = frame(closes, spread=0.1, start="2022-01-03")
+        row = build.pre_flat_rows(data)[0]
+        self.assertEqual((row["pattern"], row["status"]), ("preflat", "forming"))
+        self.assertNotIn("level", row)
+        self.assertEqual(build.flat_rows(data), [])
+        self.assertEqual(build.pre_flat_rows(data.iloc[:-38]), [])  # 還在跌
+        for name, value in (("pump", 9), ("below_peak", 0.1), ("low_zone", -1)):
+            with mock.patch.dict(cp.PRE_FLAT, {name: value}):
+                self.assertEqual(build.pre_flat_rows(data), [])
 
     def test_flat_breakout_is_found_on_any_day_after_the_week(self):
         data = self.flat_frame()
@@ -184,6 +211,14 @@ class TrackTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
+    def test_a_quiet_stock_keeps_its_weekly_pattern_for_a_week(self):
+        found = [{"pattern": "flat", "note": "橫盤"}, {"pattern": "box", "note": "箱"}]
+        results = [("1101.TW", "2026-12-31", found), ("1102.TW", "2026-12-31", []), ("1103.TW", "2026-12-28", found), ("1104.TW", "2026-12-18", found)]
+        with mock.patch.dict(build.MIN_CURRENT, {"TW": 1}), mock.patch.object(build, "MIN_CURRENT_SHARE", 0):
+            rows = build.market_block("TW", [(s, d, [{"symbol": s, **row} for row in f]) for s, d, f in results])["rows"]
+        self.assertEqual([(row["symbol"], row["pattern"], row["note"]) for row in rows],
+                         [("1101.TW", "box", "箱"), ("1101.TW", "flat", "橫盤"), ("1103.TW", "flat", "橫盤，最近成交 2026-12-28")])
+
     def test_build_lists_box_and_keeps_a_failed_market(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(build.MIN_CURRENT, {"TW": 1, "US": 1}), \
                 redirect_stdout(io.StringIO()):

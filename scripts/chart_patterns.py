@@ -559,10 +559,12 @@ FLAT = {
     "vol_pct": 0.65,             # 現在的量在歷史上偏低
     "drift": 0.10,               # 整理期間總斜率
     "thickness": 0.16,           # v4：箱高 ÷ 全圖高低差；太厚就不是「一」（茂生農經 1240）
+    "half_year": 0.20,           # v6：最近 26 週的收盤起伏 ÷ 全圖高低差；太大就是剛漲跌過一段，還不夠平（岱稜 3303）
     "recent_fall": 0.10,         # v4：最近 13 週還跌超過 10% = 還在緩跌，不是橫盤（愛之味 1217）
     "edge": 0.25,                # v6：一字型＝時間較久的箱型：畫出來的箱子本身要有兩頂兩底交錯，碰到最外側 1/4 才算
     "min_touches": 4,
     "trim": 0.04,                # v6：長箱子最前面跌進來的幾週可以不算
+    "entry": 0.20,               # v6：箱子最前面這個比例內的下跌段不畫進箱子（勝品 6556）
     "jump": 0.115,               # 台股漲跌停 10%：隔夜跳動超過就是減資／分割，往前還原
 }
 
@@ -616,13 +618,14 @@ def _flat_box(h, l, c, T, P):
 
 
 def _edge_touches(h, l, top, bot, edge):
-    """依序碰上緣、下緣的交錯次數；同一週兩邊都碰到不算。"""
-    last, count = 0, 0
-    for high, low in zip(h, l, strict=True):
+    """依序碰上緣（+1）、下緣（-1）的交錯點 [(第幾週, 哪一邊)]；同一週兩邊都碰到不算。"""
+    last, touches = 0, []
+    for week, (high, low) in enumerate(zip(h, l, strict=True)):
         side = int(high >= top - edge * (top - bot)) - int(low <= bot + edge * (top - bot))
         if side and side != last:
-            last, count = side, count + 1
-    return count
+            last = side
+            touches.append((week, side))
+    return touches
 
 
 def _two_sided_box(h, l, c, s, T, top, bot, P):
@@ -636,9 +639,16 @@ def _two_sided_box(h, l, c, s, T, top, bot, P):
         inside = (h[part] <= ceiling) & (l[part] >= floor)
         top, bot = h[part][inside].max(), l[part][inside].min()
         tilt = np.polyfit(np.arange(n), c[part], 1)[0] * n
-        if (abs(tilt) <= PARAMS["box_max_drift"] * (top - bot)
-                and _edge_touches(h[part], l[part], top, bot, P["edge"]) >= P["min_touches"]):
-            return start, top, bot
+        touches = _edge_touches(h[part], l[part], top, bot, P["edge"])
+        if abs(tilt) > PARAMS["box_max_drift"] * (top - bot) or len(touches) < P["min_touches"]:
+            continue
+        first_low = touches[1][0]
+        if touches[0][1] == 1 and np.median(c[start - 8:start]) > top and first_low <= n * P["entry"] and n - first_low >= P["min_weeks"]:
+            start += first_low  # 從上面跌進來的那一段不是箱子的頂，改從第一個底開始畫
+            part = slice(start, T + 1)
+            inside = (h[part] <= top) & (l[part] >= bot)
+            top, bot = h[part][inside].max(), l[part][inside].min()
+        return start, top, bot
     return None
 
 
@@ -665,7 +675,8 @@ def detect_flat(w: pd.DataFrame, T: int, P=FLAT) -> Hit | None:
     recent = c[T - 12:T + 1]
     falling = np.polyfit(np.arange(13), recent, 1)[0] * 12 < -P["recent_fall"] * recent.mean()
     thickness = (top - bot) / (h[:T + 1].max() - l[:T + 1].min())
-    if falling or thickness > P["thickness"]:
+    swing = np.ptp(c[T - 25:T + 1]) / (h[:T + 1].max() - l[:T + 1].min())
+    if falling or thickness > P["thickness"] or swing > P["half_year"]:
         return None
     if (rise < P["pump"] or volume > P["vol_ratio"] * pump_volume or abs(drift) > P["drift"]
             or (v[:s] < volume).mean() > P["vol_pct"] or top > h[:s].max() or top / bot - 1 <= 0.01
@@ -676,3 +687,32 @@ def detect_flat(w: pd.DataFrame, T: int, P=FLAT) -> Hit | None:
         return None
     s, top, bot = box
     return Hit("flat", top, bot, f"橫盤 {T - s + 1} 週，曾漲 {rise:.1f} 倍")
+
+
+# 準一字型（台股週線）：使用者 2027-01-01 提供的 173 檔名單的共同點。多半是大跌後才走平一個多月，還不到一字型的 13 週。
+PRE_FLAT = {
+    "version": "preflat-v1",
+    "min_weeks": 156,            # 至少三年，才算得出「近三年低檔」
+    "pump": 2.0,                 # 以前大漲過：52 週內漲到 2 倍以上
+    "pump_weeks": 52,
+    "below_peak": 0.50,          # 現價不到歷史高點的一半
+    "low_zone": 0.15,            # 在近三年高低區間最低的 15%
+    "flat_weeks": 6,
+    "flat": 0.03,                # 最近 6 週收盤起伏 ÷ 全圖高低差
+}
+
+
+def detect_pre_flat(w: pd.DataFrame, T: int, P=PRE_FLAT) -> Hit | None:
+    """w 是週線；T 可以是還沒收完的這一週。沒有箱子，所以沒有突破價。"""
+    if T + 1 < P["min_weeks"]:
+        return None
+    h, l, c = (w[name].values[:T + 1] for name in ("High", "Low", "Close"))
+    year = pd.Series(l).shift(1).rolling(P["pump_weeks"], min_periods=1).min().values
+    rise = np.nanmax(h / year)
+    top, bot = h[-P["min_weeks"]:].max(), l[-P["min_weeks"]:].min()
+    recent = c[-P["flat_weeks"]:]
+    if (rise < P["pump"] or c[-1] > P["below_peak"] * h.max() or c[-1] - bot > P["low_zone"] * (top - bot)
+            or np.ptp(recent) > P["flat"] * (h.max() - l.min())):
+        return None
+    return Hit("preflat", None, l[-P["flat_weeks"]:].min(),
+               f"最近 {P['flat_weeks']} 週走平，現價是高點的 {c[-1] / h.max() * 100:.0f}%，曾漲 {rise:.1f} 倍")

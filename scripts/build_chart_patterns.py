@@ -4,7 +4,8 @@
 每檔回放最近幾個交易日，所以不需要保存前一天的狀態：
 - forming：型態成立、收盤還沒突破。near = 距突破價 NEAR_ATR 個 ATR 以內（快突破）。
 - broken：收盤突破後第 days 天（突破當天 = 1）；滿 KEEP_DAYS 天，或收盤跌進型態下半部就移除。
-- V轉整理的小箱還沒成形，沒有突破價，只列 forming。
+- V轉整理的小箱還沒成形、準一字型沒有箱子，都沒有突破價，只列 forming。
+- 一字型、準一字型常整天沒成交：QUIET_DAYS 天內有成交就留在清單，並註明最近成交日。
 """
 import argparse
 from collections import Counter
@@ -33,6 +34,8 @@ KEEP_DAYS = 10
 NEAR_ATR = 0.5
 TOUCH_DAYS = 3        # 盤中碰過突破價、收盤沒站上：型態多留幾天等它收上去
 EDGE_ATR = {"box": 0.1, "vbox": 0.1, "flat": 0.1}  # 水平線容差：收盤要超過這麼多才算突破
+QUIET_DAYS = 7
+QUIET_PATTERNS = {"flat", "preflat"}
 MIN_TURNOVER = {"TW": 20e6, "US": 5e6}  # 20 日成交金額中位數；一字型本來就沒量，不套用
 MIN_CURRENT = {"TW": 1200, "US": 2500}
 MIN_CURRENT_SHARE = 0.8
@@ -139,6 +142,14 @@ def flat_rows(frame):
     return [latest] if latest else []
 
 
+def pre_flat_rows(frame):
+    """準一字型用到今天為止的週線，不等這週收完。"""
+    frame = cp.undo_tw_jumps(frame)
+    weeks = cp.weekly(frame)
+    hit = cp.detect_pre_flat(weeks, len(weeks) - 1)
+    return [row_of("preflat", hit, "forming", frame.Close.iloc[-1], None)] if hit else []
+
+
 def with_archive(frame, archive, symbol):
     """封存的長歷史接上快取的最新幾根。"""
     files = sorted((Path(archive) / "tw" / symbol).glob("*.csv")) if archive else []
@@ -158,7 +169,8 @@ def scan_symbol(path, archive=None):
         rows = daily_rows(frame, market)
         code = symbol.split(".")[0]
         if market == "TW" and len(code) == 4 and code.isdigit() and not code.startswith("00"):
-            rows += flat_rows(with_archive(frame, archive, symbol))
+            history = with_archive(frame, archive, symbol)
+            rows += flat_rows(history) or pre_flat_rows(history)
         return symbol, frame.Date.iloc[-1], [{"symbol": symbol, **row} for row in rows]
     except (ValueError, IndexError, KeyError, TypeError) as error:
         print(f"⚠️ {symbol} 型態略過：{type(error).__name__}")
@@ -171,7 +183,12 @@ def market_block(market, results):
     as_of, current = Counter(dates.values()).most_common(1)[0]
     require(current >= MIN_CURRENT[market] and current >= MIN_CURRENT_SHARE * len(dates), LABEL,
             f"only {current}/{len(dates)} {market} stocks end on {as_of}")
-    rows = [row for symbol, day, found in results if dates.get(symbol) == as_of for row in found]
+    rows = []
+    for symbol, day, found in results:
+        if dates.get(symbol) == as_of:
+            rows += found
+        elif symbol in dates and 0 < (pd.Timestamp(as_of) - pd.Timestamp(day)).days <= QUIET_DAYS:
+            rows += [{**row, "note": f"{row['note']}，最近成交 {day}"} for row in found if row["pattern"] in QUIET_PATTERNS]
     return {"asOf": as_of, "scanned": current, "rows": sorted(rows, key=lambda row: (row["symbol"], row["pattern"]))}
 
 
@@ -203,7 +220,7 @@ def main(argv=None):
     if len(problems) < 2:
         write_json_atomic(args.out, {
             "version": 1, "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "rules": {"daily": cp.PARAMS["version"], "weekly": cp.FLAT["version"], "keepDays": KEEP_DAYS, "nearAtr": NEAR_ATR},
+            "rules": {"daily": cp.PARAMS["version"], "weekly": cp.FLAT["version"], "preflat": cp.PRE_FLAT["version"], "keepDays": KEEP_DAYS, "nearAtr": NEAR_ATR},
             "markets": markets}, compact=True)
         for market, block in markets.items():
             print(market, block["asOf"], dict(Counter((row["pattern"], row["status"]) for row in block["rows"])))
