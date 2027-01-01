@@ -476,11 +476,14 @@ export function unitText(unit: MetricUnit, currency: string, scale?: MoneyScale)
 }
 
 /** Units of the exact displayed EPS row, without deriving a ratio or converting prices. */
-export function epsDenominator(history: FinancialHistory, kind: PeriodKind, index: number): 'ADR' | '普通股' | null {
+export function epsDenominator(history: FinancialHistory, kind: PeriodKind, index: number): 'ADR' | 'GDS' | '普通股' | null {
   const series = history[kind];
   const field = series.values.epsDiluted[index] != null ? 'epsDiluted' : 'epsBasic';
   if (series.values[field][index] == null) return null;
   if (history.market === 'TW') return '普通股';
+  if (history.adrRatio?.underlying === 'direct') return '普通股';
+  if (history.adrRatio?.periodScoped && !series.filedListedEps?.[index]?.[field]) return null;
+  if (history.adrRatio?.underlying === 'cpo') return 'GDS';
   if (history.adrRatio) return 'ADR'; // Published ratios include verified 1:1 ADRs.
   const source = series.fieldSrc?.[index]?.[field] ?? series.src[index];
   if (source === 'yahoo' && history.quality.issues.includes('eps-yahoo-only')) return 'ADR';
@@ -648,7 +651,10 @@ const factorText = (factor: number) => (Number.isInteger(factor) ? String(factor
  * Null without an adrRatio, and for k = 1 (one ADR is one ordinary share: nothing to explain).
  */
 export function adrEpsNote(history: FinancialHistory): string | null {
-  if (!history.adrRatio || history.adrRatio.epsFactor === 1) return null;
+  if (!history.adrRatio || history.adrRatio.underlying === 'direct') return null;
+  if (history.adrRatio.underlying === 'cpo') return '已核對的每股盈餘以每單位 GDS 計，依申報的 CPO 組合與各期比例換算。';
+  if (history.adrRatio.periodScoped) return '已核對的每股盈餘以每單位 ADR 計，使用各期申報與分割紀錄，不把目前的比例套用到所有年度。';
+  if (history.adrRatio.epsFactor === 1) return null;
   return `EPS 以每單位 ADR 計（1 ADR ＝ ${factorText(history.adrRatio.epsFactor)} 股普通股，由 SEC 每股數字換算）`;
 }
 

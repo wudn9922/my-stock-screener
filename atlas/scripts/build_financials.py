@@ -147,6 +147,9 @@ MISMATCH_TOLERANCE = 0.05
 ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
 PROVEN_KINDS = ("interest-review", "filed-revenue-scope", "tw-filed-revenue-quarter", "q4-recast-cycle", "filed-duplicate-period", "filed-fiscal-comparison", "filed-debt-total", "foreign-statement-attribution", "sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 PROVEN_KINDS += ("domestic-filed-conflict",)
+PROVEN_KINDS += ("filed-adjacent-year",)
+PROVEN_KINDS += ("filed-foreign-Q4", "filed-presentation-currency", "filed-fiscal-duration")
+PROVEN_KINDS += ("foreign-filed-eps",)
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -753,6 +756,10 @@ def keep_filed_loss_signs(document, seen, previous=None):
                         for r in (source.get("quality") or {}).get("revisions") or []):
         from fiscal_reconcile import protect
         protect(document, previous)
+    if document and any(r.get("kind") == "filed-adjacent-year" for source in (document, previous or {})
+                        for r in (source.get("quality") or {}).get("revisions") or []):
+        from sec_adjacent_year import protect as protect_adjacent_year
+        protect_adjacent_year(document, previous)
     if document and any(r.get("kind") == "filed-revenue-scope" for source in (document, previous or {})
                         for r in (source.get("quality") or {}).get("revisions") or []):
         from sec_revenue_scope import protect
@@ -768,6 +775,14 @@ def keep_filed_loss_signs(document, seen, previous=None):
         # rejected. Do not wait for the issuer to rotate through SEC again.
         from filed_review_arbitration import vendor_holds
         vendor_holds(document)
+    if document and foreign_filer(document) and (document.get("currencyHistory") or any(
+            r.get("kind") == "filed-foreign-Q4" or r.get("why") == "filed-interim-not-fiscal-year"
+            for r in (document.get("quality") or {}).get("revisions", []))):
+        from foreign_period_review import protect as protect_fiscal_periods
+        protect_fiscal_periods(document, previous)
+    if document and document.get("foreignReporter"):
+        from foreign_filed_eps import protect as protect_foreign_eps
+        protect_foreign_eps(document, previous)
     if document:
         from interest_expense import protect as protect_interest
         protect_interest(document, previous)
@@ -791,11 +806,14 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
         item = dict(item)
         frequency = item.get("period")
         item["end"] = (renamed.get(frequency) or {}).get(item["end"], item["end"])
-        if item["end"] not in ends.get(frequency, ()) and item.get("kind") != ROW_KIND:
+        if (item["end"] not in ends.get(frequency, ()) and item.get("kind") != ROW_KIND
+                and not (frequency == "semiannual" and item.get("kind") == "filed-presentation-currency")):
             continue
         identity = (item.get("kind"), frequency, item["end"], item.get("field"), item.get("new"))
         if item.get("kind") in ("domestic-filed-conflict", "interest-review", "filed-revenue-scope", "filed-debt-total", "filed-duplicate-period", "filed-fiscal-comparison"):
             identity += (item.get("old"), item.get("accn"))
+        if item.get("kind") == "filed-adjacent-year":
+            identity += (item.get("old"), item.get("accn"), item.get("comparativeAccn"))
         if item.get("kind") in ("q4-filing-basis", "q4-recast-cycle"):
             identity += (item.get("old"), item.get("accn"), item.get("nineMonthAccn"), item.get("restatedAccn"))
         if item.get("kind") == "filed-gross-review":
@@ -834,7 +852,7 @@ def adr_eps_factor(document):
     """k of a stored adrRatio (1 ADR = k ordinary shares, EPS per ADR = k × EPS per share), else None."""
     ratio = document.get("adrRatio") if isinstance(document, dict) else None
     factor = finite_number(ratio.get("epsFactor")) if isinstance(ratio, dict) else None
-    return factor if factor is not None and factor > 0 else None
+    return factor if factor is not None and factor > 0 and not ratio.get("periodScoped") else None
 
 
 def has_eps(periods):
@@ -1825,7 +1843,7 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
             adr_ratio = dict(prior)
         else:
             adr_ratio = {"basis": "Yahoo", "epsFactor": 1, "pairs": 0, "derivedAt": today_iso}
-    elif foreign and adr_eps_factor(previous) is None:
+    elif foreign and adr_eps_factor(previous) is None and not ((previous or {}).get("adrRatio") or {}).get("periodScoped"):
         # Yahoo EPS is per ADR; a stored SEC EPS is per ordinary share. Settled once, before the merge
         state, adr_ratio, reason, merged = resolve_eps_basis(
             {"annual": stored["annual"], "quarterly": stored["quarterly"]},

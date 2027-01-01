@@ -417,7 +417,40 @@ def newer_annual(record, quote, document):
     return round4(eps), end, fiscal_year
 
 
-def apply_newer_annuals(items, quotes, financials_dir):
+def foreign_filed_annual(document, record, quote, rates):
+    """The filed EPS per listed unit of the latest year, converted to USD, where its receipt is stored (filedEps) and it
+    was filed on the stored net income's accounting basis. None without such a receipt: the record keeps the
+    estimate from net income it has today. Without a rate the last conversion of the same filing stays.
+    """
+    if not document or not document.get("foreignReporter"):
+        return None
+    row = us_annual_pe.latest(document, quote.get("priceDate") or record.get("asOf"))
+    stamp = (row.at("filedEps") or {}).get("epsDiluted") if row else None
+    if not stamp:
+        return None
+    if (stamp.get("currency") != document.get("currency") or
+            any(d > stamp.get("basisThrough", "") for d, _ in (document.get("split") or {}).get("events", []))):
+        return {"epsAnnual": None, "annualPeriodEnd": row.end, "fiscalYear": row.year,
+                "annualAssessment": {"status": "review", "reason": "share-basis"}}
+    if (stamp["value"] != row.at("epsDiluted", values=True) or
+                     abs(stamp["income"] - (row.at("netIncome", values=True) or 0)) > stamp["incomeRounding"]):
+        return None
+    prior = (record.get("foreignFiledAnnual") or {})
+    rate = rates.get(stamp["currency"]) or (prior.get("rate") if prior.get("accession") == stamp["accn"]
+                                            and prior.get("currency") == stamp["currency"] else None)
+    if not rate and stamp["value"] > 0:
+        return None                      # no rate today: a profit keeps today's estimate instead of a blank
+    eps = round4(stamp["value"] / rate) if rate and rate > 0 else None
+    status = "filed" if eps is not None else ("loss" if stamp["value"] < 0 else "review")
+    if eps is not None and us_annual_pe.out_of_range(eps, quote.get("price")):
+        eps, status = None, "review"
+    return {"epsAnnual": eps, "annualPeriodEnd": row.end, "fiscalYear": row.year, "annualSource": "SEC（財報）",
+            "annualAssessment": {"status": status, "reason": {"filed": "reported", "review": "share-basis", "loss": "filed-loss"}[status]},
+            "foreignFiledAnnual": {"accession": stamp["accn"], "currency": stamp["currency"], "rate": rate,
+                                   "period": row.end, "reportedPerListedShare": stamp["value"]}}
+
+
+def apply_newer_annuals(items, quotes, financials_dir, rates=None):
     """Annual EPS from the site's own financials where newer_annual has one, in place. → symbols no longer on
     Yahoo's figure since this run."""
     replaced = []
@@ -429,8 +462,8 @@ def apply_newer_annuals(items, quotes, financials_dir):
         original = {**record, **seed}
         quote = quotes.get(symbol) or {}
         annual = newer_annual(original, quote, document)
-        decision = us_annual_pe.review(original | {"annualAssessment": old_decision}, quote, document,
-                                       annual, ratios.get("ratios", {}).get(symbol))
+        decision = foreign_filed_annual(document, record, quote, rates or {"USD": 1}) or us_annual_pe.review(
+            original | {"annualAssessment": old_decision}, quote, document, annual, ratios.get("ratios", {}).get(symbol))
         if decision is not None:
             if any(record.get(k) != v for k, v in decision.items()):
                 replaced.append(symbol)
@@ -737,7 +770,7 @@ def main():
         items[symbol] = build_record(eps, adr_annual, None, today_iso, True, adr=True)
     items = dict(sorted(items.items()))
     financials_dir = os.environ.get("ATLAS_FINANCIALS_DIR") or "../docs/report/financials"
-    newer = apply_newer_annuals(items, quotes, financials_dir)
+    newer = apply_newer_annuals(items, quotes, financials_dir, rates)
     sign_conflicts = reconcile_ttm_signs(items, financials_dir, today_iso)
     hold_extreme_ttm(items, quotes)
     unsupported = drop_unsupported_ttm(items, quotes, financials_dir)
@@ -755,7 +788,7 @@ def main():
             "(annualSource), and so does the same year when reported diluted EPS differs by over 5% "
             "and its share basis is verified. annualAssessment retains the input and decision; latest SEC losses "
             "need no guessed EPS, and estimates are for valuation only. Implausible annual and TTM multiples "
-            "are withheld pending share-basis verification. Foreign-currency reporters (ADRs, method field): EPS per ADR = "
+            "are withheld pending share-basis verification. Foreign-currency reporters (ADRs, method field): the filed EPS per ADR at today's rate where its share basis is proven (foreignFiledAnnual), else EPS per ADR = "
             "net income in USD at today's rate / (market cap / price); epsTtm kept only when Yahoo's "
             "quote agrees within 35%. An epsTtm above the price that no reported EPS supports is null. "
             "ttmSign records a sign disagreement, using validated filed EPS or no figure. asOf = data date."

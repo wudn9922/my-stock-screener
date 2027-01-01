@@ -141,6 +141,8 @@ export interface FinancialSeries {
   src: PeriodSource[];
   /** Per-period EPS grade and filing dates; absent in files written before grading. */
   epsQuality?: (EpsQuality | null)[];
+  /** SEC filed listed-unit receipt for this exact period and numeric field. */
+  filedListedEps?: Array<Partial<Record<'epsBasic' | 'epsDiluted', boolean>>>;
   /** Co-filed comparison for a single pair of revenue cells. */
   revenueComparison?: ({ end: string; baseEnd: string; value: number; stored: number; comparable: number } | null)[];
   /** Field holds and the revenue presentation of earlier periods. */
@@ -202,6 +204,8 @@ export interface EarlierYears {
 /** 1 ADR = `epsFactor` ordinary shares: the EPS in this file is per ADR (SEC per-share EPS × epsFactor). */
 export interface AdrRatio {
   epsFactor: number;
+  underlying?: 'ordinary' | 'direct' | 'cpo';
+  periodScoped?: boolean;
   /** Day the factor was derived (YYYY-MM-DD), if given. */
   derivedAt: string | null;
   /** Number of same-period EPS comparisons the factor was derived from, if given. */
@@ -242,6 +246,8 @@ function parseAdrRatio(value: unknown): AdrRatio | null {
   const pairs = finiteOrNull(raw.pairs);
   return {
     epsFactor,
+    ...(['ordinary','direct','cpo'].includes(String(raw.underlying)) ? { underlying: raw.underlying as AdrRatio['underlying'] } : {}),
+    ...(raw.periodScoped === true ? {periodScoped: true} : {}),
     derivedAt: validDate(raw.derivedAt),
     pairs: pairs === null ? null : Math.max(0, Math.floor(pairs)),
   };
@@ -406,6 +412,16 @@ export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false, bdc
             (source === 'issuer' && (field === 'epsBasic' || field === 'epsDiluted'))) sources[field] = source;
       }
       (out.fieldSrc ??= []).push(sources);
+    }
+    if (Array.isArray(block.filedEps) && block.filedEps.length === ends.length) {
+      const stamps = recordOf(block.filedEps[index]);
+      const filed: Partial<Record<'epsBasic' | 'epsDiluted', boolean>> = {};
+      for (const key of ['epsBasic', 'epsDiluted'] as const) {
+        const stamp = recordOf(stamps[key]), value = finiteOrNull(stamp.value);
+        if (value !== null && value === arrayOf(rawValues[key])[index] && typeof stamp.accn === 'string' &&
+            typeof stamp.url === 'string' && stamp.url.startsWith('https://www.sec.gov/Archives/edgar/data/')) filed[key] = true;
+      }
+      (out.filedListedEps ??= []).push(filed);
     }
     if (Array.isArray(block.grossReview)) {
       const review = recordOf(block.grossReview[index]);

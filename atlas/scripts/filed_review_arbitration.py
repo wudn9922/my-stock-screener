@@ -81,6 +81,9 @@ def pinned_values(doc):
                 and p.get("method")
                 and filing_url(r)
             )
+        elif kind == "filed-adjacent-year":
+            valid = (currency == r.get("currency") == "USD" and accession(r.get("accn"))
+                     and accession(r.get("neighbourAccn")) and accession(r.get("comparativeAccn")) and filing_url(r))
         elif kind == "filed-revenue":
             valid = (
                 field == "revenue"

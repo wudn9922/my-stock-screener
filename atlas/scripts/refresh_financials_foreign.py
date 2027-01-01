@@ -30,9 +30,12 @@ import time
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
 import foreign_breaks as breaks
+import foreign_filed_eps
 import foreign_corrections as corrections
 import foreign_filing_basis as filing_basis
 import foreign_history_fill as history_fill
+import foreign_period_review as period_review
+import foreign_presentation_periods as presentation_periods
 import foreign_older_years as older_years
 import foreign_statements as foreign
 from refresh_financials_us_rotation import MARKET_SEC_GAP, cohort, market_caps
@@ -45,7 +48,7 @@ MAX_FACTS = 180                      # about 0.85 s per company
 ARCHIVE_LIMITS = {"max_facts": 1000, "budget": 360}     # SEC's nightly archive on disk: no request per company
 PENDING_DAYS = 7
 SETTLED_DAYS = 45
-OLDER_RULES = 5                  # raised when the archive pass can find or correct more: every file is searched again
+OLDER_RULES = 6                  # raised when the archive pass can find or correct more: every file is searched again
 EVIDENCE_DAYS = 3                    # SEC frames show a newer annual report
 NEW_REPORT_DAYS = 45
 FRAMES_DAYS = 14                     # the foreign part of us-sec.json is refreshed weekly
@@ -187,6 +190,9 @@ def check(key, document, cik, facts, target, fetch, now):
     """One company's facts → (document or None, log text or None, reason). fetch: Yahoo's timeseries, on demand."""
     if facts is None:
         return None, None, "no-facts"
+    if target and presentation_periods.receipt(cik, document.get("currency"), target):
+        rebuilt, reason = presentation_periods.rebuild(document, cik, facts, target, now)
+        return rebuilt, rebuilt and f"filed presentation currency {document['currency']} -> {target}", reason
     if target:
         rebuilt, reason = foreign.rebuild_currency(document, key, cik, facts, None, target, now)
         if reason is None:
@@ -228,6 +234,10 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
     def target_of(key):
         seen = observations.get(key)
         currency = seen.get("to") if isinstance(seen, dict) else None
+        if key == "DEO" and documents[key]["currency"] == "GBP":
+            # The issuer filed a presentation-currency change notice. Do not wait
+            # for a vendor discrepancy to rediscover it. check() verifies CIK + filing.
+            return "USD"
         return currency if currency != documents[key]["currency"] else None
 
     for key in keys:
@@ -257,6 +267,13 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
 
     def store(key, updated, log, rebuilt=False, source="SEC"):
         document = documents[key]
+        if any(r.get("kind") in (period_review.Q4_KIND, period_review.CURRENCY_KIND) or
+               r.get("why") == "filed-interim-not-fiscal-year" for r in
+               (updated.get("quality") or {}).get("revisions", ())):
+            period_review.protect(updated, document)
+            if updated == document:
+                return
+        foreign_filed_eps.protect(updated, document)
         write_atomic(str(out / f"{key}.json"), updated)
         print(f"{key}: {source} {log}")
         stats["updated"] += 1
@@ -312,7 +329,8 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
 
     def unsearched(key):
         looked = fin.parse_day(files[key].get("olderAt"))
-        return not looked or (today - looked).days >= SETTLED_DAYS
+        changed = fin.parse_day(str(documents[key].get("generatedAt") or "")[:10])
+        return not looked or (today - looked).days >= SETTLED_DAYS or bool(changed and changed > looked)
 
     try:
         tickers = client.ticker_map() if client and (queue or archive and any(map(unsearched, files))) else {}
@@ -344,7 +362,7 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
                 except PAYLOAD_ERRORS as error:
                     updated, reason = None, "invalid-facts"
                     print(f"::warning::{key}: unusable SEC facts ({type(error).__name__}); file kept")
-            if updated and target and not rebuild:
+            if updated and target and not rebuild and not presentation_periods.receipt(cik, document.get("currency"), target):
                 updated, reason = None, "currency-ready"
                 print(f"::notice::{key}: {log} confirmed by SEC and Yahoo; the stored series waits for approval")
             if updated:
@@ -358,6 +376,21 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
     except (FetchError, SecForbidden, TooManyFailures) as error:
         text = "source-hold"
         print(f"::warning::Foreign SEC refresh held ({type(error).__name__}); files already written kept")
+    # Produced by the existing bounded SEC cover step. No new requests.
+    cover_state = read_json(Path(__file__).resolve().parents[2] / ".cache/us-cap-covers.json") or {}
+    reviewed = set()
+
+    def review_eps(key, facts, cik):
+        seen = ((cover_state.get("issuers") or {}).get(str(int(cik))) or {}).get("foreignEps") or {}
+        covers = {a: recs[key] for a, recs in seen.items() if key in recs}
+        corrected, holds = foreign_filed_eps.review(documents[key], facts, cik, covers, today.isoformat())
+        if corrected:
+            old_revisions = len((documents[key].get("quality") or {}).get("revisions") or ())
+            stats["corrected"] += max(0, len((corrected.get("quality") or {}).get("revisions") or ()) - old_revisions)
+            corrected["generatedAt"] = now.isoformat().replace("+00:00", "Z")
+            store(key, corrected, "per-listed-instrument EPS matched to its source/standard")
+        files[key].setdefault("historyHolds", {})["eps"] = {"counts": dict(sorted(holds.items()))}
+
     for key in sorted(files) if archive and tickers else ():
         if key not in tickers or not unsearched(key):
             continue
@@ -374,7 +407,8 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             updated, years = older_years.extend(documents[key], key, tickers[key], facts, now)
             if updated:
                 store(key, updated, described(years))
-            updated = breaks.extend(documents[key], tickers[key], facts, now)
+            updated = presentation_periods.preserve_archived_currency(
+                documents[key], breaks.extend(documents[key], tickers[key], facts, now))
         except PAYLOAD_ERRORS as error:
             print(f"::warning::{key}: archive not read ({type(error).__name__}); file kept")
             updated = None
@@ -393,11 +427,24 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             stats["corrected"] += len(changes)
             store(key, checked, f"filing basis: {len(changes)} monetary cells")
         try:
+            checked, _ = period_review.review_annual(documents[key], tickers[key], facts, now)
+            if checked:
+                store(key, checked, "reviewed fiscal durations")
+            half = presentation_periods.update_halves(documents[key], tickers[key], facts, now)
+            if half:
+                store(key, half, "filed half-years; never single quarters")
             fill_history(key, "q4", facts, tickers[key])
         except PAYLOAD_ERRORS as error:
             print(f"{key}: foreign history evidence unusable ({type(error).__name__}); file remains due")
             continue
+        review_eps(key, facts, tickers[key])
+        reviewed.add(key)
         files[key] = assess(documents[key], {**files[key], "olderAt": today.isoformat()}, today)
+    # A checked-in primary receipt and the saved SEC ticker map require neither HTTP nor a bulk ZIP.
+    directory = (read_json(report / "fundamentals/us-market-progress.json") or {}).get("tickerMap") or {}
+    for key in sorted(documents.keys() & foreign_filed_eps.evidence.COLUMNS.keys() - reviewed):
+        if key in directory and clock() < stop:
+            review_eps(key, None, directory[key])
     # Only spare time and a ticker map ALREADY obtained by the regular lane; never spend a new request here.
     if archive and tickers and text == "checked" and clock() < stop:
         off = audit_off_roster(index, keys, out, tickers, archive, now, clock, stop, archived_checkpoint)
