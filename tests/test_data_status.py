@@ -971,9 +971,8 @@ class DataStatusTests(unittest.TestCase):
             "universe-tw": {"generatedAt": at.isoformat(), "markets": {"TW": {"asOf": "2026-10-27", "counts": {"stale": 2, "missing": 3}}}},
             "breadth-us": {"generatedAt": at.isoformat(), "markets": {"us": {"asOf": "2026-10-26"}}},
             "tw-financials": {"fetch": {"2025Q4": {"sii": {"at": "2026-01-01"}}, "2026Q2": {"sii": {"at": "2026-10-26"}, "otc": {"at": "2026-10-27"}}}},
-            "tw-finmind": {"fetch": {"2330": ["2026-10-20", "2026Q2", 40], "2317": ["2026-10-27", "2026Q2", 40]}},
         }
-        expected = {"universe-tw": "2026-10-27", "breadth-us": "2026-10-26", "tw-financials": "2026-10-26", "tw-finmind": "2026-10-20"}
+        expected = {"universe-tw": "2026-10-27", "breadth-us": "2026-10-26", "tw-financials": "2026-10-26"}
         for source in SOURCES:
             if source.id in docs:
                 row = evaluate(source, docs[source.id], at)
@@ -981,11 +980,65 @@ class DataStatusTests(unittest.TestCase):
                 self.assertNotEqual(row["status"], "missing", row)
                 if source.id == "universe-tw":
                     self.assertEqual(row["counts"], {"stale": 2, "missing": 3})
-                if source.id == "tw-finmind":
-                    self.assertIn("各股最後擷取日中的最早一天", row["reason"])
-                    self.assertIn("不代表每檔財報欄位都齊全", row["reason"])
                 if source.id == "tw-financials":
                     self.assertEqual(row["generatedAt"], "2026-10-26")
+
+    def test_finmind_coverage_uses_due_season_and_active_roster_not_fetch_age(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report = root / "docs/report"
+            (report / "fundamentals").mkdir(parents=True)
+            universe = {"fields": ["symbol"], "markets": {"TW": {"rows": [["2330.TW"], ["8299.TWO"]]}}}
+            # A delisted symbol in persistent history is not part of the current producer roster.
+            fetch = {code: ["2026-10-30", season, 40] for code, season in (
+                ("2330", "2026Q3"), ("8299", "2026Q3"), ("2933", "2024Q4"))}
+            store = {"version": 1, "fetch": fetch, "data": {}}
+            (report / "universe.json").write_text(json.dumps(universe))
+            (report / "fundamentals/tw-finmind.json").write_text(json.dumps(store))
+            statuses = (
+                ("2027-01-05", "2026-09-30", "ok", "未到應有季別 0 檔", "within-window"),
+                ("2027-04-06", "2026-09-30", "ok", "未到應有季別 0 檔", "within-window"),
+                ("2027-04-07", "2026-12-31", "late", "未到應有季別 2 檔", "late-source"),
+                ("2027-05-22", "2027-03-31", "stale", "未到應有季別 2 檔", "stale-source"),
+            )
+            for day, due, status, detail, reason_code in statuses:
+                with self.subTest(day=day):
+                    history = []
+                    rows = build(root, now(day + "T12:00:00Z"), history=history)["sources"]
+                    row = next(row for row in rows if row["id"] == "tw-finmind")
+                    self.assertEqual((row["dataSeason"], row["dataDate"], row["expectedDate"], row["status"]),
+                                     ("2026Q3", "2026-09-30", due, status))
+                    self.assertIn(detail, row["reason"])
+                    self.assertIsNone(row["generatedAt"])
+                    self.assertIsNone(row["lagTradingDays"])
+                    self.assertNotIn("staleAfterTradingDays", row)
+                    journal = next(entry for entry in history if entry["id"] == "tw-finmind")
+                    self.assertEqual((journal["status"], journal["reasonCode"], journal["lastSuccessAt"]),
+                                     (status, reason_code, "2026-10-30"))
+
+    def test_finmind_98_percent_boundary_and_no_data_are_distinct_from_unchecked(self):
+        source = next(source for source in SOURCES if source.id == "tw-finmind")
+        at = now("2027-01-05T12:00:00Z")
+        active = [str(n) for n in range(100)]
+        fetch = {code: ["2026-10-30", "2026Q3" if int(code) < 98 else "2026Q2", 1] for code in active}
+        fetch["empty"] = ["2026-12-29", None, 0]
+        store = {"version": 1, "fetch": fetch, "data": {}}
+        row = evaluate(source, store, at, finmind_codes=[*active, "empty"])
+        self.assertEqual(row["status"], "ok")
+        self.assertIn("已達 98/100 檔", row["reason"])
+        self.assertIn("已查但 FinMind 無財報 1 檔", row["reason"])
+        late = evaluate(source, store, at, finmind_codes=[*active, "empty", "unchecked"])
+        self.assertEqual(late["status"], "late")
+        self.assertIn("未到應有季別 2 檔，尚無有效擷取紀錄 1 檔", late["reason"])
+
+    def test_finmind_future_or_unreadable_period_cannot_claim_market_coverage(self):
+        source = next(source for source in SOURCES if source.id == "tw-finmind")
+        at = now("2027-01-05T12:00:00Z")
+        store = {"version": 1, "fetch": {"2330": ["2026-12-30", "2027Q1", 1]}, "data": {}}
+        for doc, codes in [(store, ["2330"]), (store, None), (None, ["2330"])]:
+            row = evaluate(source, doc, at, finmind_codes=codes)
+            self.assertEqual(row["status"], "missing")
+            self.assertIsNone(row["dataSeason"])
 
     @staticmethod
     def _tw_signal_prices_fixture():

@@ -58,6 +58,16 @@ export const statusFixture = {
   ],
 };
 describe("data status contract", () => {
+  it("keeps a verified FinMind season and tolerates legacy or malformed optional season labels", () => {
+    for (const [season, expected] of [["2026Q3", "2026Q3"], [null, null], [undefined, undefined], ["2026Q5", undefined]] as const) {
+      const result = parseDataStatus({
+        ...statusFixture, sources: [{ ...source("tw-finmind", "TW", "ok"), dataSeason: season }],
+      });
+      expect(result.status).toBe("ok");
+      if (result.status === "ok") expect(result.data.sources[0].dataSeason).toBe(expected);
+    }
+  });
+
   it("reconciles US stale archive counts and isolates invalid audit data", () => {
     const audit = { observedAt: statusFixture.generatedAt, count: 7, signalOnly: 1, unknownIndex: 3,
       scanSessions: 19, reasonCounts: { "us-source-revision": 5, unknown: 2 } };
