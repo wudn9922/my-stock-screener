@@ -519,7 +519,8 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
     # Q4 EPS on the basis the periods hold now (split adjusted, fiscal labels set): extraction could not derive
     # it across a split (an annual EPS restated after the split next to Q1..Q3 still pre-split, NFLX 2023-2024),
     # and the same rule as repair_q4_eps.py applies to the stored file (build_financials.fill_q4_eps)
-    q4_filled = bool(fill_q4_eps(annual, quarterly))
+    q4_filled = bool(fill_q4_eps(annual, quarterly, reject_dilution=(
+        "foreign-filer" not in sec.issues and not (previous or {}).get("foreignReporter"))))
     # A partnership's per-unit EPS fills epsBasic gaps last (domestic files on the SEC basis only)
     if adr_factor in (None, 1) and not migrated_foreign and "foreign-filer" not in sec.issues:
         counts["lpUnitEps"] = len(fill_lp_unit_eps(annual, quarterly, getattr(sec, "lp_unit_eps", None)))
