@@ -340,7 +340,9 @@ class RunDiagnosticsTests(unittest.TestCase):
                     Mock(status_code=200, text="證券代號,證券名稱\n2330,台積電\n2454,聯發科"),
                     Mock(status_code=200, **{"json.return_value": []}),
                 ]), patch.object(ticker_lists, "register_tw_stock_name", side_effect=error):
-                    ticker_lists.get_tw_tickers()
+                    # The published backup roster is an input, not part of this
+                    # two-listed-symbol diagnostic fixture. Never read a live snapshot.
+                    ticker_lists.get_tw_tickers(report_dir=tmp, day="2026-12-14")
                 Path(tmp, "INTZ.csv").write_text("broken")
                 with patch.object(market_scan.kline, "read_csv", side_effect=error):
                     self.assertEqual(market_scan.backfill_short_csvs(["INTZ"], data_dir=tmp), [])

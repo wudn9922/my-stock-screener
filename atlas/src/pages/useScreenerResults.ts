@@ -22,6 +22,7 @@ import {
   chartPatternsUnavailable,
   foreignSteadyUnavailable,
   insiderBuysUnavailable,
+  insiderMarketCapUnavailable,
   filterAvailability,
   growthQualityAvailability,
   growthRecordFor,
@@ -81,7 +82,7 @@ export function useScreenerResults({
   const { growth, loading: growthLoading, sourceFailed: growthSourceFailed } = useGrowth(wantGrowth, market, growthAttempt);
   const [peAttempt, setPeAttempt] = useState(0);
   const [peRiverAttempt, setPeRiverAttempt] = useState(0);
-  const peFigures = useScreenerPe(!!filters.pe || sheetOpen, market, groupItems, peAttempt);
+  const peFigures = useScreenerPe(!!filters.pe || !!filters.excludeHighNonOp || sheetOpen, market, groupItems, peAttempt);
   const observationDate = sourceMarketData?.asOf;
   const dailyAsOf = observationDate ?? (group?.key === 'tw_all' || group?.key === 'us_all'
     ? group.scanRuleAsOf ?? group.asOf ?? (groupDates.length === 1 ? groupDates[0] : undefined)
@@ -95,8 +96,10 @@ export function useScreenerResults({
   const monthlyRevenueBlocked = market === 'TW' && needsMonthlyRevenue(filters) && !monthlyRevenue;
   const [insiderAttempt, setInsiderAttempt] = useState(0);
   const insiderBuys = useInsiderBuys(market === 'US' && (sheetOpen || !!filters.insider), insiderAttempt);
-  const insiderSourceStatus = insiderBuysUnavailable({ market, insiderBuys });
-  const insiderBlocked = !!filters.insider && insiderSourceStatus !== null;
+  const insiderStatusFor = useCallback((state: FilterState) => state.insider
+    ? insiderBuysUnavailable({ market, insiderBuys }) ?? insiderMarketCapUnavailable(state.insider, viewItems) : null, [market, insiderBuys, viewItems]);
+  const insiderSourceStatus = insiderStatusFor(filters);
+  const insiderBlocked = insiderSourceStatus !== null;
   const [foreignAttempt, setForeignAttempt] = useState(0);
   const foreignRanking = useForeignRanking(market === 'TW' && (sheetOpen || !!filters.fbuy), foreignAttempt);
   const foreignStatus = foreignSteadyUnavailable({ market, foreignRanking });
@@ -143,8 +146,8 @@ export function useScreenerResults({
   // A source-wide failure is not a verified empty list. Use the same gate for the
   // applied conditions and the filter editor's draft, without changing individual P/E rules.
   const valuationStatusFor = useCallback((state: FilterState): string | null => {
-    if (state.pe && peFigures === undefined) return '本益比載入中…';
-    if (state.pe && peFigures === null) return '本益比資料無法取得';
+    if ((state.pe || state.excludeHighNonOp) && peFigures === undefined) return '本益比載入中…';
+    if ((state.pe || state.excludeHighNonOp) && peFigures === null) return '本益比資料無法取得';
     if (state.per && peRiver === undefined) return '河流分位載入中…';
     if (state.per && peRiver === null) return '河流分位資料無法取得';
     // Preserve the existing group-wide river availability/baseline restriction.
@@ -167,10 +170,10 @@ export function useScreenerResults({
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(
     (draft: FilterState) => (market === 'TW' && needsMonthlyRevenue(draft) && !monthlyRevenue) ||
-      (draft.insider && insiderSourceStatus !== null) || (draft.fbuy && foreignStatus !== null) || (draft.kp && patternsStatus !== null) || growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
+      insiderStatusFor(draft) !== null || (draft.fbuy && foreignStatus !== null) || (draft.kp && patternsStatus !== null) || growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
       ? null
       : filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
-    [market, monthlyRevenue, insiderSourceStatus, foreignStatus, patternsStatus, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
+    [market, monthlyRevenue, insiderStatusFor, foreignStatus, patternsStatus, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
   );
   const coverage = useCallback(
     (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => ({

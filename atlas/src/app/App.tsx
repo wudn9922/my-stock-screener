@@ -1,3 +1,4 @@
+import { profitQualityText } from '../fundamentals/peFigures';
 import { useTabletLayout } from '../ui/useCompactLayout';
 import { afterChartInteraction } from '../chart/afterInteraction';
 import { isKnownFund } from '../market-data/fundIdentity';
@@ -140,7 +141,7 @@ import {
   type SymbolCatalogEntry,
 } from '../market-data/SymbolCatalog';
 import { getStockPeFigures, type PeFigures } from '../fundamentals/peFigures';
-import { sitePreferences, upDownColors } from './sitePreferences';
+import { restoresDividends, sitePreferences, upDownColors } from './sitePreferences';
 import { displayTicker, formatDateTime, formatHeaderChange, formatPercent, formatPe, formatPrice, toneClass } from '../ui/format';
 import type { ChartRequest } from './chartRequest';
 import { marketVolumeUnit } from '../ui/format';
@@ -311,8 +312,6 @@ export function App({
     [pe, setPe] = useState<{ symbol: string; price: number | null; day: string | null; figures: PeFigures } | null>(null),
     [quotes, setQuotes] = useState<Record<string, Quote>>({}),
     [eventsStatus, setEventsStatus] = useState('公司事件：模擬資料不提供'),
-    // Viewing only and never saved: a reload always starts from the traded prices.
-    [dividendView, setDividendView] = useState(false),
     [dividends, setDividends] = useState<{ symbol: string; count: number | null; login?: boolean } | null>(null),
     [sheet, setSheet] = useState<DockTab | null>(null),
     [watchlistDock, setWatchlistDock] = useState(false),
@@ -409,6 +408,10 @@ export function App({
   const market = getMarketProfile(symbol);
   const asset = worldAssetFor(symbol);
   const isIndex = isIndexSymbol(symbol);
+  // Display only: saved bars, alerts, cost and profit keep the traded prices.
+  const canRestoreDividends = !isIndex && !asset && providerId !== 'demo';
+  const dividendChoice = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get).dividends;
+  const dividendView = canRestoreDividends && restoresDividends(market.market, dividendChoice);
   const maReturnKey = `${symbol}:${tf}:${providerId}`;
   const [maReturnLimits, setMaReturnLimits] = useState<Record<string, number>>({});
   const maReturnMin = maReturnLimits[maReturnKey] ?? DEFAULT_MA_RETURN_MIN_PERCENT;
@@ -1298,15 +1301,7 @@ export function App({
     if (store.getSnapshot().app.activeSymbol !== symbol || store.symbol(symbol).preferences.timeframe !== tf) return;
     onStateChange?.(symbol, tf);
   }, [symbolReady, active, symbol, tf, onStateChange, store]);
-  /** Drawings are saved at traded prices, so using them returns the chart to those prices. */
-  const leaveDividendView = () => {
-    if (!dividendView) return;
-    engine.current?.setDividendView(false);
-    setDividendView(false);
-    setNotice('畫線使用實際成交價，已關閉「還原股利」。');
-  };
   const chooseTool = (next: ActiveTool) => {
-    if (next !== 'select') leaveDividendView();
     engine.current?.controller?.setTool(next);
     setTool(next);
     setSheet(null);
@@ -1337,7 +1332,6 @@ export function App({
     }
   };
   const pickDrawing = (id: string) => {
-    leaveDividendView();
     engine.current?.setSelection(id);
     setSelected(id);
   };
@@ -1348,7 +1342,7 @@ export function App({
   const selectedDrawing = activeDrawings.find((d) => d.id === selected);
   const measurement =
     selectedDrawing && engine.current?.controller && selectedDrawing.type.includes('range')
-      ? measurementValues(selectedDrawing, engine.current.controller.machine.projection)
+      ? measurementValues(engine.current.shownDrawing(selectedDrawing), engine.current.controller.machine.projection)
       : null;
   const history = store.history(symbol);
   const exportAll = async () => {
@@ -1420,8 +1414,8 @@ export function App({
       symbol={symbol}
       timeframe={tf}
       indicators={activeIndicators}
-      dividends={!isIndex && !asset && providerId !== 'demo' ? {
-        enabled: dividendView, onToggle: () => setDividendView(on => !on),
+      dividends={canRestoreDividends ? {
+        enabled: dividendView, onToggle: () => sitePreferences.setDividends(market.market, !dividendView),
         ...(dividends?.symbol === symbol ? { count: dividends.count, login: dividends.login } : {}),
       } : undefined}
       peHistory={pePaneSupported ? { enabled: pePaneEnabled && pePaneTimeframe(tf), supportedTimeframe: pePaneTimeframe(tf), onToggle: togglePePane } : undefined}
@@ -1446,7 +1440,7 @@ export function App({
   );
   const drawingPanel = (
     <DrawingPanel
-      drawings={activeDrawings}
+      drawings={activeDrawings.map(d => engine.current?.shownDrawing(d) ?? d)}
       selected={selected}
       onSelect={pickDrawing}
       onAction={drawingAction}
@@ -1604,7 +1598,7 @@ export function App({
       ) : panel === 'indicators' ? (
         <>
           {active && currentSeries && result && !chartError && !showMarketLogin && (
-            <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={turnoverView ? withIndexTurnover(result, turnoverView, tf).bars : result.bars}
+            <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={turnoverView ? withIndexTurnover(result, turnoverView, tf).bars : engine.current?.shownBars(result) ?? result.bars}
               money={!!turnoverView} market={result.market ?? market} precision={asset?.precision} />
           )}
           {indicatorPanel}
@@ -1686,6 +1680,7 @@ export function App({
   const annualPeLabel = fiscalYear == null ? '年度本益比'
     : <span title={`上個完整年度（FY${fiscalYear}）本益比`}><span className="ws-pe-basis-full">上個完整年度（FY{fiscalYear}）</span><span className="ws-pe-basis-short">FY{fiscalYear}</span></span>;
   const annualPeHelp = fiscalYear == null ? '本益比（年度 EPS）' : `本益比（上個完整年度 FY${fiscalYear}${peFigures?.annualEpsUsed == null ? '' : `，EPS ${peFigures.annualEpsUsed.toLocaleString('zh-TW', { maximumFractionDigits: 6 })} ${market.currency}`}）`;
+  const profitHint = stockTtmReady && peFigures?.profitQuality ? profitQualityText(peFigures.profitQuality) : null;
   const peTitle = (label: string, value: number | null, ttm = false) =>
     value !== null
       ? `${label} · ${(ttm ? peFigures?.ttmExplanation : peFigures?.annualExplanation) ?? [peFigures?.source, peFigures?.asOf].filter(Boolean).join(' · ')}`
@@ -1914,10 +1909,11 @@ export function App({
                     <dd className={stockTtmReady && peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{stockTtmReady ? formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss) : '—'}</dd>
                   </div>
                 </dl>
-                <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={14} />}>
+                <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" className={profitHint ? 'pe-quality-help' : undefined} trigger={<>{profitHint && <small title={profitHint.info}>{profitHint.label}</small>}<Info size={14} /></>}>
                   {(open) => <>
                     <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
                     <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
+                    {profitHint && <p>{profitHint.info}</p>}
                     {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
                     {open && <FinancialBasisNote key={symbol} symbol={symbol} />}
                   </>}
@@ -1987,10 +1983,11 @@ export function App({
                 <dd className={stockTtmReady && peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{stockTtmReady ? formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss) : '—'}</dd>
               </div>
             </dl>
-            <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={13} />}>
+            <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" className={profitHint ? 'pe-quality-help' : undefined} trigger={<>{profitHint && <small title={profitHint.info}>{profitHint.label}</small>}<Info size={13} /></>}>
               {(open) => <>
                 <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
                 <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
+                {profitHint && <p>{profitHint.info}</p>}
                 {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
                 {open && <FinancialBasisNote key={symbol} symbol={symbol} />}
               </>}
@@ -2258,7 +2255,8 @@ export function App({
                 <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
                 <div className="indicator-chips" ref={legendRef}>
                   {dividendView && currentSeries && dividends?.symbol === symbol && !!dividends.count && (
-                    <span className="dividend-view-tag" data-testid="dividend-view-tag">還原股利</span>
+                    <span className="dividend-view-tag" data-testid="dividend-view-tag"
+                      title="除息前的價格已依股利比例調整，和富途的前復權相同。可在「指標」裡關閉。">還原股利</span>
                   )}
                   {chartIndicators.map((i) => {
                     const repeatedPeriod =

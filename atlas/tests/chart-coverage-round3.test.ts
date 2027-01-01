@@ -37,6 +37,44 @@ it('gives an index its volume pane only when it has volume', () => {
   }
 });
 
+it('does not open a compact index volume pane for raw quantities hidden by the turnover view', () => {
+  for (const symbol of ['^TWII', '^TWOII']) {
+    const engine = Object.assign(engineFor(symbol, 100), { legacyVolumeVisible: true, timeframe: '1D',
+      indicators: { candlesOnlyScale: false }, bars: [{ volume: 0, volumeUnknown: true }],
+      tradedResult: { bars: [{ volume: 4_070_000 }] }, placeDailyVolume: vi.fn() });
+    engine.syncVolumePane([]);
+    expect(engine.placeDailyVolume).toHaveBeenCalledExactlyOnceWith(false);
+  }
+});
+
+it('updates the compact daily index volume pane only when a same-time patch changes volume availability', () => {
+  for (const [symbol, timeframe, phone, before, after, placement] of [
+    ['^TWII', '1D', true, 0, 4_800e8, [true]],
+    ['^TWII', '1D', true, 4_070_000, 0, [false]],
+    ['^TWOII', '1D', true, 0, 120e9, [true]],
+    ['^TWII', '1D', true, 4_070_000, 4_800e8, []],
+    ['^TWII', '1D', true, 0, 0, []],
+    ['^TWII', '1D', false, 0, 4_800e8, []],
+    ['^TWII', '1W', true, 0, 4_800e8, []],
+    ['2330.TW', '1D', true, 0, 1_000_000, []],
+  ] as const) {
+    const bar = { time: at, open: 100, high: 102, low: 99, close: 101, volume: before };
+    const engine = Object.assign(engineFor(symbol, 100, phone), {
+      timeframe, legacyVolumeVisible: true, indicators: { candlesOnlyScale: false },
+      bars: [bar], ohlcBar: bar, indicatorInstances: [], revision: 0,
+      mapper: { futureWhitespace: () => [] }, controller: { refresh: vi.fn() },
+      candles: { setData: vi.fn() }, visibleRange: () => undefined,
+      setLatestCandleLine: vi.fn(), refreshDrawings: vi.fn(), syncVolumeData: vi.fn(), syncIndicators: vi.fn(),
+      refreshMaReturns: vi.fn(), renderHeader: vi.fn(), scheduleVisualFrame: vi.fn(), renderSource: vi.fn(),
+      placeDailyVolume: vi.fn(),
+    });
+    const result = { bars: [{ ...bar, volume: after }] };
+    expect(engine.patchBars(result)).toBe(true);
+    expect(engine.placeDailyVolume.mock.calls.flat(), `${symbol} ${timeframe} ${phone} ${before} → ${after}`).toEqual(placement);
+    expect(engine.bars).toEqual(result.bars);
+  }
+});
+
 it('shortens index volume for phones and never invents a unit for the Taiwan source quantity', () => {
   expect(indexVolumeShort(4_723_000, '^TWII')).toBe('472萬');
   expect(indexVolumeShort(991_841_000, '^TWOII')).toBe('99.2萬張');

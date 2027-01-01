@@ -730,6 +730,19 @@ describe('turnover and financial quality gates', () => {
     expect(applyFilters([rows[2]!], filters, { market: 'US' })).toEqual([rows[2]]);
     expect(activeChips(filters, filterAvailability([rows[2]!], { market: 'US' }))[0]?.unavailable).toBeTruthy();
   });
+  it('keeps companies of at least the chosen value and leaves groups without values unfiltered', () => {
+    const sized = (symbol: string, marketCap: number | null) => ({ ...item(symbol, null), profile: { sector: null, industry: null, marketCap } });
+    const rows = [sized('A', 9_999_999_999), sized('B', 10_000_000_000), sized('C', null)];
+    const filters = state('cap:10000000000;amt:1000000');
+    expect(serializeFilters(filters)).toBe('amt:1000000;cap:10000000000');
+    for (const value of ['0', '-1', '1.5', '10:20']) expect(state('cap:' + value).cap).toBeUndefined();
+    expect(applyFilters(rows, state('cap:10000000000'), { market: 'TW' }).map(row => row.symbol)).toEqual(['B']);
+    expect(applyFilters([item('A', null)], state('cap:10000000000'), { market: 'TW' })).toHaveLength(1);
+    expect(filterAvailability([item('A', null)], { market: 'TW' }).cap).toBeTruthy();
+    expect(activeChips(state('cap:10000000000'), undefined, 'TW')[0]?.label).toBe('市值 ≥100 億元');
+    expect(activeChips(state('cap:2000000000'), undefined, 'US')[0]?.label).toBe('市值 ≥20 億美元');
+    expect(serializeFilters(removeFilter(filters, 'cap'))).toBe('amt:1000000');
+  });
   it('keeps unknown individual quality with a usable same-market source and checks the four latest mask bits', () => {
     const rows = ['A', 'B', 'C', 'D', 'E'].map(symbol => item(symbol, null));
     const growth = parseReportGrowth({ version: 1, fields: ['symbol','lv','gQ'],

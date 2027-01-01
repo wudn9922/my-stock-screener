@@ -368,6 +368,7 @@ describe('corrected recommendation windows and price basis', () => {
     expect(adjusted).toContain('選線使用已還原股利價格');
     expect(adjusted).toContain('拆股調整、未還原股利');
     expect(adjusted).toContain('除息附近可能不同');
+    expect(renderToStaticMarkup(createElement(MaPriceBasisNote, { adjusted: true, restored: true }))).toContain('圖表均線也已還原股利。套用');
     expect(renderToStaticMarkup(createElement(MaPriceBasisNote, { adjusted: false }))).toContain('選線資料未標示');
   });
 });

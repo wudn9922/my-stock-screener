@@ -118,6 +118,10 @@ test('company overview shows sourced business, exact Taiwan industry, and no gue
   await expect(overview).toContainText('矽晶圓');
   expect(catalogReads).toBe(1);
 
+  await page.goto('./?page=financials&symbol=9933.TW');
+  await expect(overview).toContainText('主要業務：統包工程');
+  await expect(overview.getByRole('link', { name: /中鼎 2025 年報/ })).toHaveAttribute('href', 'https://www.ctci.com/www/ctci2022/upload/page/PG1304-F1.pdf#page=107');
+
   // Nasdaq's published industry is not a substitute for the company's actual business.
   await page.goto('./?page=financials&symbol=NFLX');
   await expect(overview).toContainText('產業：電子影音零售（Nasdaq）');

@@ -64,6 +64,10 @@ export function FundamentalSections(props: FundamentalSectionsProps) {
             aria-label="本益比上限（倍）" aria-invalid={peInvalid} aria-describedby={peInvalid ? 'fs-pe-error' : undefined}
             value={peUpper} onChange={event => editPeRange(peLower, event.target.value)} /><span>倍</span></label>
         </div>
+        <label className="fs-switch"><input type="checkbox" role="switch" checked={!!draft.excludeHighNonOp}
+          aria-label="排除業外占比高的" onChange={event => update({ excludeHighNonOp: event.target.checked })} />
+          <span className="fs-switch-track" aria-hidden="true" /><span>排除業外占比高的</span></label>
+        <p className="fs-hint">只排除已知近四季業外淨收益超過稅前淨利 40% 的股票。只有淨利率偏高或缺資料的不排除。</p>
         {peInvalid && <p id="fs-pe-error" className="fs-unavailable" role="alert">請輸入非負數（最多兩位小數），下限不可大於上限。</p>}
         <p className="fs-hint">上下限皆包含；留白表示不限。虧損或缺少本益比資料的股票不會入選。</p>
       </Section>

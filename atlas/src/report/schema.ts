@@ -300,12 +300,17 @@ export const sectorSchema = z.object({
 });
 export type ReportSector = z.output<typeof sectorSchema>;
 
+// Each market is independent. An older report, a fresh market or a malformed
+// optional update must not prevent the rest of the daily report from loading.
+const retainedMarket = z.object({ status: z.literal('retained'), asOf: z.iso.date(),
+  reason: z.string().trim().min(1).optional() }).optional().catch(undefined);
 export const reportSchema = z
   .object({
     version: finiteOrNull,
     generatedAt: optionalText,
     reportDate: optionalText,
     markets: tolerantArray(reportMarketSchema),
+    marketUpdates: z.object({ TW: retainedMarket, US: retainedMarket }).optional().catch(undefined),
     worldIndices: tolerantArray(indexStatusSchema),
     lineMessages: z
       .unknown()

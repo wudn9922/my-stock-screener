@@ -47,6 +47,74 @@ for (const symbol of ['^TWII', '^TWOII', '^GSPC']) {
   });
 }
 
+// Hold the HTTP response instead of adding sleeps. The chart must handle both
+// completion orders without a resize, symbol change, or a history reload.
+const paneScenarios = ['candles-first-404', 'official-first-404', 'candles-first-money', 'candles-first-no-volume'] as const;
+// Two Thursdays on opposite sides of New Year keep the Yahoo fixture's weekdays intact.
+for (const [day, scenario] of ['2026-12-31', '2027-01-07'].flatMap(day => paneScenarios.map(scenario => [day, scenario] as const))) {
+  test(`TWII compact volume pane follows the available data: ${scenario} (${day})`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date(`${day}T15:45:00Z`));
+    await page.setViewportSize({ width: 390, height: 844 });
+    const noVolume = scenario === 'candles-first-no-volume';
+    await indexCharts(page, { day, zeroVolume: noVolume });
+    let releaseTurnover!: () => void, releaseCandles!: () => void;
+    const turnoverGate = new Promise<void>(resolve => { releaseTurnover = resolve; });
+    const candlesGate = new Promise<void>(resolve => { releaseCandles = resolve; });
+    const officialFirst = scenario === 'official-first-404';
+    const officialMoney = scenario === 'candles-first-money';
+    await page.route('**/report/index-turnover/twse.json', async route => {
+      if (!officialFirst) await turnoverGate;
+      if (!officialMoney) return route.fulfill({ status: 404, body: 'not found' });
+      return route.fulfill({ json: {
+        version: 1, symbol: '^TWII', unit: 'TWD', shareUnit: 'shares', firstCheckedSession: day,
+        asOf: day, generatedAt: `${day}T15:41:00Z`,
+        source: { provider: '臺灣證券交易所', publisher: '金融監督管理委員會證券期貨局', dataset: '每日市場成交資訊',
+          datasetUrl: 'https://data.gov.tw/dataset/11672', license: '政府資料開放授權條款第1版',
+          licenseUrl: 'https://data.gov.tw/license', notice: '依政府資料開放授權條款第1版釋出。' },
+        rows: [{ date: day, turnoverTwd: 480e9, shares: 7e9, officialClose: '38667.49',
+          source: 'twse', fetchedAt: `${day}T15:41:00Z` }], pending: {},
+      } });
+    });
+    await page.route('**/functions/v1/market-chart**', async route => {
+      const query = new URL(route.request().url()).searchParams, interval = query.get('interval');
+      if (query.has('quotes') || query.get('symbol') !== '^TWII' || !interval) return route.fallback();
+      if (officialFirst && interval === '1d') await candlesGate;
+      return route.fallback();
+    });
+    const chart = page.getByTestId('chart'), header = page.getByTestId('ohlc-header');
+    const legend = page.locator('.chart-stage .chart-plot-frame > .chart-overlay');
+    const label = legend.locator('[data-indicator-volume-label]'), amount = legend.locator('[data-volume-value]');
+    try {
+      await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
+      if (officialFirst) {
+        // Ensure the source choice has actually rendered before returning prices.
+        await expect(label).toHaveText('成交量（參考）');
+        releaseCandles();
+      } else {
+        await expect(header).toContainText('O ');
+        await expect(chart).toHaveAttribute('data-has-bars', '');
+        await expect(label).toHaveText('成交金額');
+        await expect(amount).toHaveText('—');
+        await expect(chart).not.toHaveAttribute('data-compact-volume-pane', '');
+        releaseTurnover();
+      }
+      await expect(header).toContainText('O ');
+      await expect(chart).toHaveAttribute('data-has-bars', '');
+      await expect(label).toHaveText(officialMoney ? '成交金額' : '成交量（參考）');
+      await expect(amount).toHaveText(noVolume ? '—' : officialMoney ? '4,800億元' : '4,070,000 單位');
+      if (noVolume) {
+        await settleLayout(page);
+        await expect(chart).not.toHaveAttribute('data-compact-volume-pane', '');
+      } else {
+        await expect(chart).toHaveAttribute('data-compact-volume-pane', '');
+      }
+    } finally {
+      releaseCandles();
+      releaseTurnover();
+    }
+  });
+}
+
 test('a small index chart reads the held candle: the cursor stays, drags and goes away with a tap', async ({ page, isMobile, browserName }, info) => {
   await indexCharts(page);
   await page.goto('./?page=markets&market=tw');

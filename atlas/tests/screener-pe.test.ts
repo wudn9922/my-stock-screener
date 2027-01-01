@@ -109,3 +109,25 @@ describe('whole-universe P/E data', () => {
     expect(await getScreenerPeFigures(rows, 'US', missing)).toBeNull();
   });
 });
+
+describe('reported profit composition', () => {
+  it('preserves the original P/E unless explicitly excluding verified high non-operating income', async () => {
+    const metadata = { nonOp: { percent: 49, period: '2026Q2' } };
+    const source = { version: 1, market: 'US', items: {
+      LOW: { source: 'Yahoo Finance', epsTtm: 10, profitQuality: metadata },
+      HIGH: { source: 'Yahoo Finance', epsTtm: 5, profitQuality: { margin:
+        { percent: 9.48, period: '2026Q3', basePercent: 1.84, baseYear: 2025 } } },
+      OUT: { source: 'Yahoo Finance', epsTtm: 5, profitQuality: { nonOp: { period: null } } },
+    } };
+    const fetcher = vi.fn(async () => new Response(JSON.stringify(source)));
+    const context = { market: 'US' as const, pe: await getScreenerPeFigures(rows, 'US', new ValuationProvider('/valuation/', { fetcher })) };
+    const state = parseFilters('nonophigh:1;pe::20');
+    expect(serializeFilters(state)).toBe('nonophigh:1;pe::20');
+    expect(applyFilters(rows, removeFilter(state, 'excludeHighNonOp'), context).map(x => x.symbol)).toEqual(['LOW','HIGH','OUT']);
+    expect(applyFilters(rows, state, context).map(x => x.symbol)).toEqual(['HIGH','OUT']);
+    expect(context.pe?.LOW?.peTtm).toBe(10);
+    expect(context.pe?.OUT?.profitQuality).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(applyFilters(rows, parseFilters('nonophigh:1'), { market:'US', pe:null })).toEqual([]);
+  });
+});

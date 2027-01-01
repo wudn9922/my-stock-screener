@@ -158,6 +158,9 @@ jobs:
         working-directory: atlas
         run: node scripts/build-valuation.mjs --market=tw
 
+      - name: Annotate P/E with reported profit composition (offline)
+        run: python atlas/scripts/pe_profit_quality.py
+
       # 美股財報倒數：Yahoo 報價的 earningsTimestamp → valuation/us-events.json（個股列表的「N 天後財報」徽章）。
       # 台股不做：證交所／櫃買中心沒有逐公司事先公告的財報日。
       - name: Build US earnings dates (Yahoo Finance)

@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "../e2e-support/test";
-import { mockMarketLogin } from "./account-fixture";
+import { mockDeviceAccount, mockMarketLogin } from "./account-fixture";
 import { dailyBars, mockSite, weeklyBars, yahooChart } from "./mocks";
 
 async function zoom(page: Page, name: string) {
@@ -244,7 +244,7 @@ test("compact NVDA dividend buttons open the full date and amount without clippi
   }
 });
 
-test("the dividend view restores candles and averages for viewing only, and drawing returns to traded prices", async ({ page }, info) => {
+test("the dividend view restores candles and averages, and drawing keeps it", async ({ page }, info) => {
   await mockMarketLogin(page);
   await mockSite(page);
   const bars = dailyBars("2330.TW");
@@ -283,10 +283,39 @@ test("the dividend view restores candles and averages for viewing only, and draw
   await (await openPanel()).check();
   if (phone) await page.keyboard.press("Escape");
   await expect(page.getByTestId("dividend-view-tag")).toBeVisible();
+  // Drawing keeps the restored chart; a price level is saved as the price the reader sees.
   await page.getByRole("button", { name: "繪圖工具", exact: true }).filter({ visible: true }).first().click();
   await page.getByRole("button", { name: "水平線", exact: true }).filter({ visible: true }).first().click();
-  await expect(page.getByTestId("dividend-view-tag")).toBeHidden();
-  await expect(average).toHaveText(traded.average!);
+  await expect(page.getByTestId("dividend-view-tag")).toBeVisible();
+  await expect(average).not.toHaveText(traded.average!);
+});
+
+test("a US chart opens with dividends restored and remembers when the reader turns it off", async ({ page }, info) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const exDate = Date.parse("2026-09-08T13:30:00Z") / 1000;
+  await page.route("https://edge.test/functions/v1/market-chart**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("symbol") !== "AAPL" || params.has("quotes")) return route.fallback();
+    const raw = yahooChart("AAPL", params.get("interval") || "1d");
+    Object.assign(raw.chart.result[0]!, { events: { dividends: { [exDate]: { date: exDate, amount: raw.chart.result[0]!.meta.regularMarketPrice / 20, currency: "USD" } } } });
+    await route.fulfill({ json: raw });
+  });
+  await page.goto("./?page=chart&symbol=AAPL&tf=1D");
+  const tag = page.getByTestId("dividend-view-tag");
+  await expect(tag).toBeVisible();
+  await expect(page.getByTestId("ohlc-header")).toContainText("C ");
+  await page.screenshot({ path: info.outputPath("us-restored.png") });
+  const box = page.getByRole("checkbox", { name: "還原股利（K 線與均線）" });
+  if (!(await box.isVisible())) await page.getByRole("button", { name: "管理指標", exact: true }).filter({ visible: true }).first().click();
+  await expect(box).toBeChecked();
+  await page.screenshot({ path: info.outputPath("us-panel.png") });
+  await box.uncheck();
+  await expect(tag).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId("ohlc-header")).toContainText("C ");
+  await expect(page.getByRole("group", { name: "除息與分割事件時間軸" }).getByRole("button")).toHaveCount(1);
+  await expect(tag).toHaveCount(0);
 });
 
 test("batch45 Taiwan ex-date exposes cash and stock distribution in the same marker", async ({ page }) => {

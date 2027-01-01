@@ -11,6 +11,12 @@ const ANNUAL_FORMS = new Set(['10-K', '20-F', '40-F']);
 const LEGACY_CIK = new Set(['1046179', '1045810', '789019', '19617', '937966']);
 const LEGACY_TW = new Set(['2454.TW', '2308.TW', '6488.TWO']);
 
+// Exact public issuer filing reviewed for each locally written Taiwan brief. Do not
+// accept an unrelated URL from a catalog or use an industry code as a description.
+const TW_ISSUER_FILINGS: Readonly<Record<string, string>> = {
+  '9933.TW': 'https://www.ctci.com/www/ctci2022/upload/page/PG1304-F1.pdf#page=107',
+};
+
 type JsonRecord = Record<string, unknown>;
 export interface CompanyBrief {
   category: string;
@@ -38,6 +44,11 @@ function parseBrief(raw: unknown, key: string, allowLegacy: boolean): CompanyBri
   if (!object(raw) || !shortText(raw.issuerName, 200) || !shortText(raw.category, 60)
       || !shortText(raw.summary, 180) || !day(raw.checkedAt)) return;
   const { category, summary } = raw;
+  if (raw.kind === 'tw-annual') {
+    if (!Object.hasOwn(TW_ISSUER_FILINGS, key) || raw.href !== TW_ISSUER_FILINGS[key]
+        || !shortText(raw.sourceLabel, 120)) return;
+    return { category, summary, source: { label: raw.sourceLabel, href: TW_ISSUER_FILINGS[key]! } };
+  }
   if (raw.kind === 'legacy') {
     if (!allowLegacy || !object(raw.source) || !shortText(raw.source.label, 120)
         || typeof raw.source.href !== 'string' || !https(raw.source.href)) return;
@@ -96,6 +107,7 @@ export function createCompanyBriefLoader(fetcher: typeof fetch = globalThis.fetc
     if (!index) return;
     const key = own(index.symbols, symbol);
     if (typeof key !== 'string' || !CIK.test(key)) {
+      if (Object.hasOwn(TW_ISSUER_FILINGS, symbol)) return parseBrief(own(index.taiwan, symbol), symbol, false);
       return LEGACY_TW.has(symbol) ? parseBrief(own(index.legacyTaiwan, symbol), symbol, true) : undefined;
     }
     // The small symbol directory switches to deterministic CIK-suffix shards once

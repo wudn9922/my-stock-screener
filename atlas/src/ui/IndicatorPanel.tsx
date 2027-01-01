@@ -258,7 +258,7 @@ export function IndicatorPanel({
             還原股利（K 線與均線）
           </label>
           <p id={dividendHelpId} className="muted small">
-            {dividends.count ? '只改這張圖的顯示，畫線會先隱藏；提醒與損益不變。'
+            {dividends.count ? '除息前的價格依股利比例調整，和富途的前復權相同，美股預設開啟。畫線會跟著 K 棒走；水平線與損益仍用實際價格。'
               : dividends.count === 0 ? '這檔沒有配息紀錄。'
               : dividends.login ? '登入後可用。'
               : dividends.count === null ? '目前無法取得配息資料。' : '讀取配息資料…'}

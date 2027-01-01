@@ -1,5 +1,7 @@
 import { HelpDisclosure } from './HelpDisclosure';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { restoresDividends, sitePreferences } from '../app/sitePreferences';
+import { getMarketProfile, isIndexSymbol } from '../market-data/MarketProfile';
 import type { AppStore } from '../app/AppStore';
 import { indicatorColors, type IndicatorInstance } from '../indicators/IndicatorRegistry';
 import type { Timeframe } from '../market-data/MarketDataProvider';
@@ -113,10 +115,10 @@ export function MaMetaLine({ data }: { data: MaRecommendationData }) {
 }
 
 /** Keep the price basis visible when users apply selector periods to the chart. */
-export function MaPriceBasisNote({ adjusted, kind = null }: { adjusted: boolean; kind?: ReturnType<typeof maInstrumentKind> }) {
+export function MaPriceBasisNote({ adjusted, restored = false, kind = null }: { adjusted: boolean; restored?: boolean; kind?: ReturnType<typeof maInstrumentKind> }) {
   if (kind) return <p className="ws-ma-reco-note ws-ma-reco-caution" role="note">選線規則與分數是用股票訂的，用在{kind}還沒有驗證，請搭配自己的判斷。</p>;
   return <p className="ws-ma-reco-status ws-ma-price-basis" role="note">
-    {adjusted ? '選線使用已還原股利價格；' : '選線資料未標示已還原股利；'}圖表均線使用拆股調整、未還原股利的價格，除息附近可能不同。套用的是 SMA 週期。
+    {adjusted ? '選線使用已還原股利價格；' : '選線資料未標示已還原股利；'}{restored ? adjusted ? '圖表均線也已還原股利。' : '圖表均線已還原股利，除息附近可能不同。' : '圖表均線使用拆股調整、未還原股利的價格，除息附近可能不同。'}套用的是 SMA 週期。
   </p>;
 }
 
@@ -269,6 +271,8 @@ function DailyMaRecommendation({
   const readOnly = useIndexMaReadOnly(symbol, '1D');
   const limitMessage = parameterLimitMessage(syncInfo?.kind ?? 'stock');
   const kind = maInstrumentKind(symbol);
+  const dividendChoice = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get).dividends;
+  const restored = !isIndexSymbol(symbol) && restoresDividends(getMarketProfile(symbol).market, dividendChoice);
   const overLimit = (adding: readonly number[]) => !!synced
     && new Set([...parameterChartPeriods(indicators, '1D', synced), ...adding]).size > MAX_PARAMETER_MAS;
   useEffect(() => {
@@ -320,7 +324,7 @@ function DailyMaRecommendation({
             : result.message}
       </p>
       {data && <MaMetaLine data={data} />}
-      {data && <MaPriceBasisNote adjusted={data.adjusted} kind={kind} />}
+      {data && <MaPriceBasisNote adjusted={data.adjusted} restored={restored} kind={kind} />}
       {data && syncInfo?.kind === 'index' && <p className="ws-ma-reco-status" role="note">{readOnly ? `${INDEX_READ_ONLY_MESSAGE}，這裡只供查看。` : '套用會改掉共用的指數均線，日報與提醒也用同一組。'}</p>}
       {savedStock && parameterMAs(savedStock).length > 0 && <p className="ws-ma-reco-status" data-testid="stock-ma-parameters">
         個股均線（所有清單共用）：{parameterMAs(savedStock).join(' / ')}{synced ? (syncIssue ? '（尚未同步）' : '（已同步）') : ''}

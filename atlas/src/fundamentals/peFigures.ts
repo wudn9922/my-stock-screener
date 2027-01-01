@@ -1,9 +1,20 @@
 import type { FinancialHistory } from './FinancialHistory';
 /** Shared valuation math, usable by browser pages and the Node watchlist collector. */
-import { describePe, getValuation, reconciledUsTtm, TTM_SIGN_CONFLICT, valuationProvider, type Valuation, type ValuationProvider } from './ValuationProvider';
+import { describePe, getValuation, reconciledUsTtm, TTM_SIGN_CONFLICT, valuationProvider, type Valuation, type ValuationProvider, type ProfitQuality } from './ValuationProvider';
 import { getMarketProfile } from '../market-data/MarketProfile';
 
+export function profitQualityText(quality: ProfitQuality) {
+  const label = quality.nonOp ? '含業外／一次性收益？' : '淨利率異常偏高';
+  const info = [
+    quality.nonOp && `近四季業外淨收益占稅前淨利 ${quality.nonOp.percent.toFixed(1)}%，其中 ${quality.nonOp.period} 業外淨收益最高。`,
+    quality.margin && `${quality.margin.period} 淨利率 ${quality.margin.percent.toFixed(1)}%，相較 ${quality.margin.baseYear} 全年 ${quality.margin.basePercent.toFixed(1)}% 達三倍以上。`,
+    '尚未證明是一次性收益，本益比未調整。',
+  ].filter(Boolean).join('');
+  return { label, info };
+}
+
 export interface PeFigures {
+  profitQuality?: ProfitQuality;
   /** Price / annual EPS. */
   pe: number | null;
   /** Price / TTM EPS (Taiwan: calculated financial EPS takes priority when supplied). */
@@ -76,6 +87,7 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
   return {
     pe: annual.pe,
     peTtm: ttm.pe,
+    ...(ttm.pe !== null && valuation.profitQuality ? { profitQuality: valuation.profitQuality } : {}),
     peLoss: annual.negativeEarnings,
     peTtmLoss: ttm.negativeEarnings,
     peTtmMissing: ttmMissing,

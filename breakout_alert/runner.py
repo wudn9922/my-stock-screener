@@ -197,7 +197,8 @@ def run_drawing_alerts(
     watchlist,
     quotes,
     due_decisions,
-    cash_reader=None
+    cash_reader=None,
+    dividend_steps=None
 ):
     # 獨立於均線提醒：任何例外只記錄，不中斷本次執行
     try:
@@ -205,7 +206,8 @@ def run_drawing_alerts(
 
         engine = drawing_alerts.DrawingAlertEngine(
             store=store,
-            notifier=notifier
+            notifier=notifier,
+            dividend_steps=dividend_steps
         )
         connect_cash_reader(engine, cash_reader)
 
@@ -544,7 +546,8 @@ def main():
                     drawing_watchlist,
                     quotes,
                     due_decisions,
-                    cash_reader=cash_reader
+                    cash_reader=cash_reader,
+                    dividend_steps=getattr(market_data_provider, "get_dividend_steps", None)
                 )
 
         result = delivery_result(ma_outcome, drawing_outcome)
