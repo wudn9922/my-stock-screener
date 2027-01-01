@@ -694,6 +694,16 @@ class DailyJobTests(unittest.TestCase):
 
 
 class UsGaapForeignTests(unittest.TestCase):
+    def test_quality_cap_preserves_partial_metadata_and_only_downgrades_good(self):
+        for grade in ({}, {"twQuarterlyRevenueReview": {"reason": "unconfirmed"}},
+                      {"level": "good"}, {"level": "limited", "issues": ["foreign-gaap"]},
+                      {"level": "good", "issues": ["short-history"]}):
+            with self.subTest(grade=grade):
+                self.assertEqual(fin.cap_basis_quality(dict(grade)), grade)
+        for issue in ("foreign-gaap", "eps-yahoo-only"):
+            grade = {"level": "good", "issues": [issue]}
+            self.assertEqual(fin.cap_basis_quality(grade), {"level": "partial", "issues": [issue]})
+
     """The US GAAP basis of sec_ifrs.py: a foreign filer's us-gaap facts, one currency, 20-F / 10-K and 6-K / 10-Q."""
 
     def setUp(self):

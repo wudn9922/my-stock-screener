@@ -1603,7 +1603,7 @@ def reconcile(annual, quarterly):
 
 def cap_basis_quality(grade):
     """Complete statement coverage does not verify issuer presentation or ADR EPS basis."""
-    if grade["level"] == "good" and {"foreign-gaap", "eps-yahoo-only"}.intersection(grade["issues"]):
+    if grade.get("level") == "good" and {"foreign-gaap", "eps-yahoo-only"}.intersection(grade.get("issues") or ()):
         grade["level"] = "partial"
     return grade
 
