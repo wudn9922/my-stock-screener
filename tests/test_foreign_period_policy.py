@@ -83,6 +83,21 @@ class PeriodTest(unittest.TestCase):
             out["quarterly"]["values"]["netIncome"][-1] = 5_434_000_000
             policy.protect(out)
             self.assertEqual(out["quarterly"]["values"]["netIncome"][-1], 5_432_000_000)
+            out["quality"]["revisions"].append(
+                {
+                    "kind": "restated",
+                    "period": "quarterly",
+                    "end": "2025-10-31",
+                    "field": "netIncome",
+                    "accn": ACC[6],
+                    "old": 5_432_000_000,
+                    "new": 5_425_000_000,
+                    "seen": "2027-03-15",
+                }
+            )
+            out["quarterly"]["values"]["netIncome"][-1] = 5_400_000_000
+            policy.protect(out)
+            self.assertEqual(out["quarterly"]["values"]["netIncome"][-1], 5_425_000_000)
 
     def test_known_interim_removal_transition_kept_domestic_untouched(self):
         years = [
@@ -207,6 +222,12 @@ class CurrencyTest(unittest.TestCase):
             row["val"] += 7
         for row in fields["ProfitLossAttributableToNoncontrollingInterests"]["units"]["USD"]:
             row["val"] = 7
+        migrated, why = money.rebuild(self.d, "0000835403", p, "USD", NOW)
+        self.assertIsNone(why)
+        self.assertEqual(
+            migrated["secConcepts"]["netIncome"], ["ProfitLossAttributableToOrdinaryEquityHoldersOfParentEntity"]
+        )
+        self.assertTrue(all("attributionCheck" in r for r in migrated["annual"]["secPeriodReceipt"]))
         self.assertEqual(len(money.observations(p, "USD", NOW.date())[0]), 5)
         for row in fields["ProfitLoss"]["units"]["USD"]:
             row["val"] += 1
@@ -223,3 +244,16 @@ class CurrencyTest(unittest.TestCase):
                 else:
                     entry["units"]["GBP"] = deepcopy(rows)
             self.assertIsNone(money.rebuild(self.d, "0000835403", p, "USD", NOW)[0])
+
+    def test_older_convenience_year_excluded_not_a_blocker_stale_year_fails(self):
+        for k in ("revenue", "netIncome"):
+            add(self.p, k, "2018-07-01", "2019-06-30", 333, ACC[4], "2019-08-10", "20-F")
+        migrated, why = money.rebuild(self.d, "0000835403", self.p, "USD", NOW)
+        self.assertIsNone(why)
+        self.assertNotIn("2019-06-30", migrated["annual"]["end"])
+        self.assertTrue(money.rebuild(self.d, "0000835403", self.p, "USD", NOW.replace(year=2029))[1])
+        self.assertIsNone(money.preserve_archived_currency(migrated, {**migrated, "earlier": []}))
+        older = deepcopy(migrated["earlier"][0])
+        older["annual"]["end"][0] = "2018-06-30"
+        keep = money.preserve_archived_currency(migrated, {**migrated, "earlier": [older]})
+        self.assertEqual(keep["earlier"][0]["annual"]["end"], ["2018-06-30", "2019-06-30", "2020-06-30", "2021-06-30"])

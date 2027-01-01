@@ -31,9 +31,10 @@ def receipt(cik, before, after):
     return NOTICES.get((str(cik).zfill(10), before, after))
 
 
-def observations(payload, unit, today):
+def observations(payload, unit, today, filed_since=""):
     """Rows keyed by filing and exact duration. Ambiguous dimension/unit/values are not accepted."""
     years, halves, instants = defaultdict(dict), defaultdict(dict), defaultdict(dict)
+    tags_used = defaultdict(set)
     # Diageo labels ordinary equity holders as the parent on the face of the
     # statement. Accept that alternative tag only when the complete filed profit
     # attribution bridge independently proves no other parent-class claim.
@@ -64,7 +65,7 @@ def observations(payload, unit, today):
                     or not (f := sec_ifrs._fact(p))
                     or not f.accn
                     or not fin.parse_day(f.filed)
-                    or not f.end.isoformat() <= f.filed <= today.isoformat()
+                    or not max(filed_since, f.end.isoformat()) <= f.filed <= today.isoformat()
                 ):
                     continue
                 days = (f.end - f.start).days + 1 if f.start else 0
@@ -76,16 +77,20 @@ def observations(payload, unit, today):
                     table = halves
                 else:
                     continue
-                group = table[f.end.isoformat(), f.accn, f.filed, f.start and f.start.isoformat()]
+                key = f.end.isoformat(), f.accn, f.filed, f.start and f.start.isoformat()
+                group = table[key]
+                tags_used[(*key, name)].add(tag)
                 n = abs(f.value) if name in sec_ifrs.OUTFLOW_FIELDS else f.value
                 group[name] = n if name not in group or group[name] == n else None
 
     def coherent(table, annual):
         eligible = defaultdict(list)
         for (end, accn, filed, start), row in table.items():
+            bridged = False
             if "netIncome" not in row and all(row.get(k) is not None for k in ("_ordinary", "_profit", "_minority")):
                 if row["_ordinary"] == row["_profit"] - row["_minority"]:
                     row = {**row, "netIncome": row["_ordinary"]}
+                    bridged = True
             if not all(row.get(k) is not None for k in ("revenue", "netIncome")):
                 continue
             # The fiscal basis was verified for this issuer; never interpret six
@@ -99,16 +104,21 @@ def observations(payload, unit, today):
                 for k, v in (row | instants.get((end, accn, filed, None), {})).items()
                 if v is not None and not k.startswith("_")
             }
-            eligible[end].append((filed, accn, start, group))
+            used = {}
+            for k in group:
+                slot = None if k in sec_ifrs.INSTANT_FIELDS else start
+                src = "_ordinary" if k == "netIncome" and bridged else k
+                used[k] = sorted(tags_used[end, accn, filed, slot, src])
+            eligible[end].append((filed, accn, start, group, used, bridged))
         result = []
         for end in sorted(eligible):
             options = sorted(eligible[end], key=lambda r: r[:2], reverse=True)
-            filed, accn, start, vals = options[0]
+            filed, accn, start, vals, used, bridged = options[0]
             # A later 20-F carries three income years but only two balance dates.
             # Use the richer single filing only if it reproduces every newer field.
-            for of, oa, os, ov in options[1:]:
+            for of, oa, os, ov, ou, ob in options[1:]:
                 if ov.keys() > vals.keys() and all(ov[k] == v for k, v in vals.items()):
-                    filed, accn, start, vals = of, oa, os, ov
+                    filed, accn, start, vals, used, bridged = of, oa, os, ov, ou, ob
             result.append(
                 fin.period(
                     end,
@@ -124,6 +134,14 @@ def observations(payload, unit, today):
                             "currency": unit,
                             "standard": "IFRS",
                             "scope": "consolidated, net income attributable to owners of parent",
+                            "concepts": used,
+                            **(
+                                {
+                                    "attributionCheck": "ordinary-holder profit equals filed ProfitLoss less filed minority profit"
+                                }
+                                if bridged
+                                else {}
+                            ),
                         },
                     },
                 )
@@ -144,10 +162,10 @@ def rebuild(doc, cik, facts, target, now):
     basis = foreign.presentation(facts)
     if not basis or basis[:2] != (sec_ifrs.IFRS_BASIS, target):
         return None, "latest-presentation-unconfirmed"
-    annual, halves = observations(facts, target, now.date())
+    first = permit[-1]
+    annual, halves = observations(facts, target, now.date(), first)
     # Comparative annuals rather than a one-period translated column. No join
     # of fields from separate filings; keep the complete prior series if any guard fails.
-    first = permit[-1]
     if (
         len(annual) < fin.CURRENCY_MIN_YEARS
         or not all(
@@ -155,7 +173,7 @@ def rebuild(doc, cik, facts, target, now):
         )
         or annual[-1]["end"] < max(doc["annual"]["end"], default="")
         or not halves
-        or not all(r["extra"]["secPeriodReceipt"]["filed"] >= first for r in annual)
+        or (now.date() - fin.parse_day(annual[-1]["end"])).days > fin.CURRENCY_MAX_ANNUAL_AGE
         or not any(r["end"] <= first for r in annual)
         or not any(k in annual[-1]["values"] for k in ("totalAssets", "operatingCashFlow", "equity"))
     ):
@@ -171,11 +189,15 @@ def rebuild(doc, cik, facts, target, now):
     previous = {
         k: deepcopy(doc[k]) for k in ("annual", "quarterly", "secConcepts", "quality", "semiannual") if k in doc
     }
-    out = foreign.assemble(doc, {"extras": {"annual": {}, "quarterly": {}}}, annual, [], doc["symbol"], now)
+    clean = deepcopy(doc)
+    clean["quality"]["issues"] = [
+        issue for issue in clean["quality"].get("issues", ()) if issue not in {"currency-changed", "foreign-currency"}
+    ]
+    out = foreign.assemble(clean, {"extras": {"annual": {}, "quarterly": {}}}, annual, [], doc["symbol"], now)
     out["currency"] = target
     out["source"] = sec_ifrs.SOURCE
     out["secConcepts"] = {
-        k: [tag for tag, role in CASH[k] if role == "primary"]
+        k: sorted({tag for a in annual for tag in a["extra"]["secPeriodReceipt"]["concepts"].get(k, ())})
         for k in MONEY_FIELDS
         if any(k in a["values"] for a in annual)
     }
@@ -254,7 +276,7 @@ def update_halves(doc, cik, facts, now):
         or not foreign.same_payload(facts, str(cik).zfill(10))
     ):
         return None
-    _, rows = observations(facts, "USD", now.date())
+    _, rows = observations(facts, "USD", now.date(), receipt(cik, "GBP", "USD")[-1])
     old = doc.get("semiannual") or {}
     if not rows or not set(old.get("end", ())) <= {r["end"] for r in rows}:
         return None
@@ -293,3 +315,40 @@ def update_halves(doc, cik, facts, now):
                     }
                 )
     return result
+
+
+def preserve_archived_currency(previous, update):
+    """A partial bulk packet must not delete the original GBP rows or per-share basis.
+    Preserve each archived date that preceded the active USD series; permit newly
+    documented older dates without allowing the older lane to relabel overlap.
+    """
+    if not update or previous.get("symbol") != "DEO" or not previous.get("currencyHistory"):
+        return update
+    old = (previous["currencyHistory"][-1] or {}).get("from")
+    if not old or previous.get("currency") == old:
+        return update
+    blocks = deepcopy(update.get("earlier") or [])
+    active = min(previous["annual"]["end"], default="")
+    for block in previous.get("earlier") or []:
+        if block.get("currency") != old:
+            continue
+        saved, extras = fin.read_section(block["annual"])
+        saved = [r for r in saved if r["end"] < active]
+        if not saved:
+            continue
+        candidate = next((b for b in blocks if (b["currency"], b["standard"]) == (old, block["standard"])), None)
+        if not candidate:
+            blocks.append(deepcopy(block))
+        else:
+            added, more = fin.read_section(candidate["annual"])
+            joined = {r["end"]: r for r in added + saved}
+            fiscal = {}
+            for section in (candidate["annual"], block["annual"]):
+                fiscal.update(zip(section["end"], section.get("fy", []), strict=False))
+            for r in joined.values():
+                r["fy"] = fiscal.get(r["end"]) or int(r["end"][:4])
+            candidate["annual"] = fin.write_section([joined[k] for k in sorted(joined)], more | extras, False)
+    blocks.sort(key=lambda b: max(b["annual"]["end"]), reverse=True)
+    if blocks == previous.get("earlier"):
+        return None
+    return {**update, "earlier": blocks}

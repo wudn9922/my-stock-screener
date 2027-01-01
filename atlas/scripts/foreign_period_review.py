@@ -258,6 +258,18 @@ INTERIMS = {
 }
 
 
+# A CIK can also underlie multiple separately traded securities.
+COVER_SYMBOLS = {
+    "0001809691": "HKD",
+    "0001537137": "SLI",
+    "0001420529": "AACG",
+    "0001681348": "VIVO",
+    "0001368519": "NOA",
+    "0001094517": "TM",
+    "0001022837": "SMFG",
+}
+
+
 def short_ends(doc):
     ends = sorted(doc.get("annual", {}).get("end", ()))
     return {d for a, b in zip(ends, ends[1:], strict=False) if 0 < fin.days_between(a, b) < 300 for d in (a, b)}
@@ -352,8 +364,9 @@ def review_annual(doc, cik, facts, now):
     result, removed, decisions = deepcopy(doc), set(), {}
     revs = result.setdefault("quality", {}).setdefault("revisions", [])
     for i, end in enumerate(section["end"]):
-        accn = INTERIMS.get((cik, end)) or (found.get(end) or (None,))[0]
-        transition = TRANSITIONS.get((cik, end))
+        cover_key = (cik, end) if COVER_SYMBOLS.get(cik) == doc.get("symbol") else ()
+        accn = INTERIMS.get(cover_key) or (found.get(end) or (None,))[0]
+        transition = TRANSITIONS.get(cover_key)
         if transition:
             start, source = transition
             proof = {
@@ -437,33 +450,35 @@ def protect(doc, previous=None):
         )
     # Currency receipts refer to a specific unit and period. Never restore the
     # GBP version over USD nor use an older Yahoo quote to overwrite reported USD.
+    protected = {}
     for r in q:
-        kind, period = r.get("kind"), r.get("period")
+        if r.get("kind") in (Q4_KIND, CURRENCY_KIND) and r.get("currency") == doc.get("currency"):
+            protected[(r["period"], r["end"], r["field"])] = r
+    for (period, end, field), base in protected.items():
         section = doc.get(period, {}) if period in ("annual", "quarterly", "semiannual") else {}
-        if (
-            kind in (Q4_KIND, CURRENCY_KIND)
-            and r.get("currency") == doc.get("currency")
-            and r["end"] in section.get("end", ())
-            and r["field"] in section.get("values", {})
-        ):
-            at = section["end"].index(r["end"])
-            field = r["field"]
-            current = section["values"][field][at]
-            # A *subsequent proved SEC correction* is not a stale vendor write.
-            if any(
-                o.get("end") == r["end"]
-                and o.get("field") == field
+        if end not in section.get("end", ()):
+            continue
+        value = base["new"]
+        # Walk subsequent authenticated revisions. If the vendor later resurrects
+        # either old value, the latest positive SEC evidence still wins.
+        for o in sorted(q, key=lambda v: v.get("seen") or ""):
+            if (
+                o is not base
+                and o.get("end") == end
                 and o.get("period") == period
+                and o.get("field") == field
                 and (o.get("kind") in fin.PROVEN_KINDS or o.get("kind") == "restated")
-                and o is not r
+                and (o.get("seen") or "") >= (base.get("seen") or "")
                 and o.get("accn")
-                and o.get("old") == r["new"]
-                and o.get("new") == current
-                for o in q
+                and o.get("old") == value
+                and o.get("currency", doc["currency"]) == doc["currency"]
             ):
-                continue
-            section["values"][field][at] = r["new"]
+                value = o.get("new")
+        if value is None and field not in section.get("values", {}):
+            continue
+        column = section.setdefault("values", {}).setdefault(field, [None] * len(section["end"]))
+        column[section["end"].index(end)] = value
     if previous and doc.get("currency") == previous.get("currency"):
-        for key in ("semiannual",):
+        for key in ("semiannual", "earlier"):
             if previous.get(key) and not doc.get(key):
                 doc[key] = deepcopy(previous[key])

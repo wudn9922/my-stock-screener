@@ -266,6 +266,12 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
 
     def store(key, updated, log, rebuilt=False, source="SEC"):
         document = documents[key]
+        if any(r.get("kind") in (period_review.Q4_KIND, period_review.CURRENCY_KIND) or
+               r.get("why") == "filed-interim-not-fiscal-year" for r in
+               (updated.get("quality") or {}).get("revisions", ())):
+            period_review.protect(updated, document)
+            if updated == document:
+                return
         write_atomic(str(out / f"{key}.json"), updated)
         print(f"{key}: {source} {log}")
         stats["updated"] += 1
@@ -383,7 +389,8 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             updated, years = older_years.extend(documents[key], key, tickers[key], facts, now)
             if updated:
                 store(key, updated, described(years))
-            updated = breaks.extend(documents[key], tickers[key], facts, now)
+            updated = presentation_periods.preserve_archived_currency(
+                documents[key], breaks.extend(documents[key], tickers[key], facts, now))
         except PAYLOAD_ERRORS as error:
             print(f"::warning::{key}: archive not read ({type(error).__name__}); file kept")
             updated = None
