@@ -146,6 +146,7 @@ RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
 ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
 PROVEN_KINDS = ("interest-review", "filed-revenue-scope", "tw-filed-revenue-quarter", "q4-recast-cycle", "filed-duplicate-period", "filed-fiscal-comparison", "filed-debt-total", "foreign-statement-attribution", "sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
+PROVEN_KINDS += ("domestic-filed-conflict",)
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -770,6 +771,8 @@ def keep_filed_loss_signs(document, seen, previous=None):
     if document:
         from interest_expense import protect as protect_interest
         protect_interest(document, previous)
+        from domestic_conflicts import protect as protect_domestic_conflicts
+        protect_domestic_conflicts(document, previous)
     return document
 
 
@@ -791,7 +794,7 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
         if item["end"] not in ends.get(frequency, ()) and item.get("kind") != ROW_KIND:
             continue
         identity = (item.get("kind"), frequency, item["end"], item.get("field"), item.get("new"))
-        if item.get("kind") in ("interest-review", "filed-revenue-scope", "filed-debt-total", "filed-duplicate-period", "filed-fiscal-comparison"):
+        if item.get("kind") in ("domestic-filed-conflict", "interest-review", "filed-revenue-scope", "filed-debt-total", "filed-duplicate-period", "filed-fiscal-comparison"):
             identity += (item.get("old"), item.get("accn"))
         if item.get("kind") in ("q4-filing-basis", "q4-recast-cycle"):
             identity += (item.get("old"), item.get("accn"), item.get("nineMonthAccn"), item.get("restatedAccn"))
@@ -1250,7 +1253,7 @@ def eps_inconsistent(values):
     return abs(eps - income / shares) / abs(eps) > EPS_TOLERANCE
 
 
-def fill_q4_eps(annual, quarterly):
+def fill_q4_eps(annual, quarterly, *, reject_dilution=False):
     """
     Fill the null Q4 EPS (epsBasic, epsDiluted) of SEC periods, in place, on the basis the periods hold now
     (after any split adjustment). Items are dicts with end, fy, fq, src, values and extra.
@@ -1268,6 +1271,7 @@ def fill_q4_eps(annual, quarterly):
     balance-sheet values of a Q4 are never changed.
     → [(end, field)] of the values filled.
     """
+    from domestic_conflicts import dilution_conflict
     years, quarters = {}, {}
     for item in annual:
         if item.get("src") == Q4_EPS_SOURCE:
@@ -1300,6 +1304,7 @@ def fill_q4_eps(annual, quarterly):
         income = item["values"].get("netIncome")
         if income is None:
             continue
+        proposals = {}
         for field in Q4_EPS_FIELDS:
             if item["values"].get(field) is not None:
                 continue
@@ -1319,7 +1324,12 @@ def fill_q4_eps(annual, quarterly):
             basis = bases[0]
             if abs(value - income / basis) > EPS_TOLERANCE * abs(value) + Q4_EPS_ROUNDING:
                 continue
-            item["values"][field] = clean_value(value)
+            proposals[field] = clean_value(value)
+        combined = {**item["values"], **proposals}
+        if reject_dilution and dilution_conflict(combined.get("epsDiluted"), combined.get("epsBasic")):
+            continue  # Reject only the new calculations. Directly filed sides are left untouched.
+        for field, value in proposals.items():
+            item["values"][field] = value
             item.setdefault("extra", {})[DERIVED_COLUMN] = 1
             filled.append((item["end"], field))
     return filled
@@ -1359,7 +1369,8 @@ def repair_q4_document(document):
                     if cell:
                         item["extra"][column] = cell
         sections[name] = (block, items)
-    filled = fill_q4_eps(sections["annual"][1], sections["quarterly"][1])
+    filled = fill_q4_eps(sections["annual"][1], sections["quarterly"][1],
+                         reject_dilution=document.get("market") == "US" and document.get("foreignReporter") is False)
     if not filled:
         return []
     for name, (block, items) in sections.items():
