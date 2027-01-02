@@ -63,3 +63,42 @@ class MonitorDownloads(TestCase):
         with patch.object(data.yf, "download", return_value=batch):
             frames = self.provider.get_daily_frames(configs, "TW")
         self.assertEqual([frames[t]["Close"].iloc[0] for t in tickers], [10, 20])
+
+
+class MonitorHistoryIsolation(TestCase):
+    def test_session_cutoff_matches_scalar_dates(self):
+        day = pd.Timestamp("2026-11-02").date()
+        for market, index in [
+            ("TW", pd.to_datetime(["2026-11-01 15:59Z", "2026-11-01 16:00Z", None])),
+            ("US", pd.to_datetime(["2026-11-02 04:59Z", "2026-11-02 05:00Z", None])),
+            ("US", pd.to_datetime(["2026-10-30", "2026-10-30", "2026-11-02", None])),
+            ("TW", pd.Index(["2026-10-30", "not a date", "2026-11-02"])),
+        ]:
+            with self.subTest(market=market, index=index):
+                bars = pd.DataFrame({"Close": range(10, 10 + len(index))}, index=index)
+                positions = []
+                for i, stamp in enumerate(index):
+                    try:
+                        local = data.get_timestamp_local_date(stamp, market)
+                    except ValueError:
+                        continue
+                    if local and local < day:
+                        positions.append(i)
+                self.assertIn(0, positions)
+                pd.testing.assert_series_equal(
+                    data.clean_daily_close_series(bars, market, day),
+                    bars["Close"].iloc[positions],
+                )
+
+    def test_symbol_edits_leave_source_unchanged_for_both_column_orders_and_flat(self):
+        for columns in (
+            pd.MultiIndex.from_product([["Close"], ["A", "B"]]),
+            pd.MultiIndex.from_product([["A", "B"], ["Close"]]),
+            pd.Index(["Close", "Volume"]),
+        ):
+            batch = pd.DataFrame([[13, 17]], columns=columns)
+            saved = batch.copy()
+            selected = data.extract_yfinance_ticker(batch, "A")
+            self.assertEqual(selected["Close"].iloc[0], 13)
+            selected.iloc[0, 0] = 99
+            pd.testing.assert_frame_equal(batch, saved)

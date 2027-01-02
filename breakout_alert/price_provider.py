@@ -218,13 +218,15 @@ def extract_yfinance_ticker(
     ):
         return pd.DataFrame()
 
-    df = downloaded_data.copy()
+    # Slice first, then isolate just this symbol instead of copying the
+    # entire market batch once per ticker. Flat/fallback frames still own data.
+    df = downloaded_data
 
     if not isinstance(
         df.columns,
         pd.MultiIndex
     ):
-        return df
+        return df.copy()
 
     ticker = str(ticker)
 
@@ -252,6 +254,7 @@ def extract_yfinance_ticker(
             axis=1
         ).copy()
 
+    df = df.copy()
     price_fields = {
         "Open",
         "High",

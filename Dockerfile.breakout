@@ -1,19 +1,28 @@
-﻿FROM python:3.12-slim
+FROM python:3.12-slim AS packages
+WORKDIR /build
+COPY requirements.txt ./
+COPY breakout_alert/requirements.txt breakout_alert/
+# Keep compiled imports for cold starts. With identical wheels, normalize the
+# bytecode and file times so a code-only release can reuse the dependency layer.
+RUN python -m venv --without-pip /opt/monitor \
+    && SOURCE_DATE_EPOCH=1 PYTHONHASHSEED=0 python -m pip --python /opt/monitor install \
+        --no-cache-dir -r breakout_alert/requirements.txt \
+    && python -m pip --python /opt/monitor check \
+    && find /opt/monitor -exec touch -h -d @1 {} +
 
+FROM python:3.12-slim
+ENV PATH="/opt/monitor/bin:$PATH"
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
-ENV PIP_NO_CACHE_DIR=1
 ENV PORT=8080
 
 WORKDIR /app
-
-COPY requirements.txt /app/requirements.txt
-
-RUN python -m pip install --upgrade pip \
-    && python -m pip install \
-        -r /app/requirements.txt
-
+COPY --from=packages /opt/monitor /opt/monitor
 COPY breakout_alert /app/breakout_alert
+
+# Check the real entry point and lazy volume client before publishing.
+RUN gunicorn --check-config breakout_alert.app:app \
+    && python -c "from curl_cffi import requests; from breakout_alert.app import app; assert app.test_client().get('/health').status_code == 200"
 
 CMD exec gunicorn \
     --bind 0.0.0.0:${PORT} \

@@ -1,0 +1,10 @@
+# Cloud Run only. Keep shared bounds in the repository constraints.
+-c ../requirements.txt
+flask
+gunicorn
+requests
+pandas
+yfinance
+curl-cffi
+exchange-calendars
+tzdata
