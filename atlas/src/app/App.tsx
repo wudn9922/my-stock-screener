@@ -69,6 +69,7 @@ import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
 import {
   type Quote,
   type BarResult,
+  type Bar,
   type MarketDataProvider,
   type Timeframe,
 } from '../market-data/MarketDataProvider';
@@ -103,7 +104,8 @@ import { BacktestPanel } from '../ui/BacktestPanel';
 import { AlertPanel } from '../ui/AlertPanel';
 import { PanelBoundary } from '../ui/PanelBoundary';
 import { closedBars } from '../market-data/MarketDataProvider';
-import { evaluateAlerts } from '../alerts/AlertEngine';
+import { readDecisionDividends, type DividendReceipt } from '../market-data/usDecisionDividends';
+import { evaluateAlerts, usAlertDecisionBars } from '../alerts/AlertEngine';
 import type { StrategyResult } from '../strategy';
 import { errorLog, reportError } from '../errors/UserErrors';
 import { PUBLIC_BASE, SCREENER_HOSTING, STATIC_HOSTING } from './HostingMode';
@@ -313,7 +315,8 @@ export function App({
     [pe, setPe] = useState<{ symbol: string; price: number | null; day: string | null; figures: PeFigures } | null>(null),
     [quotes, setQuotes] = useState<Record<string, Quote>>({}),
     [eventsStatus, setEventsStatus] = useState('公司事件：模擬資料不提供'),
-    [dividends, setDividends] = useState<{ symbol: string; count: number | null; login?: boolean } | null>(null),
+    [dividends, setDividends] = useState<{ symbol: string; count: number | null; login?: boolean; context?: string; receipt?: DividendReceipt } | null>(null),
+    [alertDaily, setAlertDaily] = useState<{ context: string; bars: readonly Bar[] } | null>(null),
     [sheet, setSheet] = useState<DockTab | null>(null),
     [watchlistDock, setWatchlistDock] = useState(false),
     [help, setHelp] = useState(false),
@@ -388,8 +391,8 @@ export function App({
         const events = await provider.getCorporateEvents(symbol, undefined, abort.signal).catch(() => null);
         if (!abort.signal.aborted && events?.status === 'available') {
           engine.current?.setCorporateEvents(events.events);
-          setDividends({ symbol, count: dividendCount(events.events) });
-        }
+          setDividends({ symbol, count: dividendCount(events.events), context: chartContext, receipt: { symbol, result: events } });
+        } else if (!abort.signal.aborted) setDividends({ symbol, count: null });
       }
     } catch (error) {
       if (!abort.signal.aborted && isTurnoverIndex(symbol) && liveState.current.result?.realtime?.kind.startsWith('fugle')) {
@@ -409,7 +412,7 @@ export function App({
   const market = getMarketProfile(symbol);
   const asset = worldAssetFor(symbol);
   const isIndex = isIndexSymbol(symbol);
-  // Display only: saved bars, alerts, cost and profit keep the traded prices.
+  // The display choice never changes saved bars, raw-price alerts or the portfolio book.
   const canRestoreDividends = !isIndex && !asset && providerId !== 'demo';
   const dividendChoice = useSyncExternalStore(sitePreferences.subscribe, sitePreferences.get).dividends;
   const dividendView = canRestoreDividends && restoresDividends(market.market, dividendChoice);
@@ -706,7 +709,7 @@ export function App({
                 : '公司事件：此資料來源不提供',
             );
             if (events.status === 'available') chart.setCorporateEvents(events.events);
-            setDividends({ symbol, count: events.status === 'available' ? dividendCount(events.events) : null });
+            setDividends({ symbol, count: events.status === 'available' ? dividendCount(events.events) : null, context: chartContext, receipt: { symbol, result: events } });
           })
           .catch((error: unknown) => {
             if (!live) return;
@@ -743,18 +746,23 @@ export function App({
     };
   }, [symbolReady, symbol, tf, providerId, reloadToken, loadHistory, chartContext, tpexAccess]);
   const hasSeries = !!currentSeries;
+  const usMa = canRestoreDividends && market.market === 'US' && state.app.alerts.some(a =>
+    a.symbol === symbol && a.timeframe === tf && a.enabled && !a.invalidReason && a.kind === 'ma');
   useEffect(() => {
     const chart = engine.current;
     if (!chart || !hasSeries) return;
     chart.setDividendView(dividendView);
-    if (!dividendView || (tf !== '1W' && tf !== '1M')) return;
+    if ((!dividendView && !usMa) || (tf !== '1W' && tf !== '1M')) return;
     // A week or month with an ex-date needs its days to split the prices before and after it.
     const abort = new AbortController();
     void providers[providerId].getBars(symbol, '1D', undefined, abort.signal)
-      .then(daily => { if (!abort.signal.aborted && engine.current === chart) chart.setDividendView(true, daily.bars); })
-      .catch(() => undefined);
+      .then(daily => {
+        if (abort.signal.aborted || engine.current !== chart) return;
+        if (dividendView) chart.setDividendView(true, daily.bars);
+        if (usMa) setAlertDaily(daily.priceBasis === 'split-adjusted' ? { context: chartContext, bars: daily.bars } : null);
+      }).catch(() => { if (!abort.signal.aborted && usMa) setAlertDaily(null); });
     return () => abort.abort();
-  }, [dividendView, hasSeries, symbol, tf, providerId, sourceLabel]);
+  }, [dividendView, hasSeries, symbol, tf, providerId, sourceLabel, usMa, chartContext]);
   // Header quote (daily change, independent of the chart interval) and P/E.
   useEffect(() => {
     if (!symbolReady) return;
@@ -1511,6 +1519,20 @@ export function App({
       return () => abort.abort();
     });
   }, [state.ready, watchlistKey, visibleWatchlistKey, providerId]);
+  useEffect(() => {
+    if (!usMa) return;
+    const abort = new AbortController();
+    const id = window.setInterval(async () => {
+      if (document.hidden) return;
+      const receipt = await readDecisionDividends(providers[providerId], symbol, abort.signal);
+      if (abort.signal.aborted) return;
+      if (receipt?.result.status === 'available') {
+        engine.current?.setCorporateEvents(receipt.result.events);
+        setDividends({ symbol, context: chartContext, count: dividendCount(receipt.result.events), receipt });
+      } else setDividends({ symbol, count: null });
+    }, 300_000);
+    return () => { abort.abort(); window.clearInterval(id); };
+  }, [usMa, symbol, providerId, chartContext]);
   const evaluateCurrentAlerts = useCallback(
     (data: BarResult, initialize = false) => {
       const app = store.getSnapshot().app;
@@ -1525,6 +1547,8 @@ export function App({
           closedBars(data, tf, data.asOf ?? Date.now() / 1000),
           current.drawings,
           initialize,
+          usMa ? usAlertDecisionBars(symbol, data, tf, dividends?.context === chartContext ? dividends.receipt : null,
+            Date.now(), alertDaily?.context === chartContext ? alertDaily.bars : null) : undefined,
         );
         const updates = new Map(evaluated.definitions.map((a) => [a.id, a]));
         const alerts = store.getSnapshot().app.alerts.map((a) => updates.get(a.id) ?? a);
@@ -1535,14 +1559,14 @@ export function App({
         setNotice(reportError('strategy', e));
       }
     },
-    [activeDrawings, symbol, tf, providerId],
+    [activeDrawings, symbol, tf, providerId, usMa, dividends, chartContext, alertDaily],
   );
   useEffect(() => {
-    if (!result) return;
-    const key = `${symbol}:${tf}:${providerId}`;
+    if (!result || !currentSeries) return;
+    const key = chartContext;
     evaluateCurrentAlerts(result, alertSession.current !== key);
     alertSession.current = key;
-  }, [result, symbol, tf, providerId, state.app.alerts, s.drawings, evaluateCurrentAlerts]);
+  }, [result, currentSeries, chartContext, state.app.alerts, s.drawings, evaluateCurrentAlerts]);
   useEffect(() => {
     let live = true,
       pending = false;
@@ -1561,7 +1585,13 @@ export function App({
       void providers[providerId]
         .getBars(symbol, tf, undefined, abort.signal)
         .then((data) => {
-          if (live) evaluateCurrentAlerts(data);
+          if (!live) return;
+          // Match the chart's extended weekly/monthly history, including its EMA seed.
+          const chart = liveState.current.result;
+          if (usMa && chart?.archive && data.archive && chart.priceBasis === data.priceBasis &&
+            (chart.archive.status === 'split') === (data.archive.status === 'split') && data.bars.length)
+            evaluateCurrentAlerts({ ...data, bars: [...chart.bars.filter(b => b.time < data.bars[0]!.time), ...data.bars] });
+          else evaluateCurrentAlerts(data);
         })
         .catch((error) => {
           if (live && !abort.signal.aborted && !isMarketLoginRequired(error)) reportError('market', error);
@@ -1575,7 +1605,7 @@ export function App({
       abort.abort();
       clearInterval(timer);
     };
-  }, [symbol, tf, providerId, evaluateCurrentAlerts]);
+  }, [symbol, tf, providerId, evaluateCurrentAlerts, usMa]);
   const drawingControls =
     selectedDrawing && tool === 'select' ? (
       <>

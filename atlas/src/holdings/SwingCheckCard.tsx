@@ -1,5 +1,6 @@
+import { readDecisionDividends, usesUsDecisionDividends, type DividendReceipt } from '../market-data/usDecisionDividends';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getDailyBarResult } from '../app/dataSources';
+import { getDailyBarResult, marketProvider } from '../app/dataSources';
 import { LIVE_INTERVAL_MS } from '../market-data/LiveQuotes';
 import type { BarResult } from '../market-data/MarketDataProvider';
 import { marketCalendar } from '../market-data/MarketCalendar';
@@ -38,6 +39,24 @@ function useSwingBars(symbols: string, open: boolean) {
     return () => { active = false; window.clearInterval(id); };
   }, [open, hasTw]);
   const list = useMemo(() => symbols ? symbols.split(',') : [], [symbols]);
+  const [usReceipts, setUsReceipts] = useState<Record<string, DividendReceipt | null>>({});
+  const usSymbols = list.filter(usesUsDecisionDividends).join(',');
+  // A daily bar may not change on ex-date until the close. Refresh the provider's
+  // own cached corporate-event receipt independently while the card is open.
+  const interval = nowMs === null ? null : Math.floor(nowMs / 300_000);
+  useEffect(() => {
+    if (!open || !usSymbols || interval === null) return;
+    const abort = new AbortController(), pending = usSymbols.split(',');
+    const read = async () => {
+      while (pending.length && !abort.signal.aborted) {
+        const symbol = pending.shift()!;
+        const receipt = await readDecisionDividends(marketProvider(), symbol, abort.signal);
+        if (!abort.signal.aborted) setUsReceipts(previous => ({ ...previous, [symbol]: receipt }));
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(MAX_LOADING, pending.length) }, read));
+    return () => abort.abort();
+  }, [open, usSymbols, interval]);
   // Read again once a session finishes.
   const sessions = nowMs === null ? null : list.map(symbol => latestCompletedSession(symbol, nowMs)?.day ?? '').join(',');
   // A new run waits for the few reads the previous one still has in flight, so the limit always holds.
@@ -58,8 +77,8 @@ function useSwingBars(symbols: string, open: boolean) {
     const result = book[symbol];
     if (cash === undefined && /^\d{4,6}[A-Z]?\.(?:TW|TWO)$/.test(symbol)) return [];
     return result === undefined ? [] : [[symbol, swingLevels(symbol, result, latestCompletedSession(symbol, nowMs), nowMs,
-      taiwanStocks.has(symbol) ? 'tw-stock' : 'unverified', cashTimeline(cash ?? null, symbol))] as const];
-  })), [list, book, nowMs, taiwanStocks, cash]);
+      taiwanStocks.has(symbol) ? 'tw-stock' : 'unverified', cashTimeline(cash ?? null, symbol), usReceipts[symbol])] as const];
+  })), [list, book, nowMs, taiwanStocks, cash, usReceipts]);
 }
 
 export function SwingCheckCard({ rows }: { rows: readonly SwingRow[] }) {

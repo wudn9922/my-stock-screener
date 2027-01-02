@@ -13,8 +13,9 @@ const bars = (patch: Record<number, Partial<Bar>> = {}, count = 40): Bar[] => Ar
 const result = (rows: Bar[], extra: Partial<BarResult> = {}): BarResult => ({
   bars: rows, source: 'test', session: 'regular', delayed: true, adjusted: true, priceBasis: 'split-adjusted', asOf: now / 1000, ...extra,
 });
+const usNoCash = { symbol: 'AAPL', result: { status: 'available' as const, events: [], source: 'test', asOf: now / 1000 } };
 const levelsOf = (rows: Bar[], extra: Partial<BarResult> = {}, session: typeof completed | null = completed) =>
-  swingLevels('AAPL', result(rows, extra), session, now, 'unverified');
+  swingLevels('AAPL', result(rows, extra), session, now, 'unverified', undefined, usNoCash);
 const holding = (averageCost: string, quantity = '10'): Holding => ({ id: 'h', accountId: 'a', symbol: 'AAPL', market: 'US', quantity, averageCost,
   costCurrency: 'USD', source: 'import', updatedAt: '2026-10-01T00:00:00.000Z' });
 const quote = (price: string, asOf = '2026-10-08'): HoldingQuote => ({ price, previous: null, asOf, source: 'test' });
@@ -72,7 +73,7 @@ describe('swing levels', () => {
   });
   it('replays once while the bars and the completed session are unchanged', () => {
     const spy = vi.spyOn(automatic, 'stopLevels'), data = result(bars());
-    const run = (nowMs: number) => swingLevels('AAPL', data, completed, nowMs, 'unverified');
+    const run = (nowMs: number) => swingLevels('AAPL', data, completed, nowMs, 'unverified', undefined, usNoCash);
     const first = run(now), calls = spy.mock.calls.length;
     expect(calls).toBeGreaterThan(0);
     expect(run(now + 60_000)).toEqual(first);
