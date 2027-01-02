@@ -50,7 +50,48 @@ def certified(doc, idx, end, today):
         if {p["val"] for p in matched} != {v}:
             return None
         p = min(matched, key=lambda p: (p["filed"], p["accn"]))
-        evidence.append(dict(end=d, ratio=v, accn=p["accn"], filed=p["filed"]))
+        evidence.append({"end": d, "ratio": v, "accn": p["accn"], "filed": p["filed"]})
+    return evidence
+
+
+def for_printed_pair(doc, idx, end, today):
+    """Filed original/adjacent income + EPS must corroborate these saved effective ratios.
+    Never override a contrary split record or translate a future/ambiguous event."""
+    ev = saved_events(doc, end)
+    if not ev or (doc.get("split") or {}).get("adjusted") is not True or ev[-1][0] > today:
+        return None
+    facts = ((idx.gaap.get(RATIO) or {}).get("units") or {}).get("pure", ())
+    # Companyfacts can label a split by the record/approval date rather than the market
+    # effective date (AMZN 2022-05-27 vs 2022-06-06). A unique same-ratio observation
+    # within two weeks corroborates the saved event, but never permits a filing after
+    # either date to be converted as though it were still on the old basis.
+    corroborated = {d: set() for d, _ in ev}
+    for row in facts:
+        if not (
+            isinstance(row, dict)
+            and day(row.get("end"))
+            and end < row["end"] <= today
+            and day(row.get("filed"))
+            and row["end"] <= row["filed"] <= today
+            and row.get("form") in ("10-Q", "10-K", "10-Q/A", "10-K/A")
+            and row.get("start") in (None, row["end"])
+            and not any(row.get(k) for k in ("dimensions", "segment", "dimh", "axis", "coreg"))
+            and row.get("val") != 1
+        ):
+            continue
+        candidates = [d for d, v in ev if abs((day(d) - day(row["end"])).days) <= 14]
+        if len(candidates) != 1 or dict(ev)[candidates[0]] != row.get("val"):
+            return None
+        corroborated[candidates[0]].add(row["end"])
+    if any(len(dates) > 1 for dates in corroborated.values()):
+        return None
+    evidence = []
+    for d, v in ev:
+        item = {"end": d, "ratio": v, "source": "split.events"}
+        if corroborated[d]:
+            item["reportedEnd"] = min(corroborated[d])
+            item["basisBefore"] = min(d, item["reportedEnd"])
+        evidence.append(item)
     return evidence
 
 
@@ -64,17 +105,17 @@ def translated(value, field, evidence, *, raw=False):
     return int(ans) if ans == ans.to_integral_value() else float(ans)
 
 
-def companion(doc, idx, field, i, peer, evidence):
+def companion(doc, idx, field, i, peer, evidence, period="quarterly"):
     """An exact independent line establishes that the saved row indeed uses that split basis."""
-    q = doc["quarterly"]
-    fq = q["fq"][i]
+    q = doc[period]
+    fq = 4 if period == "annual" else q["fq"][i]
     others = ("dilutedShares",) if field in EPS else ("epsDiluted",)
     for other in others:
         value = cell(q["values"], other, i)
         if not number(value) or value == 0:
             continue
         for tag in idx.tagmap[other]:
-            p = idx.own(tag, peer["end"], fq)
+            p = idx.own(tag, peer["end"], fq, 4 if period == "annual" else 1)
             if p and p["accn"] == peer["accn"] and translated(p["val"], other, evidence) == value:
                 return True
     return False
