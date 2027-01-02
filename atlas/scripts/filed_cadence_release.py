@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 import build_financials as fin
+import filed_interim_evidence as interim
 import foreign_half_years as halves
 import foreign_statements as foreign
 import sec_ifrs
@@ -61,7 +62,7 @@ def packet(body, cik, accn, filed):
             and not fin.parse_day(start)
         ):
             continue
-        point = dict(end=end, accn=accn, filed=filed, form="6-K", val=v)
+        point = {"end": end, "accn": accn, "filed": filed, "form": "6-K", "val": v}
         if start:
             point["start"] = start
         out.setdefault(b.taxonomy, {}).setdefault(name.split(":")[1], {"units": {}})[
@@ -154,6 +155,217 @@ def annual_only(doc, ledger, annual_forms, forms, now):
     return result
 
 
+def due_interim(doc, today, returning):
+    """Before the first verified filing, focus on a real earnings gap. Afterwards look
+    again when the next period can have ended. A balance-only row is not later earnings."""
+    from datetime import timedelta
+
+    for name, cadence_days in (("quarterly", 75), ("halfYear", 165)):
+        secn = doc.get(name) or {}
+        cutoff = (
+            today - timedelta(days=cadence_days if returning else 225)
+        ).isoformat()
+        if any(
+            end >= cutoff
+            and any(
+                i < len(col) and col[i] is not None
+                for fld, col in secn.get("values", {}).items()
+                if fld in ("netIncome", "operatingIncome")
+            )
+            for i, end in enumerate(secn.get("end", ()))
+        ):
+            return False
+    return True
+
+
+def issuer_candidates(raw, annual, today, state):
+    """Discover documents in the filing windows, not just the largest filing.
+
+    Rank complete filing days together. After a statutory table is found, visit
+    the same reporting window in the previous year first. FY ends come only from
+    filed annual reports; e.g. a June-year issuer's half-year ends in December.
+    Quarter windows are still checked for genuine quarterly earnings.
+    """
+    from collections import defaultdict
+    from datetime import date, timedelta
+
+    import fill_foreign_release_quarters as lane
+
+    first = today - timedelta(days=3 * 366 + 120)
+    windows = set()
+    for end in annual:
+        d = fin.parse_day(end)
+        if d is None:
+            continue
+        for offset in (-9, -6, -3, 3, 6, 9):
+            probe = lane.announced.quarter_end(d, offset)
+            if first <= probe <= today:
+                windows.add((probe, abs(offset) == 6))
+    days = defaultdict(list)
+    for day, acc, size in raw:
+        d = fin.parse_day(day)
+        if (
+            d
+            and d <= today
+            and halves.ACC.fullmatch(acc)
+            and any(
+                lane.FILED_DAYS[0] <= (d - end).days <= lane.FILED_DAYS[1]
+                for end, _ in windows
+            )
+        ):
+            days[d].append((day, acc, size))
+    discovered = {
+        date.fromisoformat(c["filed"])
+        for c in state.get("cells", [])
+        if c["field"] in interim.INCOME
+    }
+
+    def priority(d):
+        gap = min((abs((p - d).days - 365) for p in discovered), default=999)
+        is_half = any(
+            half and lane.FILED_DAYS[0] <= (d - end).days <= lane.FILED_DAYS[1]
+            for end, half in windows
+        )
+        return (
+            gap > 9,
+            gap if gap <= 9 else 0,
+            not is_half,
+            -max(x[2] for x in days[d]),
+            -d.toordinal(),
+        )
+
+    for day in sorted(days, key=priority):
+        # Siblings on the same filing date are all candidates, not just a winner.
+        yield from sorted(days[day], key=lambda row: (-row[2], row[1]))
+
+
+def preserves_values(before, after):
+    """The 6-K append lane never relocates, clears or overwrites a saved number."""
+    for name in ("annual", "quarterly", "semiannual", "halfYear"):
+        old, new = before.get(name) or {}, after.get(name) or {}
+        where = {end: i for i, end in enumerate(new.get("end", []))}
+        for i, end in enumerate(old.get("end", [])):
+            for field, column in old.get("values", {}).items():
+                if column[i] is not None and (
+                    end not in where
+                    or field not in new.get("values", {})
+                    or new["values"][field][where[end]] != column[i]
+                ):
+                    return False
+    return True
+
+
+def review_issuer(sec, cik, raw, doc, annual, asof, previous, *, archive=None):
+    """Production and offline entry point. Not a second HTTP budget.
+
+    Retain only compact evidence and cursor (no HTML). A timeout during a
+    document never marks it read. An unread filing or 404 is not proof of absence.
+    """
+    import re
+    from datetime import timedelta
+
+    import fill_foreign_release_quarters as lane
+
+    since = (asof - timedelta(days=3 * 366 + 120)).isoformat()
+    identity = [
+        2,  # A cursor from a different discovery/proof policy is not reusable.
+        str(int(cik)),
+        doc.get("currency"),
+        (foreign.basis_of(doc).taxonomy if foreign.basis_of(doc) else None),
+    ]
+    previous = previous if previous.get("identity") == identity else {}
+    state = {
+        "identity": identity,
+        "done": {k: v for k, v in previous.get("done", {}).items() if v >= since},
+        "cells": [c for c in previous.get("cells", []) if c["filed"] >= since],
+        "unread": dict(previous.get("unread", {})),
+    }
+    pending = dict(previous.get("pending", {}))
+    # 404s re-enter discovery on a later sweep; don't retry the same unavailable
+    # attachment every time we resume the next day.
+    if (
+        previous.get("complete")
+        and previous.get("checkedOn", "") < (asof - timedelta(days=29)).isoformat()
+    ):
+        for acc in state["unread"]:
+            state["done"].pop(acc, None)
+        state["unread"].clear()
+    for acc in list(state["unread"]):
+        if acc not in state["done"] and acc not in pending:
+            del state["unread"][acc]
+    partial = False
+    try:
+        for filed, acc, _ in issuer_candidates(raw, annual, asof, state):
+            if acc in state["done"]:
+                continue
+            prefix = f"/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}/"
+            if acc not in pending:
+                page = sec.get_text("https://www.sec.gov" + prefix + acc + "-index.htm")
+                if not page:
+                    state["unread"][acc] = "directory-unavailable"
+                pending[acc] = list(
+                    dict.fromkeys(
+                        path
+                        for path, _ in lane.filing_documents(
+                            page, interim_statement=True
+                        )
+                        if re.fullmatch(
+                            re.escape(prefix) + r"[\w.-]+\.html?", path, re.IGNORECASE
+                        )
+                    )
+                )
+            while pending[acc]:
+                path = pending[acc][0]
+                body = sec.get_text("https://www.sec.gov" + path)
+                if body:
+                    name = path.rsplit("/", 1)[1]
+                    cells = interim.packet(body, acc, name, filed, doc)
+                    if p := packet(body, cik, acc, filed):
+                        # A bare inline USD/shares amount does not identify
+                        # ordinary versus ADS; XBRL is only corroboration of
+                        # the same period/field, never a shortcut to publication.
+                        cells.extend(
+                            interim.tagged_cells(body, cik, acc, name, filed, doc, p)
+                        )
+                    # Retry of one unavailable sibling can revisit already read
+                    # exhibits. Replace their cache entries, never grow duplicates.
+                    state["cells"] = [
+                        c
+                        for c in state["cells"]
+                        if (c["accession"], c["file"]) != (acc, name)
+                    ]
+                    state["cells"].extend(cells)
+                else:
+                    state["unread"][acc] = "one-or-more-originals-unavailable"
+                pending[acc].pop(0)
+            del pending[acc]
+            state["done"][acc] = filed
+    except lane.releases.OutOfBudget:
+        partial = True
+    state["pending"] = pending
+    state["complete"] = not partial
+    state["checkedOn"] = asof.isoformat()
+    # Don't project a partially read same-day sibling or miss contrary evidence
+    # from subsequent attachments simply because the current request budget ends.
+    projected, reasons = (
+        (None, {"pending-filing-discovery": 1})
+        if partial
+        else interim.project(doc, state["cells"], annual, asof.isoformat())
+    )
+    state["tableReasons"] = reasons
+    state["reason"] = (
+        "originals-not-fully-read-budget"
+        if partial
+        else "verified-statutory-interim"
+        if projected
+        else "no-additional-proved-statutory-cell"
+    )
+    state["provenInterim"] = bool(projected) or bool(previous.get("provenInterim"))
+    if projected is not None and not preserves_values(doc, projected):
+        raise ValueError("statutory interim append would change a prior value")
+    return projected, state
+
+
 def review_spare(sec, report, out, ledger, save, now, *, archive=None):
     """One issuer from the remaining time/request budget of the existing 6-K job.
     No separate timer, client, network Companyfacts lookup or workflow.
@@ -173,30 +385,57 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
     )
     tickers = tickers.get("tickerMap") or {}
     state = ledger.setdefault("filedHalfYears", {})
+    caps = lane.market_caps(report)
     candidates = []
     for key, info in (
         meta.get(fin.FOREIGN_COVERAGE_KEY, {}).get("files") or {}
     ).items():
-        if (
-            info.get("state") == "person"
-            or info.get("freq") == "quarterly"
-            or not tickers.get(key)
-        ):
+        if info.get("state") == "person" or not tickers.get(key):
             continue
         checked = state.get(key, {}).get("checkedOn", "")
         if checked and now.date() - date.fromisoformat(checked) < timedelta(
-            days=lane.RETRY_DAYS
+            days=1 if state[key].get("complete") is False else 30
         ):
             continue
-        candidates.append((checked, key))
-    for _, key in sorted(candidates):
+        # Alternate priority for proven issuers/initial discovery so new releases and
+        # the untouched tail both make progress under the same one-issuer slice.
+        proven_before = bool(state.get(key, {}).get("provenInterim"))
+        prefer_known = now.date().toordinal() % 2 == 0
+        # Reserve alternate existing visits for unfinished evidence. Merely
+        # sorting by last checked would put hundreds of untouched issuers ahead
+        # of every incomplete current/prior pair.
+        resume_turn = now.date().toordinal() % 2 == 1
+        candidates.append(
+            (
+                resume_turn != (state.get(key, {}).get("complete") is False),
+                proven_before != prefer_known,
+                checked,
+                -caps.get(key, 0),
+                key,
+                proven_before,
+            )
+        )
+    for _, _, _, _, key, proven_before in sorted(candidates):
         ok, doc = fin.load_document(out / (key + ".json"), key)
         if ok != "ok" or not fin.foreign_filer(doc) or not doc["annual"]["end"]:
             continue
+        if state.get(key, {}).get("complete") is not False and not due_interim(
+            doc, now.date(), proven_before
+        ):
+            continue
         cik = tickers[key]
-        since = (now.date() - timedelta(days=2 * 366)).isoformat()
+        since = (now.date() - timedelta(days=3 * 366 + 120)).isoformat()
         coverage = {}
         raw = lane.announcements(sec, cik, since, coverage=coverage)
+        if not coverage.get("bounds"):
+            # An incomplete list is NOT proof of absence. Rotate instead of blocking the cohort.
+            state[key] = {
+                **state.get(key, {}),
+                "checkedOn": now.date().isoformat(),
+                "reason": "submissions-identity-or-coverage-unverified",
+            }
+            save()
+            return
         changed = annual_only(
             doc,
             coverage.get("bounds"),
@@ -204,36 +443,19 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
             coverage.get("interims", ()),
             now,
         )
-        known = {h for h in (doc.get("halfYear") or {}).get("end", ())}
-        reader = lane.Reader(sec, cik, raw)
-        ends = set()
-        for end in doc["annual"]["end"][-3:]:
-            d = date.fromisoformat(end)
-            for probe in (
-                lane.announced.quarter_end(d, 6),
-                lane.announced.quarter_end(d, -6),
-            ):
-                if (
-                    probe.isoformat() not in known
-                    and since <= probe.isoformat() <= now.date().isoformat()
-                ):
-                    ends.add(probe)
-        reader.round(0, sorted(ends), collect_halves=True)
-        if reader.half_packets:
-            bulk = archive.company_facts(cik) if archive else None
-            result, why = halves.apply(
-                changed,
-                cik,
-                combined(
-                    changed, cik, bulk, reader.half_packets, coverage.get("annual")
-                ),
-                now,
-            )
-            changed = result or changed
-        else:
-            why = "no-unambiguous-tagged-6-K"
+        result, status = review_issuer(
+            sec,
+            cik,
+            raw,
+            changed,
+            coverage.get("annual", {}),
+            now.date(),
+            state.get(key, {}),
+            archive=archive,
+        )
+        changed = result or changed
         if changed != doc:
             lane.store(out, meta, key, changed, now.date())
-        state[key] = {"checkedOn": now.date().isoformat(), "reason": why}
+        state[key] = status
         save()
         return

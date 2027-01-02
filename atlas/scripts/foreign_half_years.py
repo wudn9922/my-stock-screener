@@ -4,8 +4,8 @@ Durations are inclusive. No use of vendor estimates, ADR ratios, or aggregate EP
 Per-share facts retain the filing's unit/basis, not the valuation series' ADS basis.
 """
 
-import re
 import json
+import re
 import zlib
 from collections import defaultdict
 from copy import deepcopy
@@ -190,7 +190,7 @@ def has_newer_fiscal_year(doc, year):
     )
 
 
-def projected(doc, cik, facts, today):
+def projected(doc, cik, facts, today, *, printed_h2_only=False):
     if (
         not fin.foreign_filer(doc)
         or not cik
@@ -428,7 +428,9 @@ def projected(doc, cik, facts, today):
         h2start = middle + timedelta(days=1)
         second = direct(h2start, end)
         annual = book[first, end]
-        for k, tags in annual.items():
+        if printed_h2_only and not (set(second) & FLOW):
+            continue
+        for k, tags in (() if printed_h2_only else annual.items()):
             if (
                 k in book.get((h2start, end), {})
                 or k in sec.PER_SHARE_FIELDS
@@ -481,9 +483,9 @@ def projected(doc, cik, facts, today):
     )
 
 
-def apply(doc, cik, facts, now):
+def apply(doc, cik, facts, now, *, printed_h2_only=False):
     """Fill an isolated section. Missing or weaker packets cannot erase proved cells."""
-    rows, evidence = projected(doc, cik, facts, now.date())
+    rows, evidence = projected(doc, cik, facts, now.date(), printed_h2_only=printed_h2_only)
     # #1297's GBP→USD migration may have filed H1 comparatives (e.g. DEO
     # FY2023) which are older than the interim publisher timing window. The
     # original attachment and restated FY contain exact, dated period receipts.
@@ -587,6 +589,10 @@ def apply(doc, cik, facts, now):
             fresh["extra"]["legacyPeriodReceipt"] = prior["extra"][
                 "legacyPeriodReceipt"
             ]
+        # New matching bulk cells may enrich an original published 6-K table.
+        # Keep its per-cell published row and independent comparative evidence.
+        if fresh is by_end.get(end) and prior["extra"].get("filedInterim"):
+            fresh["extra"]["filedInterim"] = prior["extra"]["filedInterim"]
         if prior["extra"].get("balanceSource") and fresh is by_end.get(end):
             fresh["extra"]["balanceSource"] = prior["extra"]["balanceSource"]
     # If an old H1 was retained, do not publish a derived H2 against a
