@@ -30,6 +30,9 @@ export function isIndexSymbol(symbol: string): boolean {
   return INDEX_SYMBOL_REGEX.test(normalized) || CHINA_INDEX_SYMBOL_REGEX.test(normalized);
 }
 
+/** US indices whose five-minute Yahoo bars carry a constituent volume. Others (^SOX, ^RUT, ^VIX…) report only zeros. */
+export const US_VOLUME_INDICES: readonly string[] = ['^GSPC', '^IXIC', '^DJI', '^NDX'];
+
 /** A real index, not the synthetic `^R…` hash under which inline research charts (MEXC,
  * themes, world assets) save their drawings: see researchDrawingSymbol. */
 export function isPublishedIndex(symbol: string): boolean {

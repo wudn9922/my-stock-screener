@@ -859,3 +859,37 @@ test('a signed-out stock page identifies a current archived close as daily volum
   await expect(page.getByRole('tooltip')).toContainText('日 K 收盤成交量');
   await expect(page.getByRole('tooltip')).not.toContainText('估量較基準日');
 });
+
+for (const [symbol, source, type] of [['^GSPC', '^GSPC', 'INDEX'], ['^SOX', 'SOXX', 'ETF'], ['SPY', 'SPY', 'ETF']] as const)
+  test(`${symbol} shows the full-day estimate instead of the old same-time ratio`, async ({ page }, info) => {
+    const day = '2026-12-08', asOf = Date.parse(day + 'T14:30:00Z') / 1000 + 13 * 300 + 60;
+    await page.clock.setFixedTime(new Date(asOf * 1000));
+    await mockSite(page);
+    await mockCalendar(page);
+    const reads: string[] = [];
+    await page.route('**/functions/v1/market-chart**', route => {
+      const p = new URL(route.request().url()).searchParams;
+      if (p.get('interval') !== '5m') return route.fallback();
+      reads.push(p.get('symbol')!);
+      const raw = usForecastBars(source, [...normalHistory('US', day, 20_000), { date: day, buckets: 14, volume: () => 30_000 }]);
+      Object.assign(raw.chart.result[0]!.meta, { instrumentType: type });
+      return route.fulfill({ json: raw });
+    });
+    await page.goto(`./?page=chart&symbol=${encodeURIComponent(symbol)}&tf=1D`);
+    const chip = estimateChip(page);
+    await expect(chip).toContainText(/估量較昨 \+\d+\.\d%/);
+    await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+    await expect(page.getByTestId('index-volume-missing')).toHaveCount(0);
+    expect(new Set(reads)).toEqual(new Set([source]));
+    await openForecastDetails(page);
+    const tip = page.getByRole('tooltip');
+    await expect(tip).toContainText('20 日同期量比1.50×');
+    if (symbol === 'SPY') await expect(tip).toContainText('390,000 股');
+    else {
+      // Index sums are not the published day volume, so no quantity is printed.
+      await expect(tip).not.toContainText('股');
+      await expect(tip).toContainText(symbol === '^SOX' ? '改用 SOXX' : '指數 5 分量');
+    }
+    if (symbol === '^SOX') await expect(chip).toContainText('以 SOXX 估');
+    await info.attach(`${source}.png`, { body: await page.screenshot({ path: info.outputPath(`${source}.png`) }), contentType: 'image/png' });
+  });
