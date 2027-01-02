@@ -86,6 +86,11 @@ class PhraseTests(unittest.TestCase):
         self.assertEqual(set(audit.US_GAP_GROUPS), set(audit.US_GAPS))
         self.assertEqual({tw_gaps.NONE, tw_gaps.PENDING, tw_gaps.PERSON}, set(audit.TW_GROUPS))
 
+    def test_no_company_statement_types_are_distinct_from_conflicting_filed_history(self):
+        for code in ("registered-closed-end", "royalty-trust", "bank-reports", "bank-occ-reports"):
+            self.assertEqual(audit.US_FILES[code][0], audit.NONE)
+        self.assertEqual(audit.US_FILES["filed-history-preserved"][0], audit.STUCK)
+
     def test_no_internal_code_reaches_the_screen(self):
         texts = [*audit.US_GAPS.values(), *audit.US_QUARTERS.values(), *(text for _, text in audit.US_FILES.values()),
                  *audit.FOREIGN.values(), *audit.TW.values()]
