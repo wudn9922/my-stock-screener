@@ -96,7 +96,7 @@ describe('Taiwan foreign 13-week buying filter', () => {
     expect(serializeFilters(steady)).toBe('fb:13');
     expect(activeChips(steady).map(chip => chip.label)).toEqual(['外資 13 週持續買進']);
     expect(serializeFilters(removeFilter(steady, 'fbuy'))).toBe('');
-    for (const other of ['fb:26', 'fb:13:2', 'fb:13:3:1']) expect(parseFilters(other).fbuy).toBe(false);
+    for (const other of ['fb:26', 'fb:13:2', 'fb:13:3:1', 'fb:8:3']) expect(parseFilters(other).fbuy).toBe(false);
     expect(foreignSteadyPill(file, '9933.TW')?.text).toMatch(/^外資 \+2\.\d\d 點$/);
   });
 
@@ -107,6 +107,20 @@ describe('Taiwan foreign 13-week buying filter', () => {
     expect(serializeFilters(more)).toBe('fb:13:3');
     expect(activeChips(more).map(chip => chip.label)).toEqual(['外資 13 週持續買進 ≥3 點']);
     expect(serializeFilters(removeFilter(more, 'fbuy'))).toBe('');
+  });
+
+  it('can ask for a straight rise over 8 weeks instead', () => {
+    const straight = parseFilters('fb:8');
+    expect(file.stocks['9933.TW']!.line![0]).toBeCloseTo(1.6, 0);
+    expect(file.stocks['9933.TW']!.line![1]).toBeGreaterThan(0.99);
+    expect(file.stocks['2317.TW']!.line![1]).toBeLessThan(0.9); // Speeds up: kept by the 13-week rule, not straight.
+    expect(file.stocks['2303.TW']!.line![1]).toBeGreaterThan(0.99); // Straight down is not buying.
+    expect(file.stocks['2308.TW']!.line).toBeNull();
+    expect(symbols(applyFilters(items, straight, { market: 'TW', foreignRanking: file }))).toEqual(['9933.TW']);
+    expect(serializeFilters(straight)).toBe('fb:8');
+    expect(activeChips(straight).map(chip => chip.label)).toEqual(['外資 8 週穩定買進']);
+    expect(serializeFilters(removeFilter(straight, 'fbuy'))).toBe('');
+    expect(foreignSteadyPill(file, '9933.TW', '8w')?.text).toMatch(/^外資 8 週 \+1\.\d\d 點$/);
   });
 
   it('says which stocks cannot be judged, and blocks without figures instead of showing an unfiltered list', () => {

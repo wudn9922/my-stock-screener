@@ -100,7 +100,7 @@ export function evaluateWatchlist(
     // can stay unreadable for the whole 90-day window. It stays while every other condition still holds.
     const before = new Set((list.lastViewed ?? (list.lastOpenedAt !== null ? list.history.at(-1) : undefined))?.members.map((member) => member.symbol));
     const doubtful = candidates.filter((item) => before.has(item.symbol) && (list.market === 'US'
-      ? !!filters.insider && insiderConditionStatus(insiderBuys, item, filters.insider) : foreignSteadyStatus(foreignRanking, item)) === null);
+      ? !!filters.insider && insiderConditionStatus(insiderBuys, item, filters.insider) : foreignSteadyStatus(foreignRanking, item, filters.fbuy || undefined)) === null);
     for (const item of applyFilters(doubtful, { ...filters, insider: null, fbuy: false }, context)) passed.add(item);
   }
   return candidates.filter((item) => passed.has(item)).map(({ symbol, name }) => ({ symbol, name }));

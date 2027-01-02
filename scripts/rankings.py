@@ -16,6 +16,7 @@ HORIZONS = (5, 21, 63)  # sessions; the same windows as r5 / r21 / r63 in univer
 TREND_STEP = 3
 STEADY_WEEKS = 13
 RECENT_WEEKS = 4
+LINE_WEEKS = 8
 JUMP = 1.0  # percentage points a day may differ from the trades before it is not trading; ordinary days differ by under 0.5
 SYMBOL = re.compile(r"[0-9]{4,6}[A-Z]?\.(TW|TWO)")
 
@@ -78,15 +79,28 @@ def _week_ends(axis):
     return list(ends.values())[-STEADY_WEEKS - 1:]
 
 
-def _buying(series, ends):
-    """[percentage points over 13 weeks, that gain over the sum of all weekly moves, percentage points over the latest
-    4 weeks]; None without 13 weeks of figures. The middle figure is 1 when no week fell and 0.6 when the falls took
-    back a quarter of the rises."""
+def _week_points(series, ends):
+    """The holding at the end of each week; None unless all STEADY_WEEKS + 1 are known."""
     points = [next((series[at] for at in range(end, max(end - 5, -1), -1) if series[at] is not None), None) for end in ends]
-    if len(points) <= STEADY_WEEKS or None in points:
-        return None
+    return None if len(points) <= STEADY_WEEKS or None in points else points
+
+
+def _buying(points):
+    """[percentage points over 13 weeks, that gain over the sum of all weekly moves, percentage points over the latest
+    4 weeks]. The middle figure is 1 when no week fell and 0.6 when the falls took
+    back a quarter of the rises."""
     gain, moved = points[-1] - points[0], sum(abs(b - a) for a, b in pairwise(points))
     return [round(gain, 2), round(gain / moved, 3) if moved > 1e-9 else 0, round(points[-1] - points[-1 - RECENT_WEEKS], 2)]
+
+
+def _line(points):
+    """[percentage points over the latest 8 weeks, R² of a straight line through those weeks]: 1 rises (or falls) evenly."""
+    window = points[-LINE_WEEKS - 1:]
+    middle, mean = LINE_WEEKS / 2, sum(window) / len(window)
+    spread = sum((value - mean) ** 2 for value in window)
+    slope = sum((at - middle) * (value - mean) for at, value in enumerate(window))
+    fit = slope ** 2 / (spread * sum((at - middle) ** 2 for at in range(len(window)))) if spread > 1e-9 else 0
+    return [round(window[-1] - window[0], 2), round(min(fit, 1), 3)]
 
 
 def foreign_ranking(chips, trades):
@@ -106,10 +120,12 @@ def foreign_ranking(chips, trades):
             continue
         series = [value if _number(value) else None for value in series]
         traded = _traded(series, axis, stock.get("largeHolders"), trades.get(symbol))
+        weeks = _week_points(traded, ends[market])
         stocks[symbol] = {
             "pct": series[-1],
             "changes": [_change(traded, sessions) for sessions in HORIZONS],
-            "buying": _buying(traded, ends[market]),
+            "buying": weeks and _buying(weeks),
+            "line": weeks and _line(weeks),
             "trend": series[-HORIZONS[-1] - 1:][::-TREND_STEP][::-1],
         }
     if not stocks:
