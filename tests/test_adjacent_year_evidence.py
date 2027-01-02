@@ -360,7 +360,7 @@ class AdjacentEvidence(unittest.TestCase):
                     self.assertFalse(changes)
 
     def test_dltr_uses_start_end_and_independent_original_confirmations(self):
-        for confirmations in (0, 4):
+        for confirmations in (0, 1, 4):
             d, f = combine(
                 fixture(232700000, 69500000, "NetIncomeLoss", "netIncome"),
                 fixture(0.98, 0.34, "EarningsPerShareDiluted", "epsDiluted", "USD/shares"),
@@ -380,6 +380,23 @@ class AdjacentEvidence(unittest.TestCase):
                             filed=f"2016-0{j + 3}-10",
                         )
                     )
+            # Each confirmation is the comparative column of a report on a later period.
+            f["facts"]["us-gaap"]["Assets"] = {
+                "units": {
+                    "USD": [
+                        {
+                            "end": "2016-01-30",
+                            "val": 1,
+                            "accn": f"0000000042-16-00000{j}",
+                            "filed": f"2016-0{j + 3}-10",
+                            "form": "10-Q",
+                            "fp": "Q1",
+                            "fy": 2016,
+                        }
+                        for j in range(confirmations)
+                    ]
+                }
+            }
             result, _, held = calc(d, f)
             if confirmations:
                 self.assertEqual(
@@ -550,3 +567,15 @@ class AdjacentEvidence(unittest.TestCase):
                     json.loads(subprocess.check_output(cmd + ["--apply"], text=True))["changedCells"],
                     expected,
                 )
+
+    def test_a_mistagged_original_cannot_move_eps_away_from_unchanged_income(self):
+        # ULBI filed its 2020 basic EPS of $0.33 as 33; the prior year also happened to be 0.33.
+        d, f = fixture(0.33, 33, "EarningsPerShareBasic", "epsBasic", "USD/shares")
+        alone = calc(d, f)[0]["quarterly"]["values"]["epsBasic"]
+        self.assertEqual(alone, [33])  # nothing in the row speaks against it
+        d["quarterly"]["values"].update(netIncome=[5232000], dilutedShares=[16096000])
+        result, changes, held = calc(d, f)
+        self.assertEqual(result, d)
+        self.assertFalse(changes)
+        self.assertIn("worse-income-versus-reported-EPS", {r["reason"] for r in held})
+

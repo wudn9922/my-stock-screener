@@ -270,8 +270,9 @@ class Index:
         )
         if alternate and not variant:
             return None, "other-filing-or-ambiguous-neighbour"
-        # Repetitions in distinct later filings can be a genuine restatement.  Two mislabeled
-        # tables alone cannot outweigh four independent intervening original-value filings (DLTR).
+        # Repetitions in distinct later 10-Ks can be a genuine restatement or a rounding policy.
+        # They are a repeated mislabel only when a report on a LATER period, outside those 10-Ks,
+        # independently printed the original amount again (CNX, DLTR, TWI).
         bad_editions = {p["accn"] for p in displaced}
         good_editions = {
             p["accn"]
@@ -279,11 +280,10 @@ class Index:
             if p.get("start") == original.get("start")
             and p["filed"] > original["filed"]
             and p["val"] == original["val"]
+            and self.last[p["accn"]] > finish
         } - bad_editions
-        if len(bad_editions) > 1 and (
-            len(good_editions) <= len(bad_editions)
-            or len({(self.last[p["accn"]], p["filed"][:4]) for p in displaced}) > 1
-        ):
+        cent = tag in {t for f in EPS for t in self.tagmap.get(f, ())} and abs(old - original["val"]) < 0.0101
+        if len(bad_editions) > 1 and (not good_editions or cent):
             return None, "consistent-later-filings"
         coherent = any(self.coherent_restatement(tag, p) for p in displaced)
         if coherent and not allow_income_pair:
@@ -730,6 +730,27 @@ def eps_error(v):
     return abs(n - e * s) / max(abs(n), abs(e * s), 1) if all(map(number, (e, n, s))) and s > 0 else None
 
 
+def contradicts_income(section, i, new, rows):
+    """Per-share figures changed without the income of that row may not move away from it. An
+    original can itself be mis-tagged: ULBI filed its 2020 basic EPS of $0.33 as 33."""
+    changed = {r["field"] for r in rows}
+    if "netIncome" in changed or not changed & PER_SHARE:
+        return False
+    old = {k: cell(section["values"], k, i) for k in ("netIncome", "dilutedShares", *EPS)}
+    new = {**old, **new, **{r["field"]: r["new"] for r in rows}}
+
+    def gap(v, field):
+        e, n, s = v[field], v["netIncome"], v["dilutedShares"]
+        return abs(n / s - e) if all(map(number, (e, n, s))) and s > 0 else None
+
+    return any(
+        (before := gap(old, field)) is not None
+        and (after := gap(new, field)) is not None
+        and after > before + 0.0051
+        for field in EPS
+    )
+
+
 def linked(a, b):
     return (
         a
@@ -770,6 +791,13 @@ def validate_pair(rows, section, held):
             **vals,
             **{r["field"]: r["new"] for r in subset if r["field"] not in discarded},
         }
+        if contradicts_income(section, i, new, [r for r in subset if r["field"] not in discarded]):
+            for r in subset:
+                if r["field"] in PER_SHARE and r["field"] not in discarded:
+                    discarded.add(r["field"])
+                    held.append(dict(r, reason="worse-income-versus-reported-EPS"))
+            accepted.extend(r for r in subset if r["field"] not in discarded)
+            continue
         er = by_field.get("epsDiluted")
         if (
             er
