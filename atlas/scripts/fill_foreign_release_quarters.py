@@ -29,6 +29,7 @@ import zlib
 import backfill_q4_eps_8k as releases
 import build_financials as fin
 from build_valuation_us import write_atomic
+import filed_cadence_release as cadence_release
 import foreign_release_eps as per_share
 import foreign_release_quarters as announced
 import foreign_release_receipts as receipts
@@ -75,7 +76,7 @@ class Sec(releases.Sec):
         return super().get(url)
 
 
-def announcements(sec, cik, since):
+def announcements(sec, cik, since, coverage=None):
     """[(filing day, accession, bytes)] of the company's 6-Ks."""
     main = sec.get_json(releases.SUBMISSIONS_URL.format(cik=int(cik)))
     filings = (main or {}).get("filings") or {}
@@ -83,6 +84,15 @@ def announcements(sec, cik, since):
     for page in filings.get("files") or []:
         if not (isinstance(page.get("filingTo"), str) and page["filingTo"] < since):
             blocks.append(sec.get_json("https://data.sec.gov/submissions/" + page["name"]) or {})
+    if coverage is not None and isinstance(main, dict) and str(main.get("cik", "")).zfill(10) == str(cik).zfill(10):
+        fields = ("form", "filingDate", "accessionNumber", "reportDate")
+        if all(block.get("form") and all(isinstance(block.get(k), list)
+               and len(block[k]) == len(block["form"]) for k in fields) for block in blocks):
+            all_rows = [row for block in blocks for row in zip(*(block[k] for k in fields), strict=True)]
+            bounds = [r[1] for r in all_rows if fin.parse_day(r[1])]
+            coverage.update(bounds=(max(since,min(bounds)), max(bounds)) if bounds else None,
+                annual={r[3]:r[2] for r in all_rows if r[0] in ("20-F","40-F") and fin.parse_day(r[3])},
+                interims=[r[3] or r[1] for r in all_rows if r[0] in ("6-K","6-K/A","10-Q","10-Q/A")])
     return sorted({(day, accession, size or 0) for block in blocks for form, day, accession, size in
                    zip(*(block.get(name) or [] for name in ("form", "filingDate", "accessionNumber", "size")), strict=False)
                    if form in FORMS and day >= since})
@@ -109,9 +119,10 @@ class Reader:
     """The announcements of one company, read on demand and only once."""
 
     def __init__(self, sec, cik, filings):
+        self.half_packets = []
         self.sec, self.cik, self.filings, self.pairs, self.eps, self.read = sec, cik, filings, [], [], set()
 
-    def round(self, number, ends):
+    def round(self, number, ends, *, collect_halves=False):
         """Reads the filing of rank `number` by size after each quarter end."""
         for end in ends:
             low, high = ((end + timedelta(days=days)).isoformat() for days in FILED_DAYS)
@@ -123,6 +134,8 @@ class Reader:
                 for path, _ in filing_documents(self.sec.get_text(f"{base}{accession}-index.htm")):
                     text = self.sec.get_text("https://www.sec.gov" + path)
                     if text:
+                        if collect_halves and (p := cadence_release.packet(text, self.cik, accession, day)):
+                            self.half_packets.append(p)
                         pairs = announced.pairs_of(day, accession + path[path.rfind("/"):], text)
                         self.pairs += pairs
                         self.eps += per_share.readings(pairs, text)
@@ -420,6 +433,13 @@ def main(environ):
     sec = Sec(agent, budget)
     try:
         done, reasons, left, stopped = run(sec, report, out, ledger, save, now)
+        if not stopped and not left:
+            archive = sec_client.facts_archive(environ)
+            try:
+                cadence_release.review_spare(sec, report, out, ledger, save, now, archive=archive)
+            finally:
+                if archive:
+                    archive.members.close()
     except Exception as error:  # noqa: BLE001 - the other steps and the publication go on without it
         print(f"::warning::Foreign quarters from announcements stopped ({type(error).__name__}); trying again on the next run")
         return

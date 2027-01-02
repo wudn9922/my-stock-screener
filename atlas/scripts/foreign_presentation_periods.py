@@ -187,7 +187,7 @@ def rebuild(doc, cik, facts, target, now):
     accession, filename, since = permit
     proof_url = review.filed_url(cik, accession, filename)
     previous = {
-        k: deepcopy(doc[k]) for k in ("annual", "quarterly", "secConcepts", "quality", "semiannual") if k in doc
+        k: deepcopy(doc[k]) for k in ("annual", "quarterly", "secConcepts", "quality", "semiannual", "halfYear", "reportingCadence", "reportingCadenceByYear") if k in doc
     }
     clean = deepcopy(doc)
     clean["quality"]["issues"] = [
@@ -204,6 +204,9 @@ def rebuild(doc, cik, facts, target, now):
     out["quarterly"] = {"end": [], "fy": [], "fq": [], "values": {}}
     for row in halves:
         row["fy"] = int(row["end"][:4]) + 1
+    # A new currency starts a new lane; old half-years remain intact in previousSections.
+    for key in ("halfYear", "reportingCadence", "reportingCadenceByYear"):
+        out.pop(key, None)
     out["semiannual"] = fin.write_section(halves, {}, False)
     prior_rows = [i for i, day in enumerate(doc["annual"]["end"]) if day < annual[0]["end"]]
     earlier = deepcopy(doc.get("earlier") or [])
