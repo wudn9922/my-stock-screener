@@ -8,7 +8,7 @@ import re
 MAX_FILES = 10000
 MAX_BYTES = 1_000_000
 STALE_CALENDAR_DAYS = 100  # 3 monthly shards plus up to 1 week of publication grace.
-VERSIONS = (2, 3, 4, 5)  # 4 adds shortRule, 5 adds breakout odds; both keep every version 3 field.
+VERSIONS = (2, 3, 4, 5, 6)  # 4 and 5 only add fields; 6 merges the medium range into short.
 TICKER = re.compile(r"^[A-Z0-9][A-Z0-9.-]{0,19}$")
 
 

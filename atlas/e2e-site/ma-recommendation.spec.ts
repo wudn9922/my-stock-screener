@@ -176,63 +176,6 @@ test('a symbol without a recommendation links to the live ma-selector instead', 
   await expect(card.getByRole('link', { name: /即時計算這檔股票/ })).toHaveAttribute('href', /\?ticker=NVDA$/);
 });
 
-// Real ma-selector VERSION 2 output (synthetic prices): ranking, 2-year scores and the experimental selector v2.
-const v2Fixture = (name: string) => readFileSync(new URL(`../tests/fixtures/ma-selector/2330.TW.${name}.json`, import.meta.url), 'utf8');
-
-test('the panel shows ranking, 2-year scores and the experimental v2 picks, which apply alongside the current ones', async ({ page }) => {
-  await mockSite(page);
-  await page.route('**/my-stock-screener/report/ma-selector/2330.TW.json', (route) =>
-    route.fulfill({ contentType: 'application/json', body: v2Fixture('with-second') }),
-  );
-  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-  await openStockMenu(page);
-  await page.getByTestId('ma-recommendation-toggle').click();
-  const card = page.getByTestId('ma-recommendation');
-  await expect(card.locator('dd')).toContainText('短 33');
-  await expect(card).toContainText('舊版回測視窗');
-  await expect(card).not.toContainText('最大回撤');
-  await expect(card).not.toContainText('交易 8 次');
-  const rows = card.locator('.ws-ma-reco-table').first().locator('tbody tr');
-  await expect(rows.nth(0).locator('th')).toContainText(/贏過 \d+%/);
-  await expect(rows.nth(0).getByRole('button').first()).toContainText(/2年 \d+/);
-  await expect(rows.nth(2).getByRole('button').first()).not.toContainText('2年');
-
-  const v2 = card.getByTestId('ma-recommendation-v2');
-  await expect(v2.locator('summary')).toHaveText(/^實驗選線 v2（尚未驗證）：短 34／15 · 中 \d+ · 長 66$/);
-  await v2.locator('summary').click();
-  await expect(v2).toContainText('只供比較，不取代上面的建議');
-  await expect(v2.getByRole('button', { name: '套用 SMA 34', exact: true })).toContainText('★34');
-  await expect(v2.getByRole('button', { name: '套用 SMA 15', exact: true })).toContainText('★15');
-  await expect(v2.locator('.ws-ma-v2-suitability li')).toHaveCount(3);
-  await expect(v2.locator('.ws-ma-v2-suitability')).toContainText(/短期 2 年最高分 \d+（贏過 \d+%）/);
-
-  await v2.getByRole('button', { name: '套用 v2 全部' }).click();
-  const medium = Number((await v2.locator('summary').textContent())!.match(/中 (\d+)/)![1]);
-  await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(['SMA 34', 'SMA 15', `SMA ${medium}`, 'SMA 66']);
-  await expect(v2.getByRole('button', { name: 'v2 已全部套用' })).toBeDisabled();
-  // The current long pick is the same SMA 66, so it shows as applied in the current table too.
-  await expect(rows.nth(2).getByRole('button', { name: '取消套用 SMA 66', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  // Toggling a v2 candidate off removes only that period.
-  await v2.getByRole('button', { name: '取消套用 SMA 15', exact: true }).click();
-  await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(['SMA 34', `SMA ${medium}`, 'SMA 66']);
-});
-
-test('v2 without a second short line says so and applies three lines', async ({ page }) => {
-  await mockSite(page);
-  await page.route('**/my-stock-screener/report/ma-selector/2330.TW.json', (route) =>
-    route.fulfill({ contentType: 'application/json', body: v2Fixture('no-second') }),
-  );
-  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-  await openStockMenu(page);
-  await page.getByTestId('ma-recommendation-toggle').click();
-  const v2 = page.getByTestId('ma-recommendation').getByTestId('ma-recommendation-v2');
-  await expect(v2.locator('summary')).toHaveText(/^實驗選線 v2（尚未驗證）：短 35 · 中 \d+ · 長 96$/);
-  await v2.locator('summary').click();
-  await expect(v2.locator('tbody tr').first().locator('th')).toContainText('無第二條');
-  await v2.getByRole('button', { name: '套用 v2 全部' }).click();
-  await expect(page.locator('.indicator-chip .indicator-name')).toHaveCount(3);
-});
-
 test('corrected windows show comparable risk metrics and the selector/chart price basis', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockSite(page);
@@ -259,8 +202,8 @@ test('corrected windows show comparable risk metrics and the selector/chart pric
   }
 });
 
-// Real ma-selector VERSION 5 output for ^TWII.
-const version5 = () => JSON.parse(readFileSync(new URL('../tests/fixtures/ma-selector/TWII.version5.json', import.meta.url), 'utf8')) as {
+// Real ma-selector VERSION 6 output for ^TWII.
+const version6 = () => JSON.parse(readFileSync(new URL('../tests/fixtures/ma-selector/TWII.version6.json', import.meta.url), 'utf8')) as {
   ticker: string; ranges: { final: number; candidates: { period: number }[] }[] };
 
 test('an index shows its recommendation and every candidate\'s breakout odds, but a viewer cannot change the shared index MAs', async ({ page }, testInfo) => {
@@ -268,12 +211,12 @@ test('an index shows its recommendation and every candidate\'s breakout odds, bu
   await archives(page, ['^TWII']);
   await page.route('**/functions/v1/user-settings', route => route.fulfill({ json: { ok: true, data: [
     { ticker: '^TWII', ma1: 23, ma2: 62, ma3: 0, ma4: 0, timeframe_mas: null }] } }));
-  await page.route('**/my-stock-screener/report/ma-selector/%5ETWII.json', route => route.fulfill({ json: version5() }));
+  await page.route('**/my-stock-screener/report/ma-selector/%5ETWII.json', route => route.fulfill({ json: version6() }));
   await page.goto('./?page=chart&symbol=%5ETWII&tf=1D');
   await openStockMenu(page);
   await page.getByTestId('ma-recommendation-toggle').click();
-  const card = page.getByTestId('ma-recommendation'), data = version5(), short = data.ranges[0]!;
-  await expect(card.locator('dd').first()).toContainText(`短 ${short.final}`);
+  const card = page.getByTestId('ma-recommendation'), data = version6(), short = data.ranges[0]!;
+  await expect(card.locator('dd').first()).toContainText(`短中 ${short.final}`);
   await expect(card).toContainText('用在指數還沒有驗證');
   await expect(card).toContainText('指數均線由管理員設定，這裡只供查看。');
   await expect(card.getByRole('button', { name: '套用全部建議' })).toBeDisabled();
@@ -281,7 +224,7 @@ test('an index shows its recommendation and every candidate\'s breakout odds, bu
   await expect(card.getByRole('link', { name: /在 ma-selector 查看/ })).toHaveAttribute('href', /\?ticker=%5ETWII$/);
 
   const odds = card.getByTestId('ma-breakout-odds');
-  await expect(odds.locator('table')).toHaveCount(3);
+  await expect(odds.locator('table')).toHaveCount(2);
   await odds.locator('summary').first().click();
   const table = odds.locator('table').first();
   await expect(table).toBeVisible();
@@ -290,7 +233,7 @@ test('an index shows its recommendation and every candidate\'s breakout odds, bu
   await expect(table.locator('tbody tr')).toHaveCount(19);
   await expect(table.locator('tbody tr').first().locator('td').first()).toHaveText(/^\d+% \(\d+\)$/);
   // The pick and 全體 are readable without scrolling, and only the table scrolls sideways.
-  const region = odds.getByRole('region', { name: '短期突破後機率' });
+  const region = odds.getByRole('region', { name: '短中期突破後機率' });
   const fits = await region.evaluate(element => {
     const box = element.getBoundingClientRect(), cells = element.querySelectorAll('thead th');
     return { all: cells[2]!.getBoundingClientRect().right <= box.right + 1, page: document.scrollingElement!.scrollWidth - innerWidth };
@@ -312,7 +255,7 @@ test('gold uses its own recommendation file and its picks apply to that chart on
     if (path === 'world-assets.json') Object.assign(body.series.gold, { status: 'ok', asOf: '2026-12-10', latest: 4120 });
     return route.fulfill({ json: body });
   });
-  await page.route('**/my-stock-screener/report/ma-selector/GC%3DF.json', route => route.fulfill({ json: { ...version5(), ticker: 'GC=F' } }));
+  await page.route('**/my-stock-screener/report/ma-selector/GC%3DF.json', route => route.fulfill({ json: { ...version6(), ticker: 'GC=F' } }));
   await page.goto('./?page=chart&symbol=' + encodeURIComponent(researchDrawingSymbol('world:CMD-GOLD')) + '&tf=1D');
   await openStockMenu(page);
   await page.getByTestId('ma-recommendation-toggle').click();
@@ -320,5 +263,5 @@ test('gold uses its own recommendation file and its picks apply to that chart on
   await expect(card).toContainText('用在商品還沒有驗證');
   await expect(card.getByRole('link', { name: /在 ma-selector 查看/ })).toHaveAttribute('href', /\?ticker=GC%3DF$/);
   await card.getByRole('button', { name: '套用全部建議' }).click();
-  await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(version5().ranges.map(range => `SMA ${range.final}`));
+  await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(version6().ranges.map(range => `SMA ${range.final}`));
 });
