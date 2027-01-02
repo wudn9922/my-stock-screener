@@ -251,6 +251,12 @@ class UsSourcesTest(unittest.TestCase):
         self.assertFalse(parse(today="2026-12-15"))
         self.assertFalse(parse(text=header + lines))
         self.assertEqual(set(parse()), {"SNDK", "CEG"})
+        # No trading day since the file: 1 January 2027 was a holiday, then a weekend.
+        holiday = directory.replace("1216202621:31", "1231202621:31")
+        for day in ("2027-01-02", "2027-01-03", "2027-01-04"):
+            self.assertEqual(set(parse(text=holiday, today=day)), {"SNDK", "CEG"}, day)
+        self.assertFalse(parse(text=holiday, today="2027-01-05"))  # Monday's session has no file yet
+        self.assertFalse(parse(text=directory.replace("1216202621:31", "1218202621:31"), today="2026-12-29"))
         self.assertEqual(parse()["SNDK"]["name"], "Sandisk Corporation")
         for case in (profile("Different"), profile("Sandisk") | {"name": "Sandisk Corporation Preferred Stock"},
                      profile("Sandisk Corporation") | {"lastSale": 0},

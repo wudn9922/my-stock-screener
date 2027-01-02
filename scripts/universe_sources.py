@@ -652,14 +652,32 @@ US_OTHER_EXCHANGES = {
 }
 
 
+DIRECTORY_MAX_DAYS = 5  # the longest run of closed days around a long weekend
+
+
 def _current_directory(text, today):
-    """Require the New York directory footer from this UTC run day or the previous day."""
+    """Require the New York directory footer from this UTC run day or the previous day.
+
+    Nasdaq writes no new file while the exchange is closed: after 1 January 2027 the 31 December
+    file was still the current one, and calling it old dropped CEG, SNDK, ITUB and five others.
+    An older footer therefore stands as long as no trading day has passed since.
+    """
     footer = re.search(r"(?m)^File Creation Time:\s*(\d{10}:\d{2})\|", text)
     if not today or not footer:
         return False
     try:
-        stamp = datetime.strptime(footer[1], "%m%d%Y%H:%M")
-        return (date.fromisoformat(today) - stamp.date()).days in (0, 1)
+        written, run = datetime.strptime(footer[1], "%m%d%Y%H:%M").date(), date.fromisoformat(today)
+        behind = (run - written).days
+        if behind in (0, 1):
+            return True
+        if not 1 < behind <= DIRECTORY_MAX_DAYS:
+            return False
+        if __package__:  # pandas and the exchange calendar, only for this rare check
+            from .market_sessions import exchange_sessions
+        else:
+            from market_sessions import exchange_sessions
+        between = {(written + timedelta(days=i)).isoformat() for i in range(1, behind)}
+        return not between & exchange_sessions("us", written.isoformat(), today)
     except ValueError:
         return False
 
