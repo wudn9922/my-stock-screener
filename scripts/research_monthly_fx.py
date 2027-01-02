@@ -296,6 +296,12 @@ def collect(previous, output, *, now, fetch=get, audit=None):
     print(f"Monthly FX: {len(document['currencies'])} currencies; {len(differences)} official comparisons >1%.")
     if old and old["currencies"] == document["currencies"]:
         return False
+    if audit is None and differences:
+        # Keep a dated per-pair record in the normal job log on changed publications,
+        # not just an aggregate count; never trigger a notification for these checks.
+        print("Official FX comparisons above 1% (USD/unit; left versus right):")
+        for code, month, metric, a, left, a_date, b, right, b_date, difference in differences:
+            print(f"{code} {month} {metric}: {a} {left} ({a_date}) / {b} {right} ({b_date}): {difference:+.4f}%")
     write(output, document)
     return True
 

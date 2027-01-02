@@ -94,7 +94,9 @@ class OfficialFx(unittest.TestCase):
 
     def test_failure_and_omitted_history_do_not_replace_published_file(self):
         path = self.root / "old.json"
-        self.assertEqual(self.cli(path, path).returncode, 0)
+        first = self.cli(path, path)
+        self.assertEqual(first.returncode, 0)
+        self.assertIn("JPY 2026-03 end: ECB", first.stdout)
         old = json.loads(path.read_bytes())
         old["generatedAt"] = "2027-01-01T02:00:00+00:00"
         path.write_text(json.dumps(old))
