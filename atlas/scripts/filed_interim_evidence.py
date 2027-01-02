@@ -19,11 +19,16 @@ INCOME = {"revenue", "operatingIncome", "pretaxIncome", "netIncome"}
 
 
 IFRS_STANDARD = (
-    r"(?:IAS\s*34|international accounting standards?(?:\s*\(IAS\))?\s*34|"
-    r"IFRS(?: accounting)? standards|international financial reporting standards)"
+    r"(?:IAS\s*34|international accounting standards?(?:\s*\([\"'“”‘’]?IAS[\"'“”‘’]?\))?\s*34|"
+    r"IFRS(?: accounting)? standards?|international financial reporting standards|"
+    r"IFRS(?=\s+as issued by (?:the )?(?:international accounting standards? board|IASB)))"
 )
 US_STANDARD = (
-    r"(?:US GAAP|generally accepted accounting principles in the united states)"
+    r"(?:US\s+GAAP|US generally accepted accounting principles|"
+    r"generally accepted accounting principles in (?:the )?united states(?: of america)?|"
+    r"accounting principles generally accepted in (?:the )?united states(?: of america)?|"
+    r"(?:the )?united states(?: of america)?(?:\s*\([\s\"'“”‘’]*US[\s\"'“”‘’]*\))?\s+"
+    r"(?:GAAP|generally accepted accounting principles))"
 )
 OTHER_STANDARD = (
     r"(?:Ind[ -]AS|Indian (?:GAAP|accounting standards?)|Japanese GAAP|"
@@ -31,16 +36,47 @@ OTHER_STANDARD = (
 )
 
 
-def standard(body):
+def annual_subject(text, start, subject):
+    """An annual preparation declaration must not identify interim basis."""
+    # One declaration may expressly cover BOTH current interim and annual
+    # financial statements (e.g. CRML), rather than borrowing an annual basis.
+    if re.search(
+        r"\b(?:semi[- ]annual|interim|half[- ]year|(?:six|6)[- ]months?)\b",
+        subject,
+        re.IGNORECASE,
+    ):
+        return False
+    prefix = text[max(0, start - 90) : start]
+    return bool(
+        re.search(
+            r"(?<!semi-)(?<!semi )\b(?:annual|full[- ]year) (?:audited |condensed |consolidated |group )*$",
+            prefix,
+            re.IGNORECASE,
+        )
+        or re.search(
+            r"(?<!semi-)(?<!semi )\bannual report(?:[,;:]|\s+for the year (?:ended|ending) [^.;]{1,40},)\s*(?:the |our |these )?(?:audited |condensed |consolidated |group )*$",
+            prefix,
+            re.IGNORECASE,
+        )
+        or re.search(
+            r"\bfinancial (?:statements|information) (?:for |as at )?"
+            r"(?:the )?(?:annual|full[- ]year|(?:twelve|12)[- ]months?|year (?:ended|ending))\b",
+            subject,
+            re.IGNORECASE,
+        )
+    )
+
+
+def standard(body, *, distinguish_conflict=False):
     """Establish the actual statement preparation basis, not nearby non-GAAP notes."""
-    text = re.sub(r"\bU\.S\.", "US", dates.cell_text(body), flags=re.IGNORECASE)
+    text = re.sub(r"\bU\.S\.(?:A\.)?", "US", dates.cell_text(body), flags=re.IGNORECASE)
     text = re.sub(r"\bU\.K\.", "UK", text, flags=re.IGNORECASE)
     # The IASB may be declared alongside a national adoption of IAS 34.
     # For UK-only adoption also require a positive statement linking this
     # interim's accounting policies to the most recent Form 20-F.
     iasb = re.search(
         IFRS_STANDARD
-        + r"[^.;]{0,110}as issued by (?:the )?(?:international accounting standards board|IASB)",
+        + r"[^.;]{0,110}as issued by (?:the )?(?:international accounting standards? board|IASB)",
         text,
         re.IGNORECASE,
     )
@@ -50,16 +86,19 @@ def standard(body):
         text,
         re.IGNORECASE,
     )
-    declarations = re.findall(
-        r"(\b(?:interim |condensed |consolidated |group |half[- ]year |unaudited )+financial statements|"
+    declarations = re.finditer(
+        r"(\b(?:interim |semi[- ]annual |condensed |consolidated |group |half[- ]year |unaudited )+financial (?:statements|information)|"
         r"\bcondensed set of financial statements|financial (?:statements|report) for the (?:half[- ]year|six months))"
         r"([^.;]{0,130}?)\s+(?:has |have |are |were |is )?(?:been )?"
-        r"(?:prepared in (?:accordance|conformity) with|(?:also )?comply with) ([^.;]{1,420})",
+        r"(?:(?:prepared|presented)(?: on a going concern basis and)? in (?:accordance|conformity|compliance) with|(?:also )?comply with) ([^.;]{1,420})",
         text,
         re.IGNORECASE,
     )
     local = set()
-    for _, qualifier, clause in declarations:
+    for declaration in declarations:
+        subject, qualifier, clause = declaration.groups()
+        if annual_subject(text, declaration.start(), subject + qualifier):
+            continue
         # "Statements include financial measures that are not prepared
         # under IFRS" describes those non-statutory measures, not the
         # preparation basis of the statements themselves.
@@ -127,7 +166,13 @@ def standard(body):
         local.add("IFRS")
         local.discard("AASB")
     if local:
-        return next(iter(local)) if len(local) == 1 else None
+        return (
+            next(iter(local))
+            if len(local) == 1
+            else "conflict"
+            if distinguish_conflict
+            else None
+        )
     found = set()
     # Short, expressly labelled statement headings and basis captions may
     # omit "financial statements" in the sentence itself; don't harvest a
@@ -139,6 +184,8 @@ def standard(body):
         re.IGNORECASE,
     ):
         val = match[1].lower()
+        if annual_subject(text, match.start(), match[0].split("prepared")[0]):
+            continue
         if re.search(
             r"\b(?:not|never|non[- ]IFRS)\b", match[0].lower().split("prepared", 1)[0]
         ):
@@ -158,31 +205,179 @@ def standard(body):
             found.add("US GAAP")
         elif re.search(r"gaap|accounting standard|financial reporting standard", val):
             found.add("other")
-    return next(iter(found)) if len(found) == 1 else None
+    # Some issuers use a directly attached basis caption, rather than a
+    # preparation note. Require the complete statutory statement title and
+    # an immediately following six-month duration; a financial-results
+    # highlight or non-GAAP comparison is not a basis declaration.
+    caption = re.compile(
+        r"\bunaudited (" + US_STANDARD + "|" + IFRS_STANDARD + r") "
+        r"financial (?:& operational data|statements?)\s+"
+        r"(?:condensed |interim |unaudited )*consolidated statements? of "
+        r"(?:income|operations|profit (?:or|and) loss|comprehensive income(?: / \(loss\))?)"
+        r"(?:\s*\[as reported\])?\s*(?:unaudited )?"
+        r"(?:six|6)[- ]months? ended\b",
+        re.IGNORECASE,
+    )
+    for match in caption.finditer(text):
+        leadin = text[max(0, match.start() - 32) : match.start()].lower()
+        if re.search(r"\b(?:not|non[- ]|adjusted|underlying)\s*$", leadin):
+            continue
+        found.add(
+            "US GAAP" if re.fullmatch(US_STANDARD, match[1], re.IGNORECASE) else "IFRS"
+        )
+    return (
+        next(iter(found))
+        if len(found) == 1
+        else "conflict"
+        if found and distinguish_conflict
+        else None
+    )
 
 
-def packet(body, accession, file, filed, doc):
+def expected_standard(doc):
     basis = foreign.basis_of(doc)
-    expected = (
+    return (
         "IFRS"
         if basis is sec_ifrs.IFRS_BASIS
         else "US GAAP"
         if basis is sec_ifrs.US_GAAP_FOREIGN_BASIS
         else None
     )
+
+
+def literal_cells(body, accession, file, filed, doc, *, issuer_names=()):
+    """Unqualified table candidates. May NOT be passed to project directly."""
+    return tables.read(
+        body,
+        accession,
+        file,
+        filed,
+        doc["currency"],
+        issuer_symbol=doc.get("symbol"),
+        **({"issuer_names": issuer_names} if issuer_names else {}),
+    )
+
+
+def packet(body, accession, file, filed, doc, *, issuer_names=()):
+    expected = expected_standard(doc)
     if not expected or standard(body) != expected:
         return []
     return [
         dict(c, standard=expected)
-        for c in tables.read(
-            body,
-            accession,
-            file,
-            filed,
-            doc["currency"],
-            issuer_symbol=doc.get("symbol"),
+        for c in literal_cells(
+            body, accession, file, filed, doc, issuer_names=issuer_names
         )
     ]
+
+
+COMPANION = re.compile(
+    r"\b(?:accompanying|attached|enclosed) "
+    r"(?:interim |condensed |unaudited |half[- ]year |semi[- ]annual )*"
+    r"(?:consolidated |group )(?:interim |condensed |unaudited )*financial statements"
+    r"\s+(?:for|covering) (?:the )?(?:half[- ]year|(?:six|6)[- ]months?)"
+    r"(?: period)? (?:ended|to)\s+("
+    + tables.DATE.pattern
+    + r")\s*(?:\(unaudited\)\s*)?,?\s*(?:were |are |have |has |had )?(?:been )?"
+    r"prepared in (?:accordance|conformity|compliance) with [^.;]{1,280}",
+    re.IGNORECASE,
+)
+
+
+def companion_basis(body, accession, filename, filed):
+    """Only an expressly linked, dated set of statements is bridge evidence.
+
+    No annual standard, boilerplate cover note or generic IFRS/US GAAP mention
+    is eligible. Store the literal preparation declaration, not the HTML.
+    """
+    text = re.sub(r"\bU\.S\.(?:A\.)?", "US", dates.cell_text(body), flags=re.IGNORECASE)
+    declarations = list(COMPANION.finditer(text))
+    if not declarations:
+        return []
+    actual = standard(body, distinguish_conflict=True)
+    if actual not in ("IFRS", "US GAAP"):
+        return []
+    proof = []
+    for declaration in declarations:
+        statement = declaration.group(0)
+        if re.search(
+            r"\b(?:not|never|adjusted|non[- ](?:gaap|ifrs)|pro forma|individual)\b",
+            statement,
+            re.IGNORECASE,
+        ):
+            continue
+        end = tables.dates(declaration.group(1))
+        # Require the current release date boundary. No mismatched historical or
+        # annual note may set the accounting basis of this document.
+        if len(end) != 1:
+            continue
+        end = end.pop().isoformat()
+        if not 0 <= fin.days_between(end, filed) <= 120:
+            continue
+        local = standard(statement)
+        if local != actual:
+            continue
+        proof.append(
+            {
+                "accession": accession,
+                "file": filename,
+                "end": end,
+                "standard": local,
+                "declaration": statement,
+            }
+        )
+    return proof
+
+
+def resolve_companion(accession, unqualified, proofs, accepted, expected):
+    """Qualify one unambiguous same-accession half-year table.
+
+    A date match alone is insufficient: it needs the explicit accompanying-
+    statements declaration and exactly one otherwise unqualified report which
+    presents that period. Already qualified statements elsewhere in this filing,
+    multiple candidate files, conflicting declarations, or quarterly income
+    make the association ambiguous. Independent comparison remains mandatory.
+    """
+    result = []
+    documents = sorted({c["file"] for c in unqualified if c["accession"] == accession})
+    for file in documents:
+        cells = [
+            c for c in unqualified if c["file"] == file and c["accession"] == accession
+        ]
+        half = [c for c in cells if c["kind"] == "halfYear" and c["field"] in INCOME]
+        if not half or any(c["kind"] == "quarterly" for c in cells):
+            continue
+        end = max(c["end"] for c in half)
+        dates_in_report = {c["end"] for c in half}
+        if any(
+            d != end and not 345 <= fin.days_between(d, end) <= 385
+            for d in dates_in_report
+        ):
+            continue
+        matches = [p for p in proofs if p["end"] == end and p["accession"] == accession]
+        if (
+            not matches
+            or any(p["standard"] != expected or p["file"] == file for p in matches)
+            or any(
+                c["file"] != file
+                and c["accession"] == accession
+                and c["end"] == end
+                and c["kind"] == "halfYear"
+                and c["field"] in INCOME
+                for c in unqualified
+            )
+            or any(
+                c["accession"] == accession and c["end"] == end and c["field"] in INCOME
+                for c in accepted
+            )
+        ):
+            continue
+        proof = min(matches, key=lambda p: (p["file"], p["declaration"]))
+        result.extend(
+            dict(c, standard=expected, standardEvidence=proof)
+            for c in cells
+            if c["kind"] in ("halfYear", "instant") and c["end"] in dates_in_report
+        )
+    return result
 
 
 # This supplement is only for corroboration, never a replacement for an
@@ -325,8 +520,14 @@ def project(doc, cells, annual, asof):
         return None, {"no-verified-statutory-table": 1}
     by = defaultdict(list)
     accessions = defaultdict(list)
+    observed_quarters = set()
     for c in cells:
         if c["filed"] <= asof and c["currency"] == doc.get("currency"):
+            if c["kind"] == "quarterly" and c["field"] in INCOME:
+                observed_quarters.add(c["end"])
+            if c.get("cadenceOnly") is True:
+                reject["quarter-cadence-evidence-only"] += 1
+                continue
             ident = (c["kind"], c["end"], c["field"], c["standard"], c.get("epsBasis"))
             by[ident].append(c)
             accessions[c["accession"]].append((ident, c))
@@ -382,6 +583,7 @@ def project(doc, cells, annual, asof):
                     "concept",
                     "taggedOnly",
                     "start",
+                    "standardEvidence",
                 )
                 if k in c
             },
@@ -491,11 +693,9 @@ def project(doc, cells, annual, asof):
                     for d in stored_quarter_ends
                 )
                 or any(
-                    key[0] == "quarterly"
-                    and key[2] in INCOME
-                    and fiscal_key(key[1], "quarterly", annual)
-                    and fiscal_key(key[1], "quarterly", annual)[0] == fy
-                    for key in by
+                    (period := fiscal_key(quarter_end, "quarterly", annual))
+                    and period[0] == fy
+                    for quarter_end in observed_quarters
                 )
             ):
                 reject["quarter-or-ytd-not-half-only"] += 1

@@ -255,7 +255,9 @@ def preserves_values(before, after):
     return True
 
 
-def review_issuer(sec, cik, raw, doc, annual, asof, previous, *, archive=None):
+def review_issuer(
+    sec, cik, raw, doc, annual, asof, previous, *, archive=None, issuer_names=()
+):
     """Production and offline entry point. Not a second HTTP budget.
 
     Retain only compact evidence and cursor (no HTML). A timeout during a
@@ -268,7 +270,7 @@ def review_issuer(sec, cik, raw, doc, annual, asof, previous, *, archive=None):
 
     since = (asof - timedelta(days=3 * 366 + 120)).isoformat()
     identity = [
-        2,  # A cursor from a different discovery/proof policy is not reusable.
+        3,  # New basis policy; older discovery cursors lack companion evidence.
         str(int(cik)),
         doc.get("currency"),
         (foreign.basis_of(doc).taxonomy if foreign.basis_of(doc) else None),
@@ -281,6 +283,7 @@ def review_issuer(sec, cik, raw, doc, annual, asof, previous, *, archive=None):
         "unread": dict(previous.get("unread", {})),
     }
     pending = dict(previous.get("pending", {}))
+    basis_pending = deepcopy(previous.get("basisPending", {}))
     # 404s re-enter discovery on a later sweep; don't retry the same unavailable
     # attachment every time we resume the next day.
     if (
@@ -319,7 +322,55 @@ def review_issuer(sec, cik, raw, doc, annual, asof, previous, *, archive=None):
                 body = sec.get_text("https://www.sec.gov" + path)
                 if body:
                     name = path.rsplit("/", 1)[1]
-                    cells = interim.packet(body, acc, name, filed, doc)
+                    # Parse the document's exact preparation basis once. This
+                    # is the same qualification as interim.packet, before any
+                    # unqualified companion candidates may be considered.
+                    expected = interim.expected_standard(doc)
+                    basis = interim.standard(body, distinguish_conflict=True)
+                    cells = (
+                        [
+                            dict(c, standard=expected)
+                            for c in interim.literal_cells(
+                                body, acc, name, filed, doc, issuer_names=issuer_names
+                            )
+                        ]
+                        if expected and basis == expected
+                        else []
+                    )
+                    # An adjacent exhibit cannot supply an unqualified standard
+                    # to the whole 6-K. Retain only small per-accession candidates
+                    # and explicit declarations, until that accession is read.
+                    candidates = basis_pending.setdefault(
+                        acc, {"cells": [], "proofs": [], "conflict": []}
+                    )
+                    candidates["cells"] = [
+                        c for c in candidates["cells"] if c["file"] != name
+                    ]
+                    candidates["proofs"] = [
+                        p for p in candidates["proofs"] if p["file"] != name
+                    ]
+                    candidates["conflict"] = [
+                        f for f in candidates.get("conflict", []) if f != name
+                    ]
+                    if basis is not None and basis != expected:
+                        candidates["conflict"].append(name)
+                    if (
+                        basis is None
+                        and expected
+                        and re.search(
+                            r"\b(?:half[- ]year|(?:six|6)[- ]months?|first half)\b",
+                            lane.announced.cell_text(body),
+                            re.IGNORECASE,
+                        )
+                    ):
+                        candidates["cells"].extend(
+                            interim.literal_cells(
+                                body, acc, name, filed, doc, issuer_names=issuer_names
+                            )
+                        )
+                    candidates["proofs"].extend(
+                        interim.companion_basis(body, acc, name, filed)
+                    )
                     if p := packet(body, cik, acc, filed):
                         # A bare inline USD/shares amount does not identify
                         # ordinary versus ADS; XBRL is only corroboration of
@@ -338,11 +389,23 @@ def review_issuer(sec, cik, raw, doc, annual, asof, previous, *, archive=None):
                 else:
                     state["unread"][acc] = "one-or-more-originals-unavailable"
                 pending[acc].pop(0)
+            candidates = basis_pending.pop(acc, {"cells": [], "proofs": []})
+            if not candidates.get("conflict") and acc not in state["unread"]:
+                state["cells"].extend(
+                    interim.resolve_companion(
+                        acc,
+                        candidates["cells"],
+                        candidates["proofs"],
+                        state["cells"],
+                        interim.expected_standard(doc),
+                    )
+                )
             del pending[acc]
             state["done"][acc] = filed
     except lane.releases.OutOfBudget:
         partial = True
     state["pending"] = pending
+    state["basisPending"] = basis_pending
     state["complete"] = not partial
     state["checkedOn"] = asof.isoformat()
     # Don't project a partially read same-day sibling or miss contrary evidence
@@ -452,6 +515,7 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
             now.date(),
             state.get(key, {}),
             archive=archive,
+            issuer_names=coverage.get("issuerNames", ()),
         )
         changed = result or changed
         if changed != doc:

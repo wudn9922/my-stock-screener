@@ -97,6 +97,9 @@ def announcements(sec, cik, since, coverage=None):
         if not (isinstance(page.get("filingTo"), str) and page["filingTo"] < since):
             blocks.append(sec.get_json("https://data.sec.gov/submissions/" + page["name"]) or {})
     if coverage is not None and isinstance(main, dict) and str(main.get("cik", "")).zfill(10) == str(cik).zfill(10):
+        import filed_interim_owners
+        if names := filed_interim_owners.issuer_names(main, cik):
+            coverage["issuerNames"] = names
         fields = ("form", "filingDate", "accessionNumber", "reportDate")
         if all(block.get("form") and all(isinstance(block.get(k), list)
                and len(block[k]) == len(block["form"]) for k in fields) for block in blocks):

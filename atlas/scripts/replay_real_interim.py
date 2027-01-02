@@ -5,9 +5,9 @@ First fetch the pack ref outside this program, then run from the repository:
     --submissions /path/to/submissions.zip --as-of 2027-01-02
 Or supply --pack-dir /path/to/extracted-pack instead. Git object reads disable
 network protocols and lazy fetch. --reports defaults to docs/report/financials.
-The source pack has all listed 6-Ks, some directory entries and 39 original
-bodies; an omitted directory or body is recorded as unavailable, not an
-unfiled report. It has no document-type/description metadata, so the offline
+A source pack lists 6-Ks, selected directory entries and original bodies
+with byte counts and SHA-256. An omitted directory or body is recorded as
+unavailable in the pack, not as an unfiled report. It has no document-type/description metadata, so the offline
 index contains only the supplied paths, lengths and a neutral 6-K type.
 No network, report publication, or changes to the original financials.
 The submissions archive can be a compact subset containing the authentic
@@ -17,6 +17,8 @@ Operator-managed issuers and issuers outside foreign coverage stay excluded.
 The real production reviewer and writer run in a temporary copy, then replay
 independently from a clean cursor to prove that a second run changes nothing.
 One JSON result per issuer (including all added cells, receipts and reasons).
+Optional --candidate-cells adds literal/inline evidence for independently
+auditing proposals; an unverified candidate is never a saved financial value.
 """
 
 import argparse
@@ -37,6 +39,7 @@ from zipfile import ZipFile
 import audit_filed_interim
 import build_financials as fin
 import filed_cadence_release as review
+import filed_interim_owners
 import fill_foreign_release_quarters as lane
 
 REQUEST_LIMIT = 48
@@ -329,7 +332,7 @@ def added_values(before, after):
     return changes
 
 
-def run_pass(out, symbol, cik, rows, catalog, bodies, annual, asof):
+def run_pass(out, symbol, cik, rows, catalog, bodies, annual, asof, *, issuer_names=(), candidates=False):
     """Reset the ledger each replay; do not mistake a retained cursor for idempotence."""
     status, initial = fin.load_document(out / f"{symbol}.json", symbol)
     if status != "ok":
@@ -346,7 +349,7 @@ def run_pass(out, symbol, cik, rows, catalog, bodies, annual, asof):
             sec = OfflineSec(cik, catalog, bodies)
             previous = json.dumps(state, sort_keys=True)
             updated, state = review.review_issuer(
-                sec, cik, rows, doc, annual, asof, state
+                sec, cik, rows, doc, annual, asof, state, issuer_names=issuer_names
             )
             events.extend(sec.events)
             round_requests.append(sec.requests)
@@ -379,6 +382,7 @@ def run_pass(out, symbol, cik, rows, catalog, bodies, annual, asof):
             )
     return {
         "changes": changes,
+        **({"candidateCells": state.get("cells", []), "secIssuerNames": issuer_names} if candidates else {}),
         "reasons": state.get("tableReasons", {}),
         "stateReason": state.get("reason"),
         "unreadFilings": state.get("unread", {}),
@@ -389,13 +393,13 @@ def run_pass(out, symbol, cik, rows, catalog, bodies, annual, asof):
     }
 
 
-def replay_symbol(out, symbol, issuer, rows, catalog, bodies, annual, asof):
+def replay_symbol(out, symbol, issuer, rows, catalog, bodies, annual, asof, *, issuer_names=(), candidates=False):
     path = out / (symbol + ".json")
     initial = path.read_bytes()
-    result = run_pass(out, symbol, issuer["cik"], rows, catalog, bodies, annual, asof)
+    result = run_pass(out, symbol, issuer["cik"], rows, catalog, bodies, annual, asof, issuer_names=issuer_names, candidates=candidates)
     first_bytes = path.read_bytes()
     first_index = (out / "index.json").read_bytes()
-    repeat = run_pass(out, symbol, issuer["cik"], rows, catalog, bodies, annual, asof)
+    repeat = run_pass(out, symbol, issuer["cik"], rows, catalog, bodies, annual, asof, issuer_names=issuer_names)
     if (
         repeat["changes"]
         or path.read_bytes() != first_bytes
@@ -413,7 +417,7 @@ def replay_symbol(out, symbol, issuer, rows, catalog, bodies, annual, asof):
     return result
 
 
-def drive(pack, report, asof, submissions=None, selected=None):
+def drive(pack, report, asof, submissions=None, selected=None, *, candidates=False):
     issuers, rows, catalogs, bodies, counts = pack
     if selected and not selected <= issuers.keys():
         raise ValueError("requested symbol not in fixture")
@@ -460,6 +464,13 @@ def drive(pack, report, asof, submissions=None, selected=None):
                 if submissions is not None
                 else saved_annual_ends(doc, asof.isoformat())
             )
+            verified_names = ()
+            if submissions is not None:
+                try:
+                    record = json.loads(submissions.read(f'CIK{int(issuer["cik"]):010d}.json'))
+                except KeyError:
+                    record = None
+                verified_names = filed_interim_owners.issuer_names(record, issuer["cik"])
             yield {
                 **result,
                 "currency": doc.get("currency"),
@@ -474,6 +485,7 @@ def drive(pack, report, asof, submissions=None, selected=None):
                     bodies[symbol],
                     annual,
                     asof,
+                    issuer_names=verified_names, candidates=candidates,
                 ),
             }
 
@@ -492,6 +504,7 @@ def main():
     parser.add_argument(
         "--symbol", action="append", help="optional subset for debugging"
     )
+    parser.add_argument("--candidate-cells", action="store_true", help="include underlying proof cells for the offline receipt audit")
     args = parser.parse_args()
     if args.pack_ref:
         read, rev = git_reader(root, args.pack_ref)
@@ -507,9 +520,9 @@ def _with_submissions(pack, args):
     selected = set(args.symbol or ())
     if args.submissions:
         with ZipFile(args.submissions) as archive:
-            yield from drive(pack, args.reports, args.as_of, archive, selected)
+            yield from drive(pack, args.reports, args.as_of, archive, selected, candidates=args.candidate_cells)
     else:
-        yield from drive(pack, args.reports, args.as_of, selected=selected)
+        yield from drive(pack, args.reports, args.as_of, selected=selected, candidates=args.candidate_cells)
 
 
 if __name__ == "__main__":
