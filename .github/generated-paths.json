@@ -37,7 +37,7 @@
     "conservativePeModelscopeBudget": [".cache/conservative-pe-modelscope-budget.json"],
     "conservativePeStress": ["docs/report/conservative-pe-stress.json"],
     "warrants": ["docs/report/warrants/*.json", ".cache/warrant-publication-state.json"],
-    "research": ["docs/report/research/**"],
+    "research": ["docs/report/research/**", "docs/report/fx/usd-monthly.json"],
     "chips": ["docs/report/tw-chips.json"],
     "themes": ["docs/report/themes-tw.json"],
     "rates": ["docs/report/rates.json", "docs/report/rates-history.json", "docs/report/jp-rates.json", "docs/report/yield-band-params.json"],

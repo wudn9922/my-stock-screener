@@ -210,6 +210,10 @@ jobs:
         env:
           MODULE: ${{ matrix.module }}
         run: python scripts/research_publish.py stage "$MODULE" --dest /tmp/research-output
+      # One existing world window only; no duplicate requests on pushes, reruns or recollections.
+      - name: Collect official monthly USD rates (retain prior publication on source failure)
+        if: matrix.module == 'world' && vars.GENERATED_BRANCH_MODE == '1' && github.event.schedule == '23 11 * * 1-5' && github.run_attempt == '1'
+        run: python scripts/research_monthly_fx.py --output /tmp/research-output/world/_usd-monthly.json --best-effort
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: research-snapshot-${{ matrix.module }}

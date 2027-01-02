@@ -16,6 +16,10 @@ function setup(otherWeights: number[] = [1], axis = 20) {
     observe = observe;
     disconnect = disconnect;
   });
+  let nextFrame: (() => void) | undefined;
+  vi.stubGlobal('requestAnimationFrame', (run: () => void) => { nextFrame = run; return 1; });
+  vi.stubGlobal('cancelAnimationFrame', () => { nextFrame = undefined; });
+  const paint = () => { const run = nextFrame; nextFrame = undefined; run?.(); };
   let paneSpace = 0, baseline = 420, focus = false;
   const viewport = { style: {
     setProperty(name: string, value: string) {
@@ -36,7 +40,7 @@ function setup(otherWeights: number[] = [1], axis = 20) {
     timeScale: () => ({ height: () => axis }) } as unknown as IChartApi;
   const series = { getPane: () => panes.at(-1) } as unknown as ISeriesApi<'Histogram'>;
   const cleanup = reserveForeignFlowSpace(chart, series);
-  return { resize: () => resize(), setBase: (n: number) => { baseline = n; }, setFocus: (v: boolean) => { focus = v; },
+  return { resize: () => { resize(); paint(); }, notify: () => resize(), paint, setBase: (n: number) => { baseline = n; }, setFocus: (v: boolean) => { focus = v; },
     size: () => paneSpace, cleanup, disconnect, host, observe, pricePane,
     setExtraPane: (on: boolean) => { panes = [1, ...(on ? [0.3] : []), 0.27].map(pane); } };
 }
@@ -75,6 +79,19 @@ it('remeasures when a native indicator pane changes the price pane without resiz
   expect(view.size()).toBe(110);
   view.cleanup?.();
   expect(view.disconnect).toHaveBeenCalledOnce();
+});
+
+it('never changes the observed height while sizes are being delivered, and drops a pending change on cleanup', () => {
+  const view = setup();
+  view.setBase(520);
+  view.notify(); view.notify();
+  expect(view.size()).toBe(110); // Writing here is what WebKit reports as a ResizeObserver loop.
+  view.paint();
+  expect(view.size()).toBe(136);
+  view.setBase(420); view.notify();
+  view.cleanup?.();
+  view.paint();
+  expect(view.size()).toBe(0);
 });
 
 it('preserves an odd-height mobile price pane on the native even-pixel chart grid', () => {
