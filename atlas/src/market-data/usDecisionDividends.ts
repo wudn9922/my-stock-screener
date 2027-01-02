@@ -7,7 +7,7 @@ export type DividendReceipt = { symbol: string; result: CorporateEventsResult };
 export function usesUsDecisionDividends(symbol: string) {
   return getMarketProfile(symbol).market === 'US' && !isIndexSymbol(symbol) && !worldAssetFor(symbol);
 }
-export async function readDecisionDividends(provider: MarketDataProvider, symbol: string, signal: AbortSignal): Promise<DividendReceipt | null> {
+export async function readDecisionDividends(provider: Pick<MarketDataProvider, 'getCorporateEvents'>, symbol: string, signal: AbortSignal): Promise<DividendReceipt | null> {
   const result = await provider.getCorporateEvents?.(symbol, undefined, signal).catch(() => null);
   return !signal.aborted && result ? { symbol, result } : null;
 }

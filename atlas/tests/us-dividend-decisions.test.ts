@@ -83,7 +83,7 @@ describe('US cash decisions use private chart evidence, independent of the displ
       expect(evaluateAlerts(stopped.definitions,raw,[],false,usAlertDecisionBars(symbol,result,'1D',cash,now)).events).toEqual([]);
     }
     const abort = new AbortController();
-    const provider = { getCorporateEvents: async () => cash.result } as Parameters<typeof readDecisionDividends>[0];
+    const provider = { getCorporateEvents: async () => cash.result };
     const old = await readDecisionDividends(provider, symbol, abort.signal);
     expect(confirmedCash('VZ',old,now)).toBeNull(); // even an empty reloaded list belongs to its own symbol
     expect(confirmedCash('VZ',receipt(),now)).toBeNull();
