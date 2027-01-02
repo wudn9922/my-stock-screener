@@ -9,7 +9,8 @@
   收件人確認是本人時，由 user-settings/ownerVolume.ts 另外換上。Yahoo 台股 5 分 K 固定缺收盤集合競價
   （13:25 為空值），開盤集合競價（09:00）也時有時無，因此不能估全日量，也不能與昨日總量比較；
   09:05～13:25 的盤中各格完整，只用同一來源的相同時段算 20 日同期，並在文字註明範圍。
-- 指數與美股 ETF 沒有估量，沿用並標明昨日同時段量；美股個股讀不到估量時也一樣。
+- 美股 ETF 與四大指數（標普、那斯達克、道瓊、那斯達克 100）同樣估量；費城半導體沒有成交量，以 SOXX 估並註明。
+- 其他指數，以及美股讀不到估量時，沿用並標明昨日同時段量。
 """
 import math
 import re
@@ -38,7 +39,13 @@ CONFIG = {
            "min_active": 0.70, "enforce_active": False},
 }
 ANNOUNCED_DATES = {"US": {"2026-12-11": "US_RUSSELL_RECONSTITUTION"}}
-SUPPORTED = {"TW": re.compile(r"[1-9]\d{3}\.TWO?"), "US": re.compile(r"[A-Z][A-Z0-9]{0,6}(?:[.-][A-Z0-9]{1,2})?")}
+# 與 TS 的 US_VOLUME_INDICES、INDEX_VOLUME_PROXIES 相同。指數 5 分量加總少於公布的全日量，只能比較、不能當全日量。
+US_INDICES = ("^GSPC", "^IXIC", "^DJI", "^NDX")
+INDEX_PROXIES = {"^SOX": "SOXX"}
+SUPPORTED = {"TW": re.compile(r"[1-9]\d{3}\.TWO?"),
+             "US": re.compile(r"[A-Z][A-Z0-9]{0,6}(?:[.-][A-Z0-9]{1,2})?|" + "|".join(map(re.escape, US_INDICES)))}
+# 官方收盤價在收盤後數秒到數分鐘才印出，指數更晚；與 volumeForecastFeed.ts 相同。
+CLOSING_PRINT_SECONDS = 6 * 3600
 
 CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/"
 HISTORY_DAYS = 56
@@ -243,16 +250,24 @@ def closing_daily_print(share_count, price, session, observed_at, meta):
     """Match a daily row to the independently reported native regular close."""
     printed_at = meta.get("regularMarketTime")
     regular_price = meta.get("regularMarketPrice")
+    # As on the website, the index's regular closing print may be much later
+    # than an ordinary stock or ETF (including the SOXX proxy).
+    close_window = CLOSING_PRINT_SECONDS if meta.get("symbol") in US_INDICES else 900
     if (not _valid_daily_total(share_count) or type(price) not in (int, float)
             or type(regular_price) not in (int, float) or not math.isfinite(price)
             or not math.isfinite(regular_price) or price <= 0 or regular_price <= 0
             or not _valid_daily_total(meta.get("regularMarketVolume"))
             or meta["regularMarketVolume"] != share_count or type(printed_at) is not int
             or printed_at in (meta.get("preMarketTime"), meta.get("postMarketTime"))
-            or not session["close"] <= printed_at <= min(observed_at, session["close"] + 900)):
+            or not session["close"] <= printed_at <= min(observed_at, session["close"] + close_window)):
         return False
     # Yahoo's OHLC row can be float32 while its regular print is a decimal value.
-    return price == regular_price or price == struct.unpack("f", struct.pack("f", regular_price))[0]
+    if price == regular_price:
+        return True
+    try:
+        return price == struct.unpack("f", struct.pack("f", regular_price))[0]
+    except OverflowError:
+        return False
 
 
 def forecast_volume(*, market, day, now, bars, completed_through, calendar, untrusted=(),
@@ -386,8 +401,9 @@ def yahoo_evidence(payload, ticker, market, now):
     result = payload["chart"]["result"][0]
     meta, quotes = result["meta"], result["indicators"]["quote"][0]
     expected = ("USD", "America/New_York") if market == "US" else ("TWD", "Asia/Taipei")
+    kinds = ("INDEX",) if ticker in US_INDICES else ("EQUITY", "ETF") if market == "US" else ("EQUITY",)
     if (meta.get("symbol") != ticker or (meta.get("currency"), meta.get("exchangeTimezoneName")) != expected
-            or meta.get("instrumentType") != "EQUITY" or meta.get("dataGranularity") != "5m"):
+            or meta.get("instrumentType") not in kinds or meta.get("dataGranularity") != "5m"):
         raise ValueError("Unexpected chart identity")
     slots = CONFIG[market]["slots"]
     regular = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
@@ -407,7 +423,7 @@ def yahoo_evidence(payload, ticker, market, now):
         end = closed if day == today else begin + slots * STEP
         if at > now or not begin <= at < end or (at - begin) % STEP:
             # 收盤時刻另有一列平盤零量，代表 Yahoo 已送完前面各格；它本身不是第 79 根。
-            if (at == end == closed == stamp and now >= end and result["timestamp"].count(at) == 1
+            if (at == end == closed and stamp and end <= stamp < end + CLOSING_PRINT_SECONDS and now >= end and result["timestamp"].count(at) == 1
                     and volume == 0 and last and price and first == high == low == last
                     and math.isclose(last, price, rel_tol=1e-6)):
                 through = max(through, end)
@@ -454,6 +470,7 @@ class VolumeForecastReader:
 
     def read(self, ticker, market):
         """任何問題都回傳 None；絕不丟出例外。"""
+        ticker = INDEX_PROXIES.get(ticker, ticker)
         if ticker not in self._cache:
             self._cache[ticker] = None
             pattern = SUPPORTED.get(market)
@@ -496,7 +513,7 @@ class VolumeForecastReader:
         alert_volume_text(ticker, None, forecast, detailed=True)
         answer["value"] = forecast
         if market == "US" and ticker != "^NDX" and self._daily_lookup and forecast.ref_date and forecast.valid_days >= MIN_DAYS:
-            # Only the existing daily batch is eligible, including an eventual SOXX proxy
+            # Only the existing daily batch is eligible, including the mapped SOXX proxy
             # (never ^SOX's own volume). Cloud Run workers have no durable daily request
             # reservation, so do not add even an alert-triggered network request here.
             daily = self._daily_lookup(ticker, now, inputs["calendar"], payload["chart"]["result"][0]["meta"])
@@ -540,14 +557,16 @@ def _same_time_text(f):
 
 def alert_volume_text(ticker, volume_ratio, forecast, detailed=False):
     """提醒用的量能文字；沒有可靠數字時回傳 None。detailed 另附 20 日同期（Discord）。"""
-    # 指數、美股 ETF 或估量讀不到時，標明是昨日同時段；Yahoo 台股延遲約 20 分鐘，與昨日比會偏低，不顯示
-    if ticker.startswith("^") or (forecast is None and not ticker.endswith((".TW", ".TWO"))):
+    # 估量讀不到時，標明是昨日同時段；Yahoo 台股延遲約 20 分鐘，與昨日比會偏低，不顯示
+    index = ticker.startswith("^")
+    comparable = forecast and (forecast.status == "special_day_skipped" or forecast.change_pct is not None or forecast.rvol20 is not None)
+    if (index and not comparable) or (forecast is None and not ticker.endswith((".TW", ".TWO"))):
         ratio = volume_ratio if isinstance(volume_ratio, (int, float)) and math.isfinite(volume_ratio) else 0
         return f"昨日同時段 {ratio:.2f} 倍" if ratio > 0 else None
     text = volume_headline(forecast) if forecast else None
     if text is None or forecast.status == "special_day_skipped":
         return text
-    notes = []
+    notes = [f"以 {INDEX_PROXIES[ticker]} 估"] if ticker in INDEX_PROXIES else []
     if forecast.close_volume_basis != "daily" and forecast.delay_minutes is not None and forecast.delay_minutes >= 5:
         notes.append(f"至 {forecast.time_key} {'台北' if forecast.market == 'TW' else 'ET'}")
     if forecast.continuous_only:

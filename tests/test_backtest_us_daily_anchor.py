@@ -94,3 +94,58 @@ class BacktestUsDailyAnchorTest(TestCase):
         self.assertEqual(replay.daily_targets([row], {**meta, "regularMarketPrice": 0.99}, calendar, after), {})
         self.assertEqual(replay.daily_targets([row], {**meta, "postMarketTime": session["close"]}, calendar, after), {})
         self.assertEqual(replay.daily_targets([row, row], meta, calendar, after), {})
+        # The real verifier permits delayed native index closes, not the
+        # same delayed print for an ordinary stock or the SOXX ETF proxy.
+        delayed = session["close"] + 3600
+        late_meta = {**meta, "regularMarketTime": delayed}
+        for ticker in ("^GSPC", "^IXIC", "^DJI", "^NDX"):
+            self.assertEqual(replay.daily_targets([row], {**late_meta, "symbol": ticker},
+                                                  calendar, delayed + 60), {day: 15600})
+        for ticker in ("AAPL", "SOXX"):
+            self.assertEqual(replay.daily_targets([row], {**late_meta, "symbol": ticker},
+                                                  calendar, delayed + 60), {})
+
+    def test_long_window_has_continuous_calendar_and_warmup(self):
+        start, end = date(2026, 8, 3), date(2026, 11, 13)
+
+        def window(_market, day):
+            anchor = date.fromisoformat(day)
+            first = anchor - timedelta(days=65)
+            last = anchor + timedelta(days=31)
+            sessions = {}
+            for offset in range((last - first).days + 1):
+                d = first + timedelta(days=offset)
+                if d.weekday() < 5:
+                    key = d.isoformat()
+                    opened = market_open("US", key)
+                    sessions[key] = {"open": opened, "close": opened + 78 * STEP, "earlyClose": False}
+            return {"sessions": sessions, "validFrom": first.isoformat(), "validTo": last.isoformat()}
+
+        with patch.object(replay, "trading_calendar", side_effect=window) as probe:
+            result = replay.replay_calendar(start, end)
+        self.assertGreaterEqual(probe.call_count, 4)
+        self.assertLessEqual(result["validFrom"], (start - timedelta(days=65)).isoformat())
+        self.assertGreaterEqual(result["validTo"], end.isoformat())
+        evaluated = {d for d in result["sessions"] if start.isoformat() <= d <= end.isoformat()}
+        self.assertEqual(evaluated, {
+            d.isoformat() for i in range((end - start).days + 1)
+            if (d := start + timedelta(days=i)).weekday() < 5
+        })
+        self.assertGreaterEqual(len(evaluated), 60)
+
+    def test_missing_and_adjusted_volume_are_not_reconstructed(self):
+        calendar = example_calendar()
+        day = min(calendar["sessions"])
+        session = calendar["sessions"][day]
+        opened = session["open"]
+        native_rows = [(opened, 1, 1, 1, 1, None), (opened + STEP, 1, 1, 1, 1, 100)]
+        payload = native_response("5m", native_rows)
+        payload["chart"]["result"][0]["indicators"]["adjclose"] = [{"volume": [500, 500]}]
+        with TemporaryDirectory() as temp:
+            path = Path(temp)
+            (path / "AAPL.5m.json").write_text(json.dumps(payload), encoding="utf-8")
+            _, rows = replay.read_snapshot(path, "AAPL", "5m")
+        self.assertEqual(replay.session_rows(rows, calendar, session["close"]), {
+            day: [(opened + STEP, 100)]
+        })
+        self.assertEqual(replay.session_rows(rows + rows, calendar, session["close"]), {})

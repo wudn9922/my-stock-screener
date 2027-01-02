@@ -183,8 +183,8 @@ class DailyCalibrationTest(unittest.TestCase):
 
 class ProxyDailyTest(unittest.TestCase):
     def test_missing_proxy_batch_falls_back_even_after_worker_restart(self):
-        now, payload = yahoo_payload("US", "2026-12-16", "11:02:00")
-        evidence = volume.yahoo_evidence(payload, "AAPL", "US", now)
+        now, payload = yahoo_payload("US", "2026-12-16", "11:02:00",
+                                     meta={"symbol": "SOXX", "instrumentType": "ETF"})
         calls = []
         queried = []
         totals = {"^SOX": DailyCalibrationTest().totals()}
@@ -197,20 +197,85 @@ class ProxyDailyTest(unittest.TestCase):
             queried.append(ticker)
             return totals.get(ticker, {})
 
-        # Current main intentionally excludes ETF/index alerts; supply the already verified
-        # 5m input that an index proxy will provide. Do not activate the index reader here.
-        with patch.object(volume, "yahoo_evidence", return_value=evidence):
-            for _ in range(2):  # two independent Cloud Run workers / empty process caches
-                reader = volume.VolumeForecastReader(fetch=fetch, clock=lambda: now, daily_lookup=lookup)
-                value = reader.read("SOXX", "US")
-                self.assertEqual(value, reader.read("SOXX", "US"))
-                self.assertIsNone(value.daily_calibration)
-                self.assertIsNone(reader.read("^SOX", "US"))
-            self.assertEqual(calls, ["SOXX", "SOXX"])  # only each worker's original 5m read
-            self.assertEqual(queried, ["SOXX", "SOXX"])
-            totals["SOXX"] = DailyCalibrationTest().totals()
+        for _ in range(2):  # two independent Cloud Run workers / empty process caches
             reader = volume.VolumeForecastReader(fetch=fetch, clock=lambda: now, daily_lookup=lookup)
-            self.assertEqual(reader.read("SOXX", "US").daily_calibration, {"factor": 2, "days": 20})
+            value = reader.read("^SOX", "US")
+            self.assertIs(value, reader.read("SOXX", "US"))
+            self.assertIsNone(value.daily_calibration)
+            self.assertRegex(volume.alert_volume_text("^SOX", 0.88, value), r"^估量較昨 .*（以 SOXX 估）$")
+        self.assertEqual(calls, ["SOXX", "SOXX"])  # only each worker's original 5m read
+        self.assertEqual(queried, ["SOXX", "SOXX"])
+        totals["SOXX"] = DailyCalibrationTest().totals()
+        reader = volume.VolumeForecastReader(fetch=fetch, clock=lambda: now, daily_lookup=lookup)
+        value = reader.read("^SOX", "US")
+        self.assertEqual(value.daily_calibration, {"factor": 2, "days": 20})
+        self.assertRegex(volume.alert_volume_text("^SOX", 0.88, value), r"^估量較昨 .*（以 SOXX 估）$")
+
+    def test_native_etfs_and_indices_use_only_own_daily_and_ndx_does_not_read(self):
+        for ticker, kind in [(t, "ETF") for t in ("SPY", "QQQ", "DIA", "IWM")] + [
+            (t, "INDEX") for t in ("^GSPC", "^IXIC", "^DJI", "^NDX")
+        ]:
+            with self.subTest(ticker):
+                now, payload = yahoo_payload("US", "2026-12-16", "11:02:00",
+                                             meta={"symbol": ticker, "instrumentType": kind})
+                queried = []
+                calls = []
+                reader = volume.VolumeForecastReader(
+                    fetch=lambda ticker, *_, recorded=calls, response=payload: recorded.append(ticker) or response,
+                    clock=lambda at=now: at,
+                    daily_lookup=lambda ticker, *_, recorded=queried: recorded.append(ticker) or DailyCalibrationTest().totals())
+                value = reader.read(ticker, "US")
+                base = volume.VolumeForecastReader(fetch=lambda *_, response=payload: response,
+                                                   clock=lambda at=now: at).read(ticker, "US")
+                self.assertIs(value, reader.read(ticker, "US"))
+                self.assertEqual(calls, [ticker])
+                if ticker == "^NDX":
+                    self.assertEqual(queried, [])
+                    self.assertEqual(value, base)
+                else:
+                    self.assertEqual(queried, [ticker])
+                    self.assertEqual(value.daily_calibration, {"factor": 2, "days": 20})
+                    self.assertEqual(value.ref_volume, base.ref_volume * 2)
+                    self.assertAlmostEqual(value.estimated_volume, base.estimated_volume * 2)
+                    self.assertEqual(value.rvol20, base.rvol20)
+                    self.assertRegex(volume.alert_volume_text(ticker, 0.88, value), r"^估量較昨 [+-]\d+\.\d%$")
+
+    def test_late_five_minute_closing_receipt_does_not_prove_daily_total(self):
+        day = "2026-12-16"
+        close = stamp(day, "16:00:00")
+        observed = close + 5400
+        totals = DailyCalibrationTest().totals()
+        daily_total = totals[day]
+        now, payload = yahoo_payload("US", day, "17:30:00",
+                                     meta={"symbol": "^GSPC", "instrumentType": "INDEX",
+                                           "regularMarketTime": close + 1800, "regularMarketVolume": daily_total - 1},
+                                     row=(close, 0))
+
+        def lookup(_ticker, _now, calendar, meta):
+            values = dict(totals)
+            if not volume.closing_daily_print(daily_total, 100.0, calendar["sessions"][day], observed, meta):
+                values.pop(day)
+            return values
+
+        reader = volume.VolumeForecastReader(fetch=lambda *_: payload, clock=lambda: now, daily_lookup=lookup)
+        value = reader.read("^GSPC", "US")
+        self.assertEqual(value.time_key, "16:00")  # #1314's delayed native close receipt remains accepted
+        self.assertEqual(value.close_volume_basis, "estimated")
+        self.assertIn("（估計）", volume.alert_volume_text("^GSPC", 0.88, value))
+        # A complete native 5m close is not independent confirmation of published daily
+        # quantity. Index regular printing may be late, but both price and volume must match.
+        payload["chart"]["result"][0]["meta"]["regularMarketVolume"] = daily_total
+        reader = volume.VolumeForecastReader(fetch=lambda *_: payload, clock=lambda: now, daily_lookup=lookup)
+        confirmed = reader.read("^GSPC", "US")
+        self.assertEqual(confirmed.close_volume_basis, "daily")
+        self.assertEqual(confirmed.estimated_volume, daily_total)
+        self.assertNotIn("（估計）", volume.alert_volume_text("^GSPC", 0.88, confirmed))
+        meta = payload["chart"]["result"][0]["meta"]
+        self.assertFalse(volume.closing_daily_print(daily_total, 100.0, self._session_for_day(day), observed,
+                                                    dict(meta, symbol="SOXX")))
+
+    def _session_for_day(self, day):
+        return FIXTURE["calendars"]["US"]["sessions"][day]
 
 
 class YahooEvidenceTest(unittest.TestCase):
@@ -227,7 +292,7 @@ class YahooEvidenceTest(unittest.TestCase):
         meta = {"regularMarketTime": stamp("2026-12-16", "11:01:00"), "regularMarketVolume": 1000}
         now, payload = yahoo_payload("US", "2026-12-16", "11:02:00", meta=meta)
         self.assertIsNone(volume.alert_volume_text("AAPL", 0.88, read("US", payload, now)))
-        for change in ({"symbol": "MSFT"}, {"instrumentType": "ETF"}, {"dataGranularity": "1d"}, {"currency": "TWD"}):
+        for change in ({"symbol": "MSFT"}, {"instrumentType": "INDEX"}, {"dataGranularity": "1d"}, {"currency": "TWD"}):
             now, payload = yahoo_payload("US", "2026-12-16", "11:02:00", meta=change)
             self.assertIsNone(read("US", payload, now), change)
 
@@ -237,8 +302,9 @@ class YahooEvidenceTest(unittest.TestCase):
         pending = read("US", payload, now)
         self.assertEqual((pending.status, pending.time_key), ("unavailable", "15:55"))
         self.assertRegex(volume.alert_volume_text("AAPL", 0.88, pending), r"^20日同期 \d\.\d\d 倍（至 15:55 ET）$")
-        now, payload = yahoo_payload("US", "2026-12-16", "16:15:00", meta={"regularMarketTime": close}, row=(close, 0))
-        self.assertRegex(volume.alert_volume_text("AAPL", 0.88, read("US", payload, now)), r"^收盤量較昨 [+-]\d+\.\d%$")
+        for late in (0, 2, 194):  # 官方收盤價多半晚幾秒到幾分鐘才印出
+            now, payload = yahoo_payload("US", "2026-12-16", "16:15:00", meta={"regularMarketTime": close + late}, row=(close, 0))
+            self.assertRegex(volume.alert_volume_text("AAPL", 0.88, read("US", payload, now)), r"^收盤量較昨 [+-]\d+\.\d%$")
 
     def test_taiwan_yahoo_compares_only_continuous_trading(self):
         now, payload = yahoo_payload("TW", "2026-12-16", "10:32:00")
@@ -297,9 +363,19 @@ class ReaderTest(unittest.TestCase):
 
         reader = volume.VolumeForecastReader(fetch=fetch, clock=lambda: now)
         self.assertIs(reader.read("AAPL", "US"), reader.read("AAPL", "US"))
-        for ticker, market in (("^GSPC", "US"), ("^TWII", "TW"), ("0050.TW", "TW")):
+        for ticker, market in (("^RUT", "US"), ("^TWII", "TW"), ("0050.TW", "TW")):
             self.assertIsNone(reader.read(ticker, market))
         self.assertEqual(calls, ["AAPL"])
+
+    def test_etfs_and_us_indices_are_forecast_and_sox_follows_its_labelled_etf(self):
+        calls = []
+        for ticker, kind in (("SPY", "ETF"), ("^GSPC", "INDEX"), ("^SOX", "ETF")):
+            source = volume.INDEX_PROXIES.get(ticker, ticker)
+            now, payload = yahoo_payload("US", "2026-12-16", "11:02:00", meta={"symbol": source, "instrumentType": kind})
+            reader = volume.VolumeForecastReader(fetch=lambda name, *_, p=payload: calls.append(name) or p, clock=lambda at=now: at)
+            text = volume.alert_volume_text(ticker, 0.88, reader.read(ticker, "US"))
+            self.assertRegex(text, r"^估量較昨 [+-]\d+\.\d%" + ("（以 SOXX 估）$" if ticker == "^SOX" else "$"))
+        self.assertEqual(calls, ["SPY", "^GSPC", "SOXX"])
 
 
 
@@ -369,7 +445,11 @@ class MessageTest(unittest.TestCase):
         self.assertEqual(self.push("MSFT", 0.88, closed), "現價 465.91（距 MA22 +1.04%）｜收盤量較 12/24 -26.3%")
         self.assertEqual(self.discord("MSFT", 0.88, closed), "量能｜收盤量較 12/24 -26.3%")
 
-    def test_index_keeps_its_labelled_same_time_ratio(self):
+    def test_index_uses_the_estimate_and_falls_back_to_the_labelled_ratio(self):
+        self.assertEqual(self.discord("^GSPC", 0.88, self.FORECAST), "量能｜估量較昨 +12.3%｜20日同期 1.35 倍")
+        # 指數的 5 分量加總不是公布的全日量，不單獨顯示數量
+        total = volume.VolumeForecast(status="post_close", current_volume=1_436_700_677)
+        self.assertEqual(self.discord("^GSPC", 0.88, total), "量能｜昨日同時段 0.88 倍")
         self.assertEqual(self.discord("^GSPC", 0.88, None), "量能｜昨日同時段 0.88 倍")
         self.assertEqual(self.push("^GSPC", 0.88, None), "現價 465.91（距 MA22 +1.04%）｜昨日同時段 0.88 倍")
         self.assertEqual(self.discord("^TWII", None, None), "量能｜無資料")

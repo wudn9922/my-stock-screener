@@ -2,8 +2,9 @@
 
 Supply retained, authorized Yahoo v8 native chart responses in an external directory:
 <SYMBOL>.5m.json[.gz] and <SYMBOL>.1d.json[.gz] (regular session only).
-The snapshot time is a required ISO timestamp. The input may include warm-up dates
-before the evaluation start. Both models see exactly those 5m buckets completed by
+The snapshot time is a required ISO timestamp. Include separate warm-up dates
+before the evaluation start (at least 20 normal sessions); the evaluation itself may
+span 60 trading sessions or more. Both models see exactly those 5m buckets completed by
 each evaluation time, and the daily-anchor model sees *only* earlier daily totals.
 The target daily total is used solely to score errors. Historical Yahoo snapshots
 can incorporate later vendor revisions; this is a chronology-safe replay, not proof
@@ -30,6 +31,7 @@ from breakout_alert.volume_forecast import (
     STEP,
     WINDOW,
     classify_day,
+    closing_daily_print,
     forecast_volume,
     trading_calendar,
 )
@@ -68,6 +70,7 @@ def read_snapshot(folder, ticker, interval):
         or meta.get("instrumentType") != expected_type
     ):
         raise ValueError("wrong snapshot identity, unit, or interval")
+    # Only the native quote column is evidence; ignore adjusted/derived volume elsewhere.
     quote, = result["indicators"]["quote"]
     rows = zip(
         result["timestamp"], quote["open"], quote["high"], quote["low"],
@@ -124,16 +127,8 @@ def daily_targets(rows, meta, calendar, observed):
             continue
         # Same-session snapshot needs official close evidence instead of assuming a
         # response timestamp after close means Yahoo has already published the total.
-        if day == retrieval_day:
-            stamp = meta.get("regularMarketTime")
-            if (
-                type(stamp) is not int
-                or not s["close"] <= stamp <= min(s["close"] + 900, observed)
-                or stamp in (meta.get("preMarketTime"), meta.get("postMarketTime"))
-                or row[-2] != meta.get("regularMarketPrice")
-                or row[-1] != meta.get("regularMarketVolume")
-            ):
-                continue
+        if day == retrieval_day and not closing_daily_print(row[-1], row[-2], s, observed, meta):
+            continue
         totals[day] = row[-1]
     return {d: v for d, v in totals.items() if d not in rejected}
 
@@ -202,6 +197,26 @@ def summary(rows):
     }
 
 
+def replay_calendar(start, end):
+    # Merge overlapping windows instead of calling only the endpoints: a long
+    # evaluation must not silently interpret days in a gap as holidays.
+    calendar = {"sessions": {}}
+    anchor = start
+    while True:
+        part = trading_calendar("US", anchor.isoformat())
+        if calendar.get("validTo") and part["validFrom"] > calendar["validTo"]:
+            raise ValueError("discontinuous replay calendar coverage")
+        for day, session in part["sessions"].items():
+            if day in calendar["sessions"] and calendar["sessions"][day] != session:
+                raise ValueError(f"conflicting replay calendar session: {day}")
+            calendar["sessions"][day] = session
+        calendar["validFrom"] = min(calendar.get("validFrom", part["validFrom"]), part["validFrom"])
+        calendar["validTo"] = max(calendar.get("validTo", part["validTo"]), part["validTo"])
+        if anchor == end:
+            return calendar
+        anchor = min(anchor + timedelta(days=30), end)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
@@ -209,17 +224,10 @@ def main():
     parser.add_argument("--end", required=True, type=date.fromisoformat)
     parser.add_argument("--retrieved-at", required=True, type=datetime.fromisoformat)
     args = parser.parse_args()
-    if args.retrieved_at.tzinfo is None or not 0 <= (args.end - args.start).days < 65:
-        parser.error("a timezone-aware retrieval time and an ordered date range of up to 65 days are required")
+    if args.retrieved_at.tzinfo is None or args.start > args.end:
+        parser.error("a timezone-aware retrieval time and ordered date range are required")
     observed = int(args.retrieved_at.timestamp())
-    # Reuse the production exchange calendar and announced exceptional-day registry.
-    # Its bounded windows are combined so every warm-up session can be classified.
-    calendar = {"sessions": {}}
-    for anchor in (args.start, args.end):
-        part = trading_calendar("US", anchor.isoformat())
-        calendar["sessions"].update(part["sessions"])
-        calendar["validFrom"] = min(calendar.get("validFrom", part["validFrom"]), part["validFrom"])
-        calendar["validTo"] = max(calendar.get("validTo", part["validTo"]), part["validTo"])
+    calendar = replay_calendar(args.start, args.end)
     groups = {"stocks": STOCKS, "etfs": ETFS, "indices": INDICES, "controls": CONTROLS}
     by_group, per_symbol = {}, {}
     for name, tickers in groups.items():
@@ -238,7 +246,10 @@ def main():
                           "times": {clock: summary(paired[clock]) for clock in TIMES}}
     print(json.dumps({
         "retrievedAt": args.retrieved_at.isoformat(), "start": args.start.isoformat(), "end": args.end.isoformat(),
-        "unit": "percent", "warmupNormalDays": WINDOW, "groups": by_group, "perSymbol": per_symbol,
+        "unit": "percent", "warmupNormalDays": WINDOW,
+        "evaluationTradingSessions": sum(args.start.isoformat() <= day <= args.end.isoformat()
+                                          for day in calendar["sessions"]),
+        "groups": by_group, "perSymbol": per_symbol,
     }, indent=2))
 
 

@@ -1,4 +1,4 @@
-import { yahooDailyVolumeReceipt, yahooVolumeReceipt } from './volumeForecastFeed';
+import { usVolumeInstrument, yahooDailyVolumeReceipt, yahooVolumeReceipt } from './volumeForecastFeed';
 import { usGridStart, usGridMinutes } from './usIntradayGrid';
 import { YAHOO_SOURCE } from './YahooSource';
 import { foreignIndexDailyDate, foreignIndexPrintDate, observeIndex, indexZone, type IndexObservation } from './foreignIndex';
@@ -18,7 +18,7 @@ import {
   isSessionCloseObservation,
   SESSION_CLOSE_SOURCE_QUALIFIER,
 } from './MarketDataProvider';
-import { calendarDate, marketDateTime, sessionDate, TAIWAN_INDEX_EXCHANGES, US_SYMBOL_REGEX, type MarketProfile } from './MarketProfile';
+import { calendarDate, marketDateTime, sessionDate, TAIWAN_INDEX_EXCHANGES, US_SYMBOL_REGEX, US_VOLUME_INDICES, type MarketProfile } from './MarketProfile';
 import { marketCalendar, type CalendarSession, type MarketCalendarStore } from './MarketCalendar';
 import { isTaiwanNativeInterval, isTaiwanIntervalStamp } from './taiwanIntradayClock';
 import { isQuarantinedBar, validKline } from './KlineIntegrity';
@@ -148,9 +148,9 @@ function checkUsVolumeBound(meta: YahooChartResult['meta'], bars: readonly Bar[]
   calendar: Pick<MarketCalendarStore, 'sessionForDate'>): {
     session?: BarResult['yahooVolumeSession']; conflict?: YahooVolumeBound; reconciled?: YahooVolumeBound;
   } {
-  if (!meta || market.market !== 'US' || !US_SYMBOL_REGEX.test(meta.symbol)
+  if (!meta || market.market !== 'US' || !(US_SYMBOL_REGEX.test(meta.symbol) || US_VOLUME_INDICES.includes(meta.symbol))
     || meta.exchangeTimezoneName !== market.timezone || meta.currency !== 'USD'
-    || !['EQUITY', 'ETF'].includes(meta.instrumentType ?? '') || meta.dataGranularity !== '5m') return {};
+    || !(US_VOLUME_INDICES.includes(meta.symbol) ? ['INDEX'] : ['EQUITY', 'ETF']).includes(meta.instrumentType ?? '') || meta.dataGranularity !== '5m') return {};
   const period = meta.currentTradingPeriod?.regular, stamp = meta.regularMarketTime, cap = meta.regularMarketVolume;
   if (!period) return {};
   const date = sessionDate(period.start, market);
@@ -583,7 +583,7 @@ function normalizeParsed(result: YahooChartResult | undefined, asOf: number, tim
   const yahooRegular5mIdentity = timeframe === '5m' && market.market === 'US' && expectedSymbol
     && canonicalSymbol && meta?.symbol === canonicalSymbol && meta.currency === 'USD'
     && meta.exchangeTimezoneName === 'America/New_York'
-    && (meta.instrumentType === 'EQUITY' || meta.instrumentType === 'ETF')
+    && (meta.instrumentType === 'EQUITY' || meta.instrumentType === 'ETF' || usVolumeInstrument(canonicalSymbol, meta.instrumentType))
     ? { symbol: canonicalSymbol, currency: meta.currency, timezone: meta.exchangeTimezoneName } as const : undefined;
   const historySource = meta?.atlasHistoryUnavailable && market.market === 'TW' ? '歷史行情暫時無法取得' : YAHOO_SOURCE;
   const source = mis ? `${historySource}${TODAY_SOURCE}${TWSE_MIS_SOURCE}`

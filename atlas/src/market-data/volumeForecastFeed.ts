@@ -1,5 +1,5 @@
 import type { BarResult, MarketDataProvider } from './MarketDataProvider';
-import { calendarDate, getMarketProfile, marketDateTime, sessionDate } from './MarketProfile';
+import { calendarDate, getMarketProfile, marketDateTime, sessionDate, US_VOLUME_INDICES } from './MarketProfile';
 import type { MarketCalendarStore } from './MarketCalendar';
 import { yahooOrigin } from './YahooSource';
 import type { VolumeEvidence } from './VolumeEstimator';
@@ -16,9 +16,15 @@ export interface YahooVolumeReceipt {
   duplicateDates: string[];
 }
 
+/** Same limit in breakout_alert/volume_forecast.py. */
+const CLOSING_PRINT_SECONDS = 6 * 3600;
 const market = getMarketProfile('AAPL');
 const ordinaryUs = /^[A-Z][A-Z0-9]{0,6}(?:[.-][A-Z0-9]{1,2})?$/;
-export const isForecastSymbol = (symbol: string) => isTwForecastSymbol(symbol) || ordinaryUs.test(symbol);
+/** US stocks, ETFs and the four indices with an intraday volume of their own. */
+const usVolumeSymbol = (symbol: string) => ordinaryUs.test(symbol) || US_VOLUME_INDICES.includes(symbol);
+export const isForecastSymbol = (symbol: string) => isTwForecastSymbol(symbol) || usVolumeSymbol(symbol);
+export const usVolumeInstrument = (symbol: string, type: string | undefined) => US_VOLUME_INDICES.includes(symbol)
+  ? type === 'INDEX' : ordinaryUs.test(symbol) && (type === 'EQUITY' || type === 'ETF');
 
 interface NativeDescription {
   symbol?: string; currency?: string; exchangeTimezoneName?: string; dataGranularity?: string; instrumentType?: string;
@@ -26,7 +32,7 @@ interface NativeDescription {
   preMarketTime?: number; postMarketTime?: number; atlasIntradayFill?: unknown;
 }
 /** Same cash-index leg supported by the separate index estimate expansion (#1314); NDX is excluded from correction. */
-const dailyVolumeIndices = new Set(['^GSPC','^IXIC','^DJI']);
+const dailyVolumeIndices = new Set(US_VOLUME_INDICES.filter(s => s !== '^NDX'));
 const dailyInstrument = (symbol:string, type:string|undefined) => dailyVolumeIndices.has(symbol) ? type === 'INDEX'
   : symbol === 'SOXX' ? type === 'ETF' : ordinaryUs.test(symbol) && ['EQUITY','ETF'].includes(type ?? '');
 
@@ -138,8 +144,8 @@ export function yahooVolumeReceipt(
     close: readonly (number|null)[]; volume?: readonly (number|null)[] },
   bars: BarResult['bars'], asOf: number, recentSession?: BarResult['yahooVolumeSession'], matched?: BarResult['yahooVolumeReconciled'],
 ): YahooVolumeReceipt | undefined {
-  if (!ordinaryUs.test(symbol) || meta?.symbol !== symbol || meta.currency !== 'USD' || meta.exchangeTimezoneName !== market.timezone
-    || meta.instrumentType !== 'EQUITY' || meta.dataGranularity !== '5m') return;
+  if (!usVolumeInstrument(symbol, meta?.instrumentType) || meta?.symbol !== symbol || meta.currency !== 'USD'
+    || meta.exchangeTimezoneName !== market.timezone || meta.dataGranularity !== '5m') return;
   // Use exchange-local boundaries, with an epoch-day cache (US RTH never spans UTC midnight).
   const windows = new Map<number,{date:string;open:number;close:number}>();
   function window(t:number) {
@@ -172,7 +178,10 @@ export function yahooVolumeReceipt(
   if (matched && matched.symbol === symbol && matched.asOf <= asOf) through = Math.max(through, matched.asOf);
   // Some native charts end with a distinct flat, zero-volume official-close snapshot.
   // It is a sequence boundary, NEVER a 79th bucket. A daily quote by itself does not qualify.
-  if (recentSession && asOf >= recentSession.end && meta.regularMarketTime === recentSession.end) {
+  // The official close is printed seconds to minutes after the bell (most stocks) or later (indices).
+  const settledAt = meta.regularMarketTime;
+  if (recentSession && asOf >= recentSession.end && settledAt !== undefined
+    && settledAt >= recentSession.end && settledAt < recentSession.end + CLOSING_PRINT_SECONDS) {
     const i = times.indexOf(recentSession.end), p = quote.close[i];
     if (i >= 0 && i === times.lastIndexOf(recentSession.end) && p != null && p > 0 && quote.volume?.[i] === 0 && p === quote.open[i] && p === quote.high[i]
       && p === quote.low[i] && meta.regularMarketPrice !== undefined

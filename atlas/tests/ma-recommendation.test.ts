@@ -15,11 +15,11 @@ import {
   maSelectorTicker,
   parseMaRecommendation,
   recommendedPeriods,
-  v2Periods,
+  maRangeLabel,
+  recommendedRanges,
 } from '../src/report/maRecommendation';
 import withSecond from './fixtures/ma-selector/2330.TW.with-second.json';
-import noSecond from './fixtures/ma-selector/2330.TW.no-second.json';
-import version5 from './fixtures/ma-selector/TWII.version5.json';
+import version6 from './fixtures/ma-selector/TWII.version6.json';
 import { MA_ODDS_MAIN, MA_ODDS_MORE, maOddsCell } from '../src/report/maBreakoutOdds';
 import { WORLD_ASSETS } from '../src/market-data/worldAssets';
 import { MaBreakoutOdds } from '../src/ui/MaBreakoutOdds';
@@ -161,44 +161,26 @@ describe('ma-selector recommendations', () => {
   });
 });
 
-// Fixtures are real ma-selector output (VERSION 2, synthetic prices): recommend() with ranking, 2-year scores and selector v2.
-describe('ma-selector VERSION 2 extras (ranking, 2-year score, selector v2)', () => {
-  it('parses ranking, 2-year scores and v2 from real batch output', () => {
+// Fixtures are real ma-selector output (VERSION 2, synthetic prices): recommend() with ranking.
+describe('ma-selector VERSION 2 extras (ranking)', () => {
+  it('parses ranking from real batch output', () => {
     const result = parseMaRecommendation(withSecond, '2330.TW');
     expect(result.status).toBe('ok');
     if (result.status !== 'ok') return;
-    const [short, medium, long] = result.data.ranges;
+    const [short] = result.data.ranges;
     expect(short!.rank).toMatchObject({ n: 83, pct: expect.any(Number), best: expect.any(Number) });
-    expect(short!.candidates.every((c) => c.score2y !== null)).toBe(true);
-    expect(medium!.candidates.every((c) => c.score2y !== null)).toBe(true);
-    expect(long!.candidates.every((c) => c.score2y === null)).toBe(true);
-    const v2 = result.data.v2!;
-    expect(v2.short).toMatchObject({ min: 15, max: 45, final1: 34, final2: 15, secondSource: 'cands' });
-    expect(v2.medium).toMatchObject({ min: 46, max: 70 });
-    expect(v2.long.final).toBe(long!.final);
-    expect(v2.rank).toMatchObject({ short2y: { n: 83 }, short1y: { n: 83 }, mid3y: { n: 83 } });
-    expect(v2Periods(v2)).toEqual([34, 15, v2.medium.final, long!.final]);
     // The current picks are unchanged by the extras.
     expect(recommendedPeriods(result.data)).toEqual([33, 36, 66]);
   });
 
-  it('keeps a missing second line as null and drops it from the v2 periods', () => {
-    const result = parseMaRecommendation(noSecond, '2330.TW');
-    expect(result.status).toBe('ok');
-    if (result.status !== 'ok') return;
-    expect(result.data.v2!.short.final2).toBeNull();
-    expect(v2Periods(result.data.v2!)).not.toContain(null);
-  });
-
   it('ignores a broken extra instead of rejecting the recommendation, and reads VERSION 1 files unchanged', () => {
-    const broken = { ...withSecond, v2: { short: { final1: 'x' } }, ranges: withSecond.ranges.map((r) => ({ ...r, rank: { pct: 'high' } })) };
+    const broken = { ...withSecond, ranges: withSecond.ranges.map((r) => ({ ...r, rank: { pct: 'high' } })) };
     const result = parseMaRecommendation(broken, '2330.TW');
     expect(result.status).toBe('ok');
     if (result.status !== 'ok') return;
-    expect(result.data.v2).toBeNull();
     expect(result.data.ranges.every((r) => r.rank === null)).toBe(true);
     const v1 = parseMaRecommendation(file(), '2330.TW');
-    expect(v1.status === 'ok' && v1.data.v2 === null && v1.data.ranges.every((r) => r.rank === null)).toBe(true);
+    expect(v1.status === 'ok' && v1.data.ranges.every((r) => r.rank === null)).toBe(true);
   });
 });
 
@@ -226,7 +208,7 @@ describe('ma-selector VERSION 3 optional fields', () => {
   const meta = (data: ReturnType<typeof parse>) => html(createElement(MaMetaLine, { data }));
 
   it('reads a VERSION 2 file as before: defaults everywhere and nothing extra rendered', () => {
-    for (const fixture of [withSecond, noSecond]) {
+    for (const fixture of [withSecond]) {
       const data = parse(fixture);
       expect(data).toMatchObject({ market: null, costPct: null, referencePool: null, adjusted: false, scoring: null });
       for (const range of data.ranges) {
@@ -239,13 +221,19 @@ describe('ma-selector VERSION 3 optional fields', () => {
     expect(recommendedPeriods(parse(withSecond))).toEqual([33, 36, 66]);
   });
 
-  it('reads the VERSION 4 short-range rule and stays readable without it', () => {
-    const version4 = parse({ ...v3(), version: 4, shortRule: 'noise25+cross35+keep10x12m' });
-    expect(version4.shortRule).toBe('noise25+cross35+keep10x12m');
-    expect(version4.ranges).toEqual(parse(v3()).ranges);
-    expect(hasComparableMaWindow(version4)).toBe(hasComparableMaWindow(parse(v3())));
-    expect(parse(v3()).shortRule).toBeNull();
-    expect(parse({ ...v3(), shortRule: 4 }).shortRule).toBeNull();
+  it('reads two-range VERSION 6 files: merged label, second line, retest counts and comparable windows', () => {
+    const data = parse({ ...version6, ticker: '2330.TW' });
+    expect(data.lineRule).toMatch(/^lines2/);
+    expect(recommendedRanges(data).map((range) => [maRangeLabel(range), range.min, range.max])).toEqual([['短中期', 15, 45], ['長期', 46, 110]]);
+    expect(recommendedPeriods(data)).toEqual(version6.ranges.map((range) => range.final));
+    expect(data.ranges.every((range) => range.candidates.every((candidate) => Number.isInteger(candidate.tests)))).toBe(true);
+    expect(hasComparableMaWindow(data)).toBe(true);
+    expect(notes({ ...data.ranges[0]!, held: false, unsuitable: false, second: 43 })).toContain('另一條可參考：MA43');
+    expect(notes({ ...data.ranges[0]!, held: false, unsuitable: false, second: null })).toBe('');
+    // Older files keep three ranges, their labels, and no rule identifier.
+    const old = parse(v3());
+    expect(recommendedRanges(old).map(maRangeLabel)).toEqual(['短期', '中期', '長期']);
+    expect([old.lineRule, old.ranges[0]!.second, old.ranges[0]!.candidates[0]!.tests]).toEqual([null, null, null]);
   });
 
   it('parses a VERSION 3 file with every new field', () => {
@@ -373,7 +361,7 @@ describe('corrected recommendation windows and price basis', () => {
   });
 });
 
-describe('VERSION 5: 突破後機率, indices and commodities', () => {
+describe('VERSION 6: 突破後機率, indices and commodities', () => {
   const asset = (id: string) => WORLD_ASSETS.find((entry) => entry.id === id)!.symbol;
   const parse = (value: unknown, symbol = '^TWII') => {
     const result = parseMaRecommendation(value, symbol);
@@ -393,13 +381,13 @@ describe('VERSION 5: 突破後機率, indices and commodities', () => {
   });
 
   it('accepts an asset file under the chart symbol and names the instrument when a file is missing', async () => {
-    expect(parse({ ...version5, ticker: 'GC=F' }, asset('gold')).ticker).toBe('GC=F');
-    expect(parseMaRecommendation(version5, asset('gold')).status).toBe('invalid');
+    expect(parse({ ...version6, ticker: 'GC=F' }, asset('gold')).ticker).toBe('GC=F');
+    expect(parseMaRecommendation(version6, asset('gold')).status).toBe('invalid');
     expect(await fetchMaRecommendation('^TWII', 'u', () => response(404, ''))).toMatchObject({ status: 'missing', message: '這個指數還沒有建議均線（每月更新一次）。' });
   });
 
   it('reads every listed odds key and formats one or two percentages', () => {
-    const range = parse(version5).ranges[0]!;
+    const range = parse(version6).ranges[0]!;
     const keys = [...MA_ODDS_MAIN, ...MA_ODDS_MORE].flatMap((row) => row.second ? [row.key, row.second] : [row.key]).sort();
     expect(keys).toEqual(Object.keys(range.oddsAll!).sort());
     for (const candidate of range.candidates) expect(Object.keys(candidate.odds!).sort()).toEqual(keys);
@@ -410,15 +398,15 @@ describe('VERSION 5: 突破後機率, indices and commodities', () => {
   });
 
   it('shows the pick first, then 全體, then every other candidate; older files show nothing', () => {
-    const data = parse(version5);
+    const data = parse(version6);
     const html = renderToStaticMarkup(createElement(MaBreakoutOdds, { ranges: data.ranges }));
     const range = data.ranges[0]!;
     const headers = [...html.split('</thead>')[0]!.matchAll(/<th scope="col">([^<]*)</g)].map((match) => match[1]);
     expect(headers).toEqual(['突破後', `★MA${range.final}`, '全體', ...range.candidates.filter((c) => c.period !== range.final).map((c) => `MA${c.period}`)]);
-    expect(html.match(/<details/g)).toHaveLength(4);
+    expect(html.match(/<details/g)).toHaveLength(3);
     expect(renderToStaticMarkup(createElement(MaBreakoutOdds, { ranges: parse(file(), '2330.TW').ranges }))).toBe('');
     // A damaged value hides that line's odds only.
-    const broken = structuredClone(version5) as { ranges: { candidates: { odds: Record<string, unknown> }[] }[] };
+    const broken = structuredClone(version6) as { ranges: { candidates: { odds: Record<string, unknown> }[] }[] };
     broken.ranges[0]!.candidates[0]!.odds.ok = [5, 2];
     expect(parse(broken).ranges[0]!.candidates[0]!.odds).toBeNull();
     expect(parse(broken).ranges[0]!.candidates[1]!.odds).not.toBeNull();

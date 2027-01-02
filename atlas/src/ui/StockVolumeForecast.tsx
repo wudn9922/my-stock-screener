@@ -6,6 +6,8 @@ import { multiple, sampleSize, volumeComparison, volumeNotes } from '../../../su
 import { compactShareCount, formatDateTime, formatMarketVolumeDetail, formatPercent, marketVolumeUnit } from './format';
 import { ResearchNote } from './research/Common';
 import type { OfficialDayTurnover } from './useOfficialIndexTurnover';
+import { INDEX_VOLUME_PROXIES } from '../report/indexVolume';
+import { US_VOLUME_INDICES } from '../market-data/MarketProfile';
 import { useDismissOutside } from './dismissOutside';
 import './stockVolumeForecast.css';
 
@@ -37,35 +39,48 @@ function turnoverHeadline(f: VolumeForecast) {
   if (predicting && f.estimatedFullDayVolume !== null) return `估全日 ${money(f.estimatedFullDayVolume)}${change}`;
   return `累計 ${money(f.currentCumVolume)}`;
 }
+/** An index is compared with its own earlier days only: these sums are not the day's published volume,
+ * so percentages and ratios are shown and the quantities are not. */
+function indexBasis(symbol: string, calibrated = false): { note?: string; source: string } | null {
+  const proxy = INDEX_VOLUME_PROXIES[symbol];
+  if (proxy) return { note: `以 ${proxy.symbol} 估`, source: `這個指數沒有成交量資料，改用 ${proxy.label} 的盤中量比較` };
+  return US_VOLUME_INDICES.includes(symbol)
+    ? { source: calibrated ? 'Yahoo · 指數 5 分量。已按照該指數的日 K 全日量校正，只列百分比與倍數'
+      : 'Yahoo · 指數 5 分量。加總比日 K 公布的全日量少，只和前幾天同樣算法的量相比，所以只列百分比與倍數' } : null;
+}
 function headline(f: VolumeForecast, symbol: string) {
   if (f.metric === 'turnover') return turnoverHeadline(f);
+  if (indexBasis(symbol)) return volumeComparison(f) ?? '量能暫不比較';
   return volumeComparison(f) ?? (f.status === 'post_close' ? `收盤量 ${quantity(f.currentCumVolume, symbol)}`
     : f.currentCumVolume !== null ? `累計 ${quantity(f.currentCumVolume, symbol)}` : '收盤量暫不估算');
 }
 
 /** The phone header has room for one small line; the notes stay complete in the tooltip and in alerts. */
 function chipNotes(f: VolumeForecast, symbol: string): string[] {
-  const notes = volumeNotes(f, symbol);
+  const notes = volumeNotes(f, symbol), proxy = indexBasis(symbol)?.note;
+  if (proxy) return [...notes, proxy];
   return notes.length > 1 && f.status === 'ok' ? [`量少，至 ${f.timeKey}`] : notes;
 }
 
 /** Rows the 價量 page keeps in view; the others wait behind 「更多數字」. The headline already gives the change. */
 const LEAD_ROWS = /^(預估全日量|實際收盤量|估計收盤量|今日實際累計量|20 日同期量比)$/;
 
+const INDEX_HIDDEN_ROWS = /^(預估全日量|實際收盤量|估計收盤量|今日實際累計量|基準日正式盤總量|基準日日 K 成交量|已驗證成交格密度)$/;
+
 /** `page`: the 價量 page drops rows without a value; the chart's tooltip keeps them as 「—」. */
 function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast: VolumeForecast; page?: boolean }) {
-  const turnover = f.metric === 'turnover';
+  const turnover = f.metric === 'turnover', basis = turnover ? null : indexBasis(symbol, !!f.dailyCalibration);
   const marketClock = turnover || marketVolumeUnit(symbol) === '張' ? '台北' : '紐約';
   const amount = (value: number | null) => turnover ? value === null ? '—' : `${money(value)}元` : quantity(value, symbol, true);
   const [volumeWord, totalWord, estimateWord] = turnover ? ['成交金額', '全日成交金額', '估計金額'] : ['量', '正式盤總量', '估量'];
-  const source = turnover ? '富果 · 大盤 5 分成交金額（盤中統計，和收盤後公布的全日統計可能略有不同）'
+  const source = basis ? basis.source : turnover ? '富果 · 大盤 5 分成交金額（盤中統計，和收盤後公布的全日統計可能略有不同）'
     : f.source === 'fugle-regular-lots' ? '富果 · 台股正式盤整股（不含零股）'
     : f.source === 'yahoo-us-rth' ? 'Yahoo · 美股正式盤（非回測 SIP 資料，涵蓋範圍未驗證）' : null;
   const skip = f.status === 'special_day_skipped';
   const settled = f.status === 'post_close';
   const predicting = f.status === 'ok' || f.status === 'early_noise';
   const change = (predicting || settled) && f.vsRefChangePct !== null ? formatPercent(f.vsRefChangePct, 1) : null;
-  const rows: [string, string][] = [
+  const allRows: [string, string][] = [
     ...(!skip && !settled ? [[turnover ? '預估全日成交金額' : '預估全日量', amount(predicting ? f.estimatedFullDayVolume : null)] as [string, string]] : []),
     [turnover ? settled ? '全日成交金額' : '今日累計成交金額' : settled ? f.closeVolumeBasis === 'estimated' ? '估計收盤量' : '實際收盤量' : '今日實際累計量',
       amount(f.closeVolumeBasis ? f.estimatedFullDayVolume : f.currentCumVolume)],
@@ -81,13 +96,14 @@ function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast
         ? `${percent(f.activeBarRatio)}（${f.densityHistoryDays} 日）` : percent(f.activeBarRatio)]]),
     ] as [string, string][]),
   ];
+  const rows = basis ? allRows.filter(([name]) => !INDEX_HIDDEN_ROWS.test(name)) : allRows;
   const facts = (shown: typeof rows) => shown.length > 0 && <dl className="forecast-facts">
     {shown.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}
   </dl>;
   const known = rows.filter(([, value]) => !value.startsWith('—'));
   const notes = <>
     {!skip && f.isRefDateRolledBack && <p className="forecast-note">基準日已回溯{f.refRollbackReason ? `：${specialDayLabel(f.refRollbackReason)}` : ''}。</p>}
-    {!skip && !turnover && f.activeBarRatio !== null && <p className="forecast-note">成交格密度＝有成交的已驗證時段／應有時段；沒有成交的時段以 0 計，無法確認的不計。</p>}
+    {!skip && !turnover && !basis && f.activeBarRatio !== null && <p className="forecast-note">成交格密度＝有成交的已驗證時段／應有時段；沒有成交的時段以 0 計，無法確認的不計。</p>}
   </>;
   const caution = <>
     {f.lowDensityWarning && !skip && <p className="forecast-note">{settled || f.status !== 'ok' && f.status !== 'early_noise' ? '平日成交量少或時段稀疏。' : '平日成交量少或時段稀疏，估量僅供參考。'}</p>}
@@ -95,7 +111,7 @@ function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast
   </>;
   const origin = source && <p className="forecast-source">{source}。{turnover ? '只加總已完成的 5 分 K。' : f.dailyCalibration
     ? `估量依近 ${f.dailyCalibration.days} 個可比交易日的日 K 成交量校正；同期量比仍採正式盤 5 分 K。`
-    : '僅加總已完成的正式盤 5 分 K，不混用日 K 成交量。'}</p>;
+    : basis ? '只加總已完成的 5 分 K。' : '僅加總已完成的正式盤 5 分 K，不混用日 K 成交量。'}</p>;
   return <>
     <p className="forecast-stamp"><time dateTime={f.date}>{formatDateTime(f.date, false)}</time>
       {f.timeKey ? ` · 累計至 ${f.timeKey}（${marketClock}）` : `（${marketClock}交易日）`}

@@ -9,7 +9,7 @@ import type { BarResult, MarketDataProvider, Quote } from '../market-data/Market
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
 import { reserveUsDailyVolumeAttempt } from '../market-data/usDailyVolumeAttempt';
 import { forecastVolume, HistoricalVolumeProfileCache, type VolumeEvidence } from '../market-data/VolumeEstimator';
-import { isTurnoverIndex, isTwForecastSymbol, prependUsHistory, readUsDailyVolumeOnce, withUsDailyVolume, yahooVolumeEvidence,
+import { isTurnoverIndex, isTwForecastSymbol, prependUsHistory, readUsDailyVolumeOnce, usVolumeAnchorSymbol, withUsDailyVolume, yahooVolumeEvidence,
   type YahooDailyVolumeReceipt, type TwForecastPacket } from '../market-data/volumeForecastFeed';
 
 const watchVisibility = (listener: () => void) => {
@@ -136,7 +136,7 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
   }),[canScore,symbol,day,now,index,evidence,historyCache,twPacket,quote,ready,tw,packet,key]);
   // Only ask for extra daily coverage if the already-loaded chart/live daily rows are insufficient.
   // Never repeat on the minute tick, even when the response was unable to fill every date.
-  const needsDaily = !!(canScore && !tw && ready && settled && canPersist() && nativeEvidence && marketCalendar.sessionForDate('US',day) &&
+  const needsDaily = !!(canScore && !tw && ready && settled && canPersist() && usVolumeAnchorSymbol(symbol) === symbol && nativeEvidence && marketCalendar.sessionForDate('US',day) &&
     provider.getUsDailyVolume && computed && computed.refDate && computed.validHistoryDays >= 15 && (() => {
       const rules = new MarketSpecialDayCalendar(marketCalendar);
       // Use the same special-day exclusions. Include a surplus of previous sessions if

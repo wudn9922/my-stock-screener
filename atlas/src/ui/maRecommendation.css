@@ -28,17 +28,6 @@
 .ws-ma-candidates .ws-ma-candidate[aria-pressed="true"] .ws-ma-candidate-extra {
   color: inherit;
 }
-.ws-ma-v2 {
-  margin: 8px 0;
-}
-.ws-ma-v2 > summary {
-  font-variant-numeric: tabular-nums;
-}
-.ws-ma-v2-suitability {
-  margin: 6px 0;
-  padding-left: 18px;
-  color: var(--text-2);
-}
 /* Range labels stay on their own short lines instead of breaking per character on phones. */
 .ws-ma-reco-table th[scope="row"] {
   white-space: nowrap;

@@ -54,7 +54,7 @@ def main():
                     raise
                 time.sleep(2 * 2 ** attempt)
 
-    batch._init(None, args.previous)
+    batch._init(None)
     batch._bars = bars
     updated, kept, failed = build(batch.work, sorted(market.INSTRUMENTS), args.previous, args.out)
     print(f"指數／商品建議均線：更新 {len(updated)}、沿用舊檔 {len(kept)}、沒有資料 {len(failed)}")

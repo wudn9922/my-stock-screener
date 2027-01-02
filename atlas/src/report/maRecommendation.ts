@@ -39,7 +39,9 @@ export const maSelectorLink = (symbol: string, base = MA_SELECTOR_URL): string =
 
 export const MA_RANGE_KEYS = ['short', 'medium', 'long'] as const;
 export type MaRangeKey = (typeof MA_RANGE_KEYS)[number];
-export const MA_RANGE_LABELS: Record<MaRangeKey, string> = { short: '短期', medium: '中期', long: '長期' };
+const MA_RANGE_LABELS: Record<MaRangeKey, string> = { short: '短期', medium: '中期', long: '長期' };
+/** VERSION 6 merged short and medium: its short range reaches SMA45 and is called 短中期. */
+export const maRangeLabel = (range: { key: MaRangeKey; max: number }): string => range.key === 'short' && range.max > 33 ? '短中期' : MA_RANGE_LABELS[range.key];
 
 const finiteOrNull = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 const period = z.number().int().min(1).max(1000);
@@ -54,8 +56,8 @@ const candidateSchema = z.object({
   sarDrawdown: z.unknown().optional().transform(finiteOrNull),
   sarWinRate: z.unknown().optional().transform(finiteOrNull),
   sarTrades: z.unknown().optional().transform(finiteOrNull),
-  /** 近2年分數(參考): the short-term formula over two years (short/medium candidates only). */
-  score2y: z.unknown().optional().transform(finiteOrNull),
+  /** VERSION 6: how often price tested this MA in the range's window (absent/invalid: null). */
+  tests: z.unknown().optional().transform(finiteOrNull),
   /** VERSION 5: 突破後機率 of this MA (absent/invalid: null). */
   odds: z.unknown().optional().transform(oddsOrNull),
 });
@@ -77,6 +79,8 @@ const rangeSchema = z
     windowYears: z.unknown().optional().transform(finiteOrNull),
     final: period,
     candidates: z.array(candidateSchema).catch([]),
+    /** VERSION 6 short range: another line 10+ days away that scores no lower; for reference only (absent/invalid: null). */
+    second: z.unknown().optional().transform(periodOrNull),
     /** Stock-level ranking: this stock's range best beats `pct`% of the reference stocks' range bests. */
     rank: optional(rankSchema.extend({ best: z.number() })),
     /** VERSION 3: even the best candidate's stop-and-reverse return in this range is <= 0 (absent/invalid: false). */
@@ -92,34 +96,6 @@ const rangeSchema = z
   })
   .transform((range) => ({ ...range, computedFinal: range.computedFinal ?? range.final }));
 const marketOrNull = (value: unknown): 'TW' | 'US' | null => (value === 'TW' || value === 'US' ? value : null);
-const v2CandidateSchema = z.object({
-  period,
-  score2y: z.unknown().optional().transform(finiteOrNull),
-  score1y: z.unknown().optional().transform(finiteOrNull),
-  score3y: z.unknown().optional().transform(finiteOrNull),
-  sarReturn: z.unknown().optional().transform(finiteOrNull),
-  sarReturn1y: z.unknown().optional().transform(finiteOrNull),
-});
-/** Experimental selector v2 (ma-selector core/select_v2.py; not validated, display only). */
-const v2Schema = z.object({
-  short: z.object({
-    min: period,
-    max: period,
-    final1: period,
-    final2: period.nullable(),
-    secondSource: z.enum(['cands', 'relaxed']).nullable().catch(null),
-    candidates: z.array(v2CandidateSchema).catch([]),
-    relaxed: z.array(v2CandidateSchema).catch([]),
-  }),
-  medium: z.object({ min: period, max: period, final: period, candidates: z.array(v2CandidateSchema).catch([]) }),
-  long: z.object({ final: period }),
-  suitability: z.object({
-    short2y: z.unknown().transform(finiteOrNull),
-    short1y: z.unknown().transform(finiteOrNull),
-    mid3y: z.unknown().transform(finiteOrNull),
-  }),
-  rank: z.object({ short2y: rankSchema, short1y: rankSchema, mid3y: rankSchema }).nullable().catch(null).optional(),
-});
 export const maRecommendationSchema = z.object({
   ticker: z.string(),
   kind: z.literal('SMA'),
@@ -142,8 +118,8 @@ export const maRecommendationSchema = z.object({
   windowMode: z.unknown().optional().transform((value) => (typeof value === 'string' ? value : null)),
   /** VERSION 3: scoring mode identifier (absent/invalid: null). */
   scoring: z.unknown().optional().transform((value) => (typeof value === 'string' ? value : null)),
-  /** VERSION 4: short-range rule identifier (noise/tangle weighted more, older line kept); absent on files built before it. */
-  shortRule: z.unknown().optional().transform((value) => (typeof value === 'string' ? value : null)),
+  /** VERSION 6: selection rule identifier (two ranges, score peaks, shorter line first, older line kept); absent on older files. */
+  lineRule: z.unknown().optional().transform((value) => (typeof value === 'string' ? value : null)),
   suitability: z
     .unknown()
     .optional()
@@ -153,12 +129,10 @@ export const maRecommendationSchema = z.object({
     }),
   ranges: z
     .array(rangeSchema)
-    .refine((ranges) => MA_RANGE_KEYS.every((key) => ranges.some((range) => range.key === key)), '短中長期都要有'),
-  v2: optional(v2Schema),
+    .refine((ranges) => ranges.some((range) => range.key === 'short') && ranges.some((range) => range.key === 'long'), '短期與長期都要有'),
 });
 export type MaRecommendation = z.infer<typeof maRecommendationSchema>;
 export type MaRecommendationRange = MaRecommendation['ranges'][number];
-export type MaRecommendationV2 = NonNullable<MaRecommendation['v2']>;
 
 export type MaRecommendationLoadResult =
   | { status: 'ok'; data: MaRecommendation; url: string }
@@ -185,9 +159,10 @@ export function maMetaParts(data: Pick<MaRecommendation, 'costPct' | 'referenceP
   return parts;
 }
 
-/** Only corrected period+range windows support comparable drawdown and trade metrics. */
+const COMPARABLE_SCORING: ReadonlySet<string | null> = new Set(['period+range+mark_to_market', 'period+neighbors+mark_to_market']);
+/** Only corrected mark-to-market windows support comparable drawdown and trade metrics. */
 export const hasComparableMaWindow = (data: Pick<MaRecommendation, 'windowMode' | 'scoring'>): boolean =>
-  data.windowMode === 'mark_to_market' && data.scoring === 'period+range+mark_to_market';
+  data.windowMode === 'mark_to_market' && COMPARABLE_SCORING.has(data.scoring);
 
 /** Never substitute an old hardcoded pool size when the batch did not supply it. */
 export function maReferenceDescription(data: Pick<MaRecommendation, 'ranges' | 'referencePool'>): string {
@@ -238,10 +213,8 @@ export async function fetchMaRecommendation(
   return parseMaRecommendation(data, symbol, url);
 }
 
-/** Final pick of each range, short → long (always three entries for a valid file). */
-export const recommendedPeriods = (data: MaRecommendation): number[] =>
-  MA_RANGE_KEYS.map((key) => data.ranges.find((range) => range.key === key)!.final);
-
-/** Selector v2 picks: short first/second line, medium, long (duplicates and a missing second line removed). */
-export const v2Periods = (v2: MaRecommendationV2): number[] =>
-  [...new Set([v2.short.final1, v2.short.final2, v2.medium.final, v2.long.final].filter((p): p is number => p !== null))];
+/** The file's ranges, short → long: short and long always, medium only in files before VERSION 6. */
+export const recommendedRanges = (data: Pick<MaRecommendation, 'ranges'>): MaRecommendationRange[] =>
+  MA_RANGE_KEYS.flatMap((key) => data.ranges.find((range) => range.key === key) ?? []);
+/** Final pick of each range, short → long. */
+export const recommendedPeriods = (data: Pick<MaRecommendation, 'ranges'>): number[] => recommendedRanges(data).map((range) => range.final);
