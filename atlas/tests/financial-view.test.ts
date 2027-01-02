@@ -42,7 +42,7 @@ describe('financials view model', () => {
     expect(parsed.data.annual.fieldSrc?.[0]?.epsDiluted).toBe('estimated');
     expect(parsed.data.annual.yearBasis?.[0]?.epsDiluted).toBe('estimated');
     expect(periodSourceText(parsed.data.annual, 0)).toContain('推算');
-    expect(parsed.data.annual.filedEps?.[0]?.epsDiluted).not.toBe(true);
+    expect(parsed.data.annual.filedListedEps?.[0]?.epsDiluted).not.toBe(true);
   });
 
   it('uses annual figures for annual filers with no quarterly income statement, but keeps complete interim earnings', () => {
