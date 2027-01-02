@@ -3,6 +3,7 @@
 // (atlas/tests/market-chart-function.test.ts) and the Deno entrypoint (index.ts) imports it.
 
 import { MAINLAND_INDEX_REGEX } from '../_shared/mainlandIndices.ts';
+import { US_VOLUME_INDICES } from '../_shared/marketProfile.ts';
 
 /** US tickers incl. share classes (BRK-B, BF-B, BRK.B); one or two letter class suffix. */
 export const US_TICKER_REGEX = /^[A-Z][A-Z0-9]{0,6}(?:[.-][A-Z0-9]{1,2})?$/;
@@ -91,7 +92,7 @@ export function validateChartRequest(params: URLSearchParams): ValidationResult 
   // Ignored (not rejected) on intervals other than 1m/1d, so those keep includePrePost=false.
   const prepost = prepostRequested && PREPOST_INTERVALS.has(interval);
   const lookback = params.get('volumeLookback');
-  if (lookback !== null && (lookback !== 'us-v1' || !US_TICKER_REGEX.test(symbol) || interval !== '5m'
+  if (lookback !== null && (lookback !== 'us-v1' || !(US_TICKER_REGEX.test(symbol) || US_VOLUME_INDICES.includes(symbol)) || interval !== '5m'
     || range !== '1mo' || events || prepostRequested)) return { ok:false, status:400, code:'invalid_range', message:'Invalid volume lookback' };
   return { ok: true, value: { symbol, interval, range, events, ...(lookback ? {volumeLookback:true as const} : {}), ...(prepost ? { prepost: true as const } : {}) } };
 }

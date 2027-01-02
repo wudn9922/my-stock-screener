@@ -112,7 +112,7 @@ class YahooEvidenceTest(unittest.TestCase):
         meta = {"regularMarketTime": stamp("2026-12-16", "11:01:00"), "regularMarketVolume": 1000}
         now, payload = yahoo_payload("US", "2026-12-16", "11:02:00", meta=meta)
         self.assertIsNone(volume.alert_volume_text("AAPL", 0.88, read("US", payload, now)))
-        for change in ({"symbol": "MSFT"}, {"instrumentType": "ETF"}, {"dataGranularity": "1d"}, {"currency": "TWD"}):
+        for change in ({"symbol": "MSFT"}, {"instrumentType": "INDEX"}, {"dataGranularity": "1d"}, {"currency": "TWD"}):
             now, payload = yahoo_payload("US", "2026-12-16", "11:02:00", meta=change)
             self.assertIsNone(read("US", payload, now), change)
 
@@ -122,8 +122,9 @@ class YahooEvidenceTest(unittest.TestCase):
         pending = read("US", payload, now)
         self.assertEqual((pending.status, pending.time_key), ("unavailable", "15:55"))
         self.assertRegex(volume.alert_volume_text("AAPL", 0.88, pending), r"^20日同期 \d\.\d\d 倍（至 15:55 ET）$")
-        now, payload = yahoo_payload("US", "2026-12-16", "16:15:00", meta={"regularMarketTime": close}, row=(close, 0))
-        self.assertRegex(volume.alert_volume_text("AAPL", 0.88, read("US", payload, now)), r"^收盤量較昨 [+-]\d+\.\d%$")
+        for late in (0, 2, 194):  # 官方收盤價多半晚幾秒到幾分鐘才印出
+            now, payload = yahoo_payload("US", "2026-12-16", "16:15:00", meta={"regularMarketTime": close + late}, row=(close, 0))
+            self.assertRegex(volume.alert_volume_text("AAPL", 0.88, read("US", payload, now)), r"^收盤量較昨 [+-]\d+\.\d%$")
 
     def test_taiwan_yahoo_compares_only_continuous_trading(self):
         now, payload = yahoo_payload("TW", "2026-12-16", "10:32:00")
@@ -182,9 +183,19 @@ class ReaderTest(unittest.TestCase):
 
         reader = volume.VolumeForecastReader(fetch=fetch, clock=lambda: now)
         self.assertIs(reader.read("AAPL", "US"), reader.read("AAPL", "US"))
-        for ticker, market in (("^GSPC", "US"), ("^TWII", "TW"), ("0050.TW", "TW")):
+        for ticker, market in (("^RUT", "US"), ("^TWII", "TW"), ("0050.TW", "TW")):
             self.assertIsNone(reader.read(ticker, market))
         self.assertEqual(calls, ["AAPL"])
+
+    def test_etfs_and_us_indices_are_forecast_and_sox_follows_its_labelled_etf(self):
+        calls = []
+        for ticker, kind in (("SPY", "ETF"), ("^GSPC", "INDEX"), ("^SOX", "ETF")):
+            source = volume.INDEX_PROXIES.get(ticker, ticker)
+            now, payload = yahoo_payload("US", "2026-12-16", "11:02:00", meta={"symbol": source, "instrumentType": kind})
+            reader = volume.VolumeForecastReader(fetch=lambda name, *_, p=payload: calls.append(name) or p, clock=lambda at=now: at)
+            text = volume.alert_volume_text(ticker, 0.88, reader.read(ticker, "US"))
+            self.assertRegex(text, r"^估量較昨 [+-]\d+\.\d%" + ("（以 SOXX 估）$" if ticker == "^SOX" else "$"))
+        self.assertEqual(calls, ["SPY", "^GSPC", "SOXX"])
 
 
 class MessageTest(unittest.TestCase):
@@ -216,7 +227,11 @@ class MessageTest(unittest.TestCase):
         self.assertEqual(self.push("MSFT", 0.88, closed), "現價 465.91（距 MA22 +1.04%）｜收盤量較 12/24 -26.3%")
         self.assertEqual(self.discord("MSFT", 0.88, closed), "量能｜收盤量較 12/24 -26.3%")
 
-    def test_index_keeps_its_labelled_same_time_ratio(self):
+    def test_index_uses_the_estimate_and_falls_back_to_the_labelled_ratio(self):
+        self.assertEqual(self.discord("^GSPC", 0.88, self.FORECAST), "量能｜估量較昨 +12.3%｜20日同期 1.35 倍")
+        # 指數的 5 分量加總不是公布的全日量，不單獨顯示數量
+        total = volume.VolumeForecast(status="post_close", current_volume=1_436_700_677)
+        self.assertEqual(self.discord("^GSPC", 0.88, total), "量能｜昨日同時段 0.88 倍")
         self.assertEqual(self.discord("^GSPC", 0.88, None), "量能｜昨日同時段 0.88 倍")
         self.assertEqual(self.push("^GSPC", 0.88, None), "現價 465.91（距 MA22 +1.04%）｜昨日同時段 0.88 倍")
         self.assertEqual(self.discord("^TWII", None, None), "量能｜無資料")

@@ -30,7 +30,7 @@ describe('native US 5m volume provenance',()=>{
   });
   it('rejects unidentified, mismatched, cross-feed, daily, duplicated and stale inputs',()=>{
     expect(evidence(raw(bars(2),[400,300],{dataGranularity:'1d'}),end)).toBeNull();
-    expect(evidence(raw(bars(2),[400,300],{instrumentType:'ETF'}),end)).toBeNull();
+    expect(evidence(raw(bars(2),[400,300],{instrumentType:'INDEX'}),end)).toBeNull();
     const data=normalizeYahooResponse(raw([begin,begin,begin+300],[1,999,100]),end,'5m',symbol);
     expect(yahooVolumeEvidence(data,symbol)?.untrustedDates).toEqual([day]);
     expect(yahooVolumeEvidence({...data,source:'IEX'},symbol)).toBeNull();
@@ -43,9 +43,22 @@ describe('native US 5m volume provenance',()=>{
     expect(evidence(raw(bars(78),v,{regularMarketTime:end,regularMarketVolume:999999}),end+900)?.completedThrough).toBe(end-300);
     expect(evidence(raw(bars(78),v,{regularMarketTime:end,regularMarketVolume:7800}),end+60)?.completedThrough).toBe(end);
     const close=evidence(raw([...bars(78),end],[...v,0],{regularMarketTime:end,regularMarketPrice:150}),end+60)!;
+    // The official close usually prints seconds to minutes late; a later day's quote still proves nothing.
+    for (const [late,through] of [[2,end],[194,end],[7*3600,end-300]] as const)
+      expect(evidence(raw([...bars(78),end],[...v,0],{regularMarketTime:end+late}),end+8*3600)?.completedThrough).toBe(through);
     expect(evidence(raw([...bars(78),end,end],[...v,0,500],{regularMarketTime:end}),end+60)?.completedThrough).toBe(end-300);
     expect(close.completedThrough).toBe(end); expect(close.bars.at(-1)?.time).toBe(end-300);
     expect(close.bars.reduce((n,b)=>n+b.volume!,0)).toBe(7800);
+  });
+  it('reads ETFs and the four indices with a volume, whose opening bar Yahoo reports as zero',()=>{
+    const read=(name:string,type:string)=>yahooVolumeEvidence(normalizeYahooResponse(
+      raw([...bars(78),end],[0,...Array(77).fill(100),0],{symbol:name,instrumentType:type,regularMarketTime:end+1826}),end+3600,'5m',name),name);
+    for (const [name,type] of [['SPY','ETF'],['^GSPC','INDEX'],['^IXIC','INDEX'],['^DJI','INDEX'],['^NDX','INDEX']] as const) {
+      const e=read(name,type)!;
+      expect(e.completedThrough,name).toBe(end);
+      expect(e.bars.reduce((n,b)=>n+b.volume!,0)).toBe(7700);
+    }
+    for (const [name,type] of [['^GSPC','EQUITY'],['^RUT','INDEX'],['^SOX','INDEX'],['^VIX','INDEX']] as const) expect(read(name,type),name).toBeNull();
   });
   it('extends preceding whole dates only; short backfill cannot invent missing volume',async()=>{
     const date='2026-12-08', current=evidence(raw([...bars(2,date),...bars(3)],[1,2,3,4,5]),end)!;
@@ -74,7 +87,8 @@ describe('native US 5m volume provenance',()=>{
     expect(url.searchParams.get('period1')).toBe(String(end-56*86400));
     expect(url.searchParams.get('period2')).toBe(String(end));
     expect(url.searchParams.get('includePrePost')).toBe('false');
-    for(const bad of ['2330.TW','^TWII']) expect(validateChartRequest(new URLSearchParams(q.replace('AAPL',bad))).ok).toBe(false);
+    expect(validateChartRequest(new URLSearchParams(q.replace('AAPL','^GSPC'))).ok).toBe(true);
+    for(const bad of ['2330.TW','^TWII','^SOX']) expect(validateChartRequest(new URLSearchParams(q.replace('AAPL',bad))).ok).toBe(false);
     expect(validateChartRequest(new URLSearchParams(q+'&prepost=1')).ok).toBe(false);
   });
 });

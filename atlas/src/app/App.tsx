@@ -115,6 +115,7 @@ import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionD
 import { fullSessionVolume, sameTimeVolume, type SameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, TWII_SOURCE_VOLUME_NOTE, TWII_VOLUME_LABEL, withIntradayIndexVolume } from '../market-data/IntradayVolume';
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
+import { INDEX_VOLUME_PROXIES } from '../report/indexVolume';
 import { isForecastSymbol, isTwForecastSymbol, isTurnoverIndex } from '../market-data/volumeForecastFeed';
 import { useStockVolumeForecast } from '../ui/useStockVolumeForecast';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
@@ -815,7 +816,10 @@ export function App({
   liveState.current = { result, tool, selected };
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
   const indexForecastActive = providerId === 'market' && isTurnoverIndex(symbol) && intradayVisible && symbolReady;
-  const forecastStock = providerId === 'market' && !asset && !fund && isForecastSymbol(symbol);
+  // An index without any source volume follows its labelled ETF; the chart's own volume is never filled from it.
+  const volumeProxy = INDEX_VOLUME_PROXIES[symbol]?.symbol;
+  const volumeSymbol = volumeProxy ?? symbol;
+  const forecastStock = providerId === 'market' && !asset && isForecastSymbol(volumeSymbol);
   const showLegacyVolume = !unverifiedChartVolume && legacyVolumeFor(symbol, s.preferences, tf)
     && !activeIndicators.some(i => i.type === 'Volume');
   const volumeReadoutVisible = tf === '1D' && (showLegacyVolume || activeIndicators.some(i => i.type === 'Volume' && i.visible));
@@ -826,12 +830,12 @@ export function App({
   // Keep the existing public daily TWII reference in its original units. Missing
   // Yahoo quantities stay unknown and never enter the private turnover forecast.
   const legacyIndexVolume = symbol === '^TWII' && tf === '1D';
-  const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
+  const volumeBars = useIntradayVolumeBars(volumeSymbol, volumeProxy ? '1D' : tf, providers[providerId], result,
     forecastStock ? forecastActive && !isTwForecastSymbol(symbol) && quoteAccess.status === 'ready'
       : active && symbolReady && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol)
         && !unverifiedChartVolume && (!isTurnoverIndex(symbol) || legacyIndexVolume),
     intradayVisible, forecastStock ? 'forecast' : 'legacy');
-  const { forecast: stockForecast, legacyTwRatio } = useStockVolumeForecast(symbol,providers[providerId],
+  const { forecast: stockForecast, legacyTwRatio } = useStockVolumeForecast(volumeSymbol,providers[providerId],
     isTurnoverIndex(symbol) ? null : volumeBars,forecastActive || indexForecastActive,quoteAccess.status === 'ready',
     taiwanQuote?.symbol === symbol ? taiwanQuote.quote : quote?.symbol === symbol && quote.provider === providerId ? quote.quote : null);
   const showStockForecast = forecastStock && !legacyTwRatio && stockForecast?.metric !== 'turnover';
@@ -901,7 +905,7 @@ export function App({
   const volumeResearch = { forecast: showStockForecast ? stockForecast : undefined,
     fullDay: postClose ? sameTime : undefined, intraday: legacyTwRatio && !postClose ? sameTime : undefined };
   const indexVolume = useMemo(() => !unverifiedChartVolume && tf === '1D' && result && isIndexSymbol(symbol)
-    ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
+    ? intradayIndexVolume(result.bars, volumeProxy ? null : volumeBars, symbol) : null, [tf, result, volumeBars, volumeProxy, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);
   indexVolumeRef.current = indexVolume;
   const liveChart = active && (tf === '1D' || tf === '1W' || tf === '1M' || intradayVisible) && symbolReady && providerId === 'market' && !!result
