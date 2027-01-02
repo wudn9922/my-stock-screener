@@ -319,7 +319,7 @@ def run_moving_average_alerts(
     engine = BreakoutEngine(
         store=store,
         notifier=notifier,
-        volume_reader=VolumeForecastReader()
+        volume_reader=VolumeForecastReader(daily_lookup=getattr(market_data_provider, "get_volume_daily_totals", None))
     )
 
     processing = monotonic()

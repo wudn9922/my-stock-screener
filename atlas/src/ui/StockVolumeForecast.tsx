@@ -50,7 +50,7 @@ function chipNotes(f: VolumeForecast, symbol: string): string[] {
 }
 
 /** Rows the 價量 page keeps in view; the others wait behind 「更多數字」. The headline already gives the change. */
-const LEAD_ROWS = /^(預估全日量|實際收盤量|今日實際累計量|20 日同期量比)$/;
+const LEAD_ROWS = /^(預估全日量|實際收盤量|估計收盤量|今日實際累計量|20 日同期量比)$/;
 
 /** `page`: the 價量 page drops rows without a value; the chart's tooltip keeps them as 「—」. */
 function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast: VolumeForecast; page?: boolean }) {
@@ -67,11 +67,12 @@ function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast
   const change = (predicting || settled) && f.vsRefChangePct !== null ? formatPercent(f.vsRefChangePct, 1) : null;
   const rows: [string, string][] = [
     ...(!skip && !settled ? [[turnover ? '預估全日成交金額' : '預估全日量', amount(predicting ? f.estimatedFullDayVolume : null)] as [string, string]] : []),
-    [turnover ? settled ? '全日成交金額' : '今日累計成交金額' : settled ? '實際收盤量' : '今日實際累計量', amount(f.currentCumVolume)],
+    [turnover ? settled ? '全日成交金額' : '今日累計成交金額' : settled ? f.closeVolumeBasis === 'estimated' ? '估計收盤量' : '實際收盤量' : '今日實際累計量',
+      amount(f.closeVolumeBasis ? f.estimatedFullDayVolume : f.currentCumVolume)],
     ...(skip ? [] : [
       ['歷史累計進度 F(t)', percent(f.historicalProgressF)],
       ['基準日', f.refDate ? formatDateTime(f.refDate, false) : '—'],
-      [`基準日${totalWord}`, amount(f.refFullDayVolume)],
+      [f.dailyCalibration ? '基準日日 K 成交量' : `基準日${totalWord}`, amount(f.refFullDayVolume)],
       [`${settled ? turnover ? volumeWord : `收盤${volumeWord}` : estimateWord}較基準日`, change ? `${change}（${multiple(f.vsRefRatio)}）` : '—'],
       [turnover ? '20 日同時段倍數' : '20 日同期量比', multiple(f.rvol20SameTime) + sampleSize(f)],
       [turnover ? '基準日同時段倍數' : '基準日同期量比', multiple(f.vsRefSameTimeRatio)],
@@ -92,7 +93,9 @@ function Facts({ symbol, forecast: f, page = false }: { symbol: string; forecast
     {f.lowDensityWarning && !skip && <p className="forecast-note">{settled || f.status !== 'ok' && f.status !== 'early_noise' ? '平日成交量少或時段稀疏。' : '平日成交量少或時段稀疏，估量僅供參考。'}</p>}
     {f.infoBadge && <p className="forecast-note">{f.infoBadge}</p>}
   </>;
-  const origin = source && <p className="forecast-source">{source}。{turnover ? '只加總已完成的 5 分 K。' : '僅加總已完成的正式盤 5 分 K，不混用日 K 成交量。'}</p>;
+  const origin = source && <p className="forecast-source">{source}。{turnover ? '只加總已完成的 5 分 K。' : f.dailyCalibration
+    ? `估量依近 ${f.dailyCalibration.days} 個可比交易日的日 K 成交量校正；同期量比仍採正式盤 5 分 K。`
+    : '僅加總已完成的正式盤 5 分 K，不混用日 K 成交量。'}</p>;
   return <>
     <p className="forecast-stamp"><time dateTime={f.date}>{formatDateTime(f.date, false)}</time>
       {f.timeKey ? ` · 累計至 ${f.timeKey}（${marketClock}）` : `（${marketClock}交易日）`}

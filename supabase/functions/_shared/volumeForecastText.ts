@@ -11,7 +11,7 @@ const shortDay = (iso: string) => iso.slice(5).replace('-', '/');
 export function volumeComparison(f: VolumeForecast): string | null {
   if (f.status === 'special_day_skipped') return '特殊日略過估量';
   const ref = f.isRefDateRolledBack && f.refDate ? `較 ${shortDay(f.refDate)}` : '較昨';
-  if (f.status === 'post_close') return f.vsRefChangePct !== null ? `收盤量${ref} ${formatPercent(f.vsRefChangePct, 1)}` : null;
+  if (f.status === 'post_close') return f.vsRefChangePct !== null ? `收盤量${ref} ${formatPercent(f.vsRefChangePct, 1)}${f.closeVolumeBasis === 'estimated' ? '（估計）' : ''}` : null;
   if ((f.status === 'ok' || f.status === 'early_noise') && f.vsRefChangePct !== null)
     return `估量${ref} ${formatPercent(f.vsRefChangePct, 1)}`;
   return f.rvol20SameTime !== null ? `20日同期 ${multiple(f.rvol20SameTime)}${sampleSize(f)}` : null;
@@ -23,7 +23,7 @@ export function volumeNotes(f: VolumeForecast, symbol: string): string[] {
   if (f.status === 'early_noise') notes.push(f.timeKey && f.timeKey >= ESTIMATOR_CONFIG_BY_MARKET[market].earlyNoiseBefore
     ? '量能進度偏低' : '早盤 15 分波動大');
   else if (f.status === 'ok' && f.lowDensityWarning && market === 'TW') notes.push('量少僅供參考');
-  if (f.timeKey && f.delayMinutes !== null && f.delayMinutes >= 5 && f.status !== 'special_day_skipped')
+  if (f.closeVolumeBasis !== 'daily' && f.timeKey && f.delayMinutes !== null && f.delayMinutes >= 5 && f.status !== 'special_day_skipped')
     notes.push(`至 ${f.timeKey} ${market === 'TW' ? '台北' : 'ET'}`);
   return notes;
 }

@@ -1,5 +1,6 @@
 ﻿import math
 import hashlib
+import time
 
 from breakout_alert import yahoo_cash
 from breakout_alert.cash_dividend_basis import Basis
@@ -14,6 +15,7 @@ from breakout_alert.market_clock import (
     NEW_YORK_TIMEZONE,
     TAIPEI_TIMEZONE,
 )
+from breakout_alert.volume_forecast import closing_daily_print
 from breakout_alert.price_provider import (
     extract_yfinance_ticker,
     normalize_ticker,
@@ -567,6 +569,8 @@ class MarketDataProvider:
         # Injected once by the Cloud Run entrypoint. Unit tests and non-monitor
         # callers do not contact any new service as a side effect of construction.
         self.cash_reader = cash_reader
+        self._volume_daily_frames = {}
+        self._volume_daily_observed_at = 0
 
     def set_cash_evidence(self, reader):
         self.cash_reader = reader
@@ -659,6 +663,41 @@ class MarketDataProvider:
                     )
 
         return frames
+
+    def get_volume_daily_totals(self, ticker, now, calendar, meta):
+        """Reuse this run's Yahoo daily fetch, not another request.
+
+        A historical volume is a final session observation. The daily frame for today
+        is still forming until independently corroborated by Yahoo's regular closing
+        timestamp and total after the session closed. Never turn a pre-close snapshot
+        into a closing receipt simply by waiting.
+        """
+        frame = self._volume_daily_frames.get(ticker)
+        if frame is None or frame.empty or "Volume" not in frame:
+            return {}
+        day = datetime.fromtimestamp(now, NEW_YORK_TIMEZONE).date().isoformat()
+        observed = self._volume_daily_observed_at
+        if not 0 < observed <= now or datetime.fromtimestamp(observed, NEW_YORK_TIMEZONE).date().isoformat() != day:
+            return {}
+        totals, seen = {}, set()
+        for stamp, value in frame["Volume"].tail(65).items():
+            key = get_timestamp_local_date(stamp, "US")
+            key = key.isoformat() if key is not None else None
+            if key not in calendar["sessions"] or key > day:
+                continue
+            if key in seen:
+                totals.pop(key, None)
+                continue
+            seen.add(key)
+            value = safe_float(value)
+            if value is None or not value.is_integer() or not 0 < value <= 2**53 - 1:
+                continue
+            if key == day:
+                price = safe_float(frame.loc[stamp, "Close"]) if "Close" in frame else None
+                if not closing_daily_print(int(value), price, calendar["sessions"][key], observed, meta):
+                    continue
+            totals[key] = int(value)
+        return totals
 
     def get_dividend_steps(self, tickers, first_day):
         """
@@ -775,6 +814,8 @@ class MarketDataProvider:
         due_decisions
     ):
         analytics = {}
+        self._volume_daily_frames = {}
+        self._volume_daily_observed_at = 0
 
         for market, decision in (
             due_decisions.items()
@@ -831,12 +872,17 @@ class MarketDataProvider:
                     }
                 )
 
+            daily_started_at = int(time.time())
             daily_frames = (
                 self.get_daily_frames(
                     daily_request_configs,
                     market
                 )
             )
+
+            if market == "US":
+                self._volume_daily_frames = daily_frames
+                self._volume_daily_observed_at = daily_started_at
 
             minute_frames = {}
 

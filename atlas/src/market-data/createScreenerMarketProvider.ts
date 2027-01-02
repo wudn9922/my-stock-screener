@@ -140,5 +140,11 @@ export function createScreenerMarketProvider(options: ScreenerMarketProviderOpti
     if (context !== getStorageContextKey()) throw new DOMException('Account changed','AbortError');
     return read;
   };
+  publicProvider.getUsDailyVolume = async (symbol, signal) => {
+    const context = getStorageContextKey();
+    const read = await router.live.getBars(symbol,'1D',undefined,signal);
+    if (context !== getStorageContextKey()) throw new DOMException('Account changed','AbortError');
+    return read.nativeDailyVolumeReceipt;
+  };
   return publicProvider;
 }

@@ -13,7 +13,7 @@ type Market = 'US' | 'TW';
 interface Case {
   name: string; market: Market; day: string; now: number; completedSlots: number;
   historyFrom?: string; missing?: [string, number][]; untrusted?: string[]; divide?: number; divideToday?: number;
-  expected?: unknown;
+  dailyTotals?: Record<string, number>; symbol?: string; expected?: unknown;
 }
 const text = readFileSync(path, 'utf8');
 const fixture = JSON.parse(text) as {
@@ -23,7 +23,7 @@ const fixture = JSON.parse(text) as {
 const symbols = { US: 'AAPL', TW: '2330.TW' };
 
 async function evaluate(c: Case) {
-  const { market, day, now } = c, symbol = symbols[market], { US, TW } = fixture.calendars;
+  const { market, day, now } = c, symbol = c.symbol ?? symbols[market], { US, TW } = fixture.calendars;
   const calendar = new MarketCalendarStore({ url: 'https://fixture.test/calendar', fetcher: async () => Response.json({
     version: 1, generatedAt: '2026-12-24T00:00:00Z', validFrom: fixture.calendars[market].validFrom, validTo: fixture.calendars[market].validTo,
     markets: { US: { timezone: 'America/New_York', sessions: US.sessions }, TW: { timezone: 'Asia/Taipei', sessions: TW.sessions } },
@@ -37,11 +37,11 @@ async function evaluate(c: Case) {
       volume: missing.has(date + '|' + slot) ? null : Math.floor(volume / (c.divide ?? (date === day ? c.divideToday : 1) ?? 1)),
     })));
   const evidence: VolumeEvidence = { symbol, market, source: market === 'TW' ? 'fugle-regular-lots' : 'yahoo-us-rth',
-    asOf: now, completedThrough, bars, untrustedDates: c.untrusted };
+    asOf: now, completedThrough, bars, dailyTotals: c.dailyTotals, untrustedDates: c.untrusted };
   const f = forecastVolume({ symbol, day, now, evidence, calendar });
   const summary = /forecast-summary">([^<]*)</.exec(renderToStaticMarkup(<StockVolumeForecastPanel symbol={symbol} forecast={f} />))![1];
   return {
-    status: f.status, specialReason: f.status === 'special_day_skipped' ? f.statusReason : null, timeKey: f.timeKey, delayMinutes: f.delayMinutes,
+    status: f.status, ...(f.dailyCalibration && {dailyCalibration:f.dailyCalibration}), ...(f.closeVolumeBasis && {closeVolumeBasis: f.closeVolumeBasis}), specialReason: f.status === 'special_day_skipped' ? f.statusReason : null, timeKey: f.timeKey, delayMinutes: f.delayMinutes,
     currentCumVolume: f.currentCumVolume, estimatedFullDayVolume: f.estimatedFullDayVolume, refDate: f.refDate,
     refFullDayVolume: f.refFullDayVolume, isRefDateRolledBack: f.isRefDateRolledBack, vsRefChangePct: f.vsRefChangePct,
     rvol20SameTime: f.rvol20SameTime, historicalProgressF: f.historicalProgressF, validHistoryDays: f.validHistoryDays, headline: summary,

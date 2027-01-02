@@ -1,4 +1,4 @@
-import { yahooVolumeReceipt } from './volumeForecastFeed';
+import { yahooDailyVolumeReceipt, yahooVolumeReceipt } from './volumeForecastFeed';
 import { usGridStart, usGridMinutes } from './usIntradayGrid';
 import { YAHOO_SOURCE } from './YahooSource';
 import { foreignIndexDailyDate, foreignIndexPrintDate, observeIndex, indexZone, type IndexObservation } from './foreignIndex';
@@ -590,9 +590,12 @@ function normalizeParsed(result: YahooChartResult | undefined, asOf: number, tim
     : meta?.atlasOhlcSource === 'twse-mis' && market.market === 'TW' ? `${historySource}${PARTIAL_SOURCE}${TWSE_MIS_SOURCE}；成交價沿用 Yahoo` : historySource;
   const nativeVolumeReceipt = yahooRegular5mIdentity ? yahooVolumeReceipt(yahooRegular5mIdentity.symbol, meta, result.timestamp, q,
     bars, asOf, usVolumeSession, usReconciled) : undefined;
+  const nativeDailyVolumeReceipt = timeframe === '1D' && canonicalSymbol && expectedSymbol
+    ? yahooDailyVolumeReceipt(canonicalSymbol, meta, result.timestamp, q, bars, asOf) : undefined;
   return {
     bars,
     ...provenance,
+    ...(nativeDailyVolumeReceipt ? { nativeDailyVolumeReceipt } : {}),
     ...(nativeVolumeReceipt ? { nativeVolumeReceipt } : {}),
     ...(usVolumeSession ? { yahooVolumeSession: usVolumeSession } : {}),
     ...(usConflict ? { yahooVolumeBounds: [usConflict] } : {}),
