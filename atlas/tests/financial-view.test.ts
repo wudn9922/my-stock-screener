@@ -33,6 +33,18 @@ const fixture = (name: string) => {
 };
 
 describe('financials view model', () => {
+  it('labels calculated annual EPS as an estimate rather than an SEC-reported per-share figure', () => {
+    const raw = JSON.parse(readFileSync(resolve(import.meta.dirname, 'fixtures/financials/us-full.json'), 'utf8'));
+    raw.annual.fieldSrc = raw.annual.end.map(() => ({ epsDiluted: 'estimated' }));
+    raw.annual.yearBasis = raw.annual.end.map(() => ({ epsDiluted: 'estimated' }));
+    const parsed = parseFinancials(raw);
+    if (parsed.status !== 'ok') throw Error('invalid fixture');
+    expect(parsed.data.annual.fieldSrc?.[0]?.epsDiluted).toBe('estimated');
+    expect(parsed.data.annual.yearBasis?.[0]?.epsDiluted).toBe('estimated');
+    expect(periodSourceText(parsed.data.annual, 0)).toContain('推算');
+    expect(parsed.data.annual.filedEps?.[0]?.epsDiluted).not.toBe(true);
+  });
+
   it('uses annual figures for annual filers with no quarterly income statement, but keeps complete interim earnings', () => {
     const input = JSON.parse(readFileSync(resolve(import.meta.dirname, 'fixtures/financials/us-full.json'), 'utf8'));
     input.foreignReporter = true;

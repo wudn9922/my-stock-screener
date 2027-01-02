@@ -76,7 +76,7 @@ export interface TwSplitEvent {
 }
 
 export type PeriodKind = 'annual' | 'quarterly';
-export type PeriodSource = 'sec' | 'finmind' | 'mops' | 'yahoo' | 'issuer';
+export type PeriodSource = 'sec' | 'finmind' | 'mops' | 'yahoo' | 'issuer' | 'estimated';
 export type QualityLevel = 'good' | 'partial' | 'limited';
 
 /** Retention limits of the builder (SEC-seeded files keep the longest history). */
@@ -426,7 +426,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false, bdc
       for (const field of RAW_FIELDS) {
         const source = rawSources[field];
         if (source === 'sec' || source === 'finmind' || source === 'mops' || source === 'yahoo' ||
-            (source === 'issuer' && (field === 'epsBasic' || field === 'epsDiluted'))) sources[field] = source;
+            ((source === 'issuer' || (source === 'estimated' && field === 'epsDiluted')) && (field === 'epsBasic' || field === 'epsDiluted'))) sources[field] = source;
       }
       (out.fieldSrc ??= []).push(sources);
     }
