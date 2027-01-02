@@ -2273,3 +2273,4 @@
 {"kind":"source","id":"world-usdtwd","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-31","observedAt":"2027-01-02T05:31:55.680583+00:00"}
 {"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2027-01-02T07:08:05+00:00","reasonCode":"schedule-ok","observedAt":"2027-01-02T08:17:25.626550+00:00"}
 {"kind":"workflow","id":"conservative-pe-ai.yml","status":"in_progress","lastSuccessAt":"2027-01-02T00:00:50+00:00","reasonCode":"schedule-ok","observedAt":"2027-01-02T10:30:01.803521+00:00"}
+{"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2027-01-02T07:08:05+00:00","reasonCode":"schedule-late","observedAt":"2027-01-02T12:28:25.111389+00:00"}
