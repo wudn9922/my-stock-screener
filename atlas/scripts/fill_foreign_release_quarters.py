@@ -30,7 +30,6 @@ from urllib.error import HTTPError
 import backfill_q4_eps_8k as releases
 import build_financials as fin
 import filed_cadence_release as cadence_release
-import filed_interim_evidence as interim
 import foreign_release_eps as per_share
 import foreign_release_quarters as announced
 import foreign_release_receipts as receipts
@@ -110,7 +109,7 @@ def announcements(sec, cik, since, coverage=None):
                    if form in FORMS and day >= since})
 
 
-def filing_documents(page):
+def filing_documents(page, *, interim_statement=False):
     """[(path, bytes)] of the readable exhibits and the report itself, from a filing's index page, the largest first."""
     found = []
     for row in announced.ROW.findall(page or ""):
@@ -119,8 +118,18 @@ def filing_documents(page):
         if link and cells and any(re.match(r"(EX-99|6-K)", cell) for cell in cells[1:]) and cells[-1].isdecimal():
             size = int(cells[-1])
             if DOCUMENT_BYTES[0] <= size <= DOCUMENT_BYTES[1]:
-                found.append((link[1], size))
-    return sorted(dict.fromkeys(found), key=lambda item: -item[1])[:EXHIBITS]
+                # Description and document name often identify the actual interim
+                # statement while the large cover/AGM notice is not a statement.
+                # Ranking is only for discovery; never accept a figure on this evidence.
+                desc = " ".join(cells[:-1]).lower()
+                positive = re.search(r"half[- ]?year|interim (?:report|results|statements)|financial statements|(?:h[12]|hy) (?:results|report)", desc)
+                nuisance = re.search(r"buy.?back|repurchase|annual general meeting|voting rights|trading update|proxy", desc)
+                priority = (2 if nuisance else 0 if positive else 1) if interim_statement else 0
+                found.append((priority, link[1], size))
+    ordered = [(path, size) for _, path, size in sorted(dict.fromkeys(found), key=lambda item: (item[0], -item[2]))]
+    # Under the interim-specific resumable budget inspect remaining eligible
+    # documents too. Historical quarterly request limits stay unchanged.
+    return ordered if interim_statement else ordered[:EXHIBITS]
 
 
 def quarter_ends(years):
@@ -131,11 +140,9 @@ class Reader:
     """The announcements of one company, read on demand and only once."""
 
     def __init__(self, sec, cik, filings):
-        self.half_packets = []
-        self.statement_cells = []
         self.sec, self.cik, self.filings, self.pairs, self.eps, self.read = sec, cik, filings, [], [], set()
 
-    def round(self, number, ends, *, collect_halves=False, statement_doc=None):
+    def round(self, number, ends):
         """Reads the filing of rank `number` by size after each quarter end."""
         for end in ends:
             low, high = ((end + timedelta(days=days)).isoformat() for days in FILED_DAYS)
@@ -145,17 +152,8 @@ class Reader:
                 self.read.add(accession)
                 base = releases.ARCHIVE_URL.format(cik=int(self.cik), folder=accession.replace("-", ""))
                 for path, _ in filing_documents(self.sec.get_text(f"{base}{accession}-index.htm")):
-                    # Do not trust an index link pointing at a different issuer or accession.
-                    if statement_doc is not None and not re.fullmatch(
-                        rf"/Archives/edgar/data/{int(self.cik)}/{accession.replace('-','')}/[\w.-]+\.html?",path,re.IGNORECASE
-                    ):
-                        continue
                     text = self.sec.get_text("https://www.sec.gov" + path)
                     if text:
-                        if collect_halves and (p := cadence_release.packet(text, self.cik, accession, day)):
-                            self.half_packets.append(p)
-                        if statement_doc is not None:
-                            self.statement_cells.extend(interim.packet(text,accession,path.rsplit("/",1)[-1],day,statement_doc))
                         pairs = announced.pairs_of(day, accession + path[path.rfind("/"):], text)
                         self.pairs += pairs
                         self.eps += per_share.readings(pairs, text)
