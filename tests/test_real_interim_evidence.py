@@ -39,6 +39,17 @@ class PreparationBasisTest(TestCase):
             gate.standard(declaration.replace("IAS 34", "local standards")), "IFRS"
         )
 
+    def test_rio_tinto_plural_international_accounting_standards_34(self):
+        declaration = (
+            "The condensed consolidated interim financial statements have been prepared in accordance with "
+            "International Accounting Standards (IAS) 34 'Interim Financial Reporting' as issued by the "
+            "International Accounting Standards Board."
+        )
+        self.assertEqual(gate.standard(declaration), "IFRS")
+        self.assertNotEqual(
+            gate.standard(declaration.replace("have been prepared", "have not been prepared")), "IFRS"
+        )
+
     def test_bhp_general_purpose_financial_report(self):
         declaration = (
             "This general purpose Financial Report for the half year ended 31 December 2025 is unaudited "

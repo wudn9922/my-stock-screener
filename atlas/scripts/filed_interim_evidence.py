@@ -19,7 +19,7 @@ INCOME = {"revenue", "operatingIncome", "pretaxIncome", "netIncome"}
 
 
 IFRS_STANDARD = (
-    r"(?:IAS\s*34|international accounting standard(?:\s*\(IAS\))?\s*34|"
+    r"(?:IAS\s*34|international accounting standards?(?:\s*\(IAS\))?\s*34|"
     r"IFRS(?: accounting)? standards|international financial reporting standards)"
 )
 US_STANDARD = (

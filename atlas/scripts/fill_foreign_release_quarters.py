@@ -30,6 +30,7 @@ from urllib.error import HTTPError
 import backfill_q4_eps_8k as releases
 import build_financials as fin
 import filed_cadence_release as cadence_release
+import filed_interim_receipts as interim_receipts
 import foreign_release_eps as per_share
 import foreign_release_quarters as announced
 import foreign_release_receipts as receipts
@@ -460,6 +461,12 @@ def main(environ):
                   f"{sum(len(filled) for _, filled in read)} quarters of {len(read)} companies")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"::warning::Stored foreign quarters not applied ({type(error).__name__}); trying again on the next run")
+    try:
+        halves = interim_receipts.apply(out, now, store)
+        if halves:
+            print(f"Half-years from the announcements read on {interim_receipts.book()['checkedOn']}: {', '.join(halves)}")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print(f"::warning::Stored half-years not applied ({type(error).__name__}); trying again on the next run")
     budget = time_left(environ, time.time())
     if not agent or budget < COMPANY_SECONDS:
         print("Foreign quarters from announcements: "
