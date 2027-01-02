@@ -1,5 +1,5 @@
 import { MA_ODDS_MAIN, MA_ODDS_MORE, maOddsCell, type MaOddsRow } from '../report/maBreakoutOdds';
-import { MA_RANGE_LABELS, type MaRecommendationRange } from '../report/maRecommendation';
+import { maRangeLabel, type MaRecommendationRange } from '../report/maRecommendation';
 import { HelpDisclosure } from './HelpDisclosure';
 
 /** 突破後機率 for every candidate MA, one table per range: the pick first, then 全體 for comparison, then the others. */
@@ -25,8 +25,8 @@ export function MaBreakoutOdds({ ranges }: { ranges: readonly MaRecommendationRa
         );
         return (
           <details className="help-disclosure" key={range.key}>
-            <summary>{MA_RANGE_LABELS[range.key]}{pick ? ` MA${pick.period}：隔天成立 ${maOddsCell(pick.odds, MA_ODDS_MAIN[0]!)}` : ''}</summary>
-            <div className="ws-ma-odds-scroll" role="region" aria-label={`${MA_RANGE_LABELS[range.key]}突破後機率`} tabIndex={0}>
+            <summary>{maRangeLabel(range)}{pick ? ` MA${pick.period}：隔天成立 ${maOddsCell(pick.odds, MA_ODDS_MAIN[0]!)}` : ''}</summary>
+            <div className="ws-ma-odds-scroll" role="region" aria-label={`${maRangeLabel(range)}突破後機率`} tabIndex={0}>
               <table className="ws-ma-reco-table">
                 <thead><tr><th scope="col">突破後</th>{columns.map((column) => <th scope="col" key={column.label}>{column.label}</th>)}</tr></thead>
                 <tbody>{MA_ODDS_MAIN.map(row)}</tbody>

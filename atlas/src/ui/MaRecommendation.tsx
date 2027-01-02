@@ -6,20 +6,18 @@ import type { AppStore } from '../app/AppStore';
 import { indicatorColors, type IndicatorInstance } from '../indicators/IndicatorRegistry';
 import type { Timeframe } from '../market-data/MarketDataProvider';
 import {
-  MA_RANGE_KEYS,
-  MA_RANGE_LABELS,
   fetchMaRecommendation,
   maInstrumentKind,
   maMetaParts,
+  maRangeLabel,
   hasComparableMaWindow,
   maReferenceDescription,
   maSelectorLink,
   recommendedPeriods,
-  v2Periods,
+  recommendedRanges,
   type MaRecommendation as MaRecommendationData,
   type MaRecommendationLoadResult,
   type MaRecommendationRange,
-  type MaRecommendationV2,
 } from '../report/maRecommendation';
 import { parameterMAs, type ParameterStock } from '../cloud/settingsApi';
 import { useStockMaSyncState } from '../app/useStockMaSync';
@@ -47,7 +45,7 @@ export function appliedDailySmaPeriods(indicators: readonly IndicatorInstance[])
 export function selectableCandidates(range: MaRecommendationRange) {
   return range.candidates.some((candidate) => candidate.period === range.final)
     ? range.candidates
-    : [...range.candidates, { period: range.final, score: null, sarReturn: null, sarDrawdown: null, sarWinRate: null, sarTrades: null, odds: null }];
+    : [...range.candidates, { period: range.final, score: null, sarReturn: null, sarDrawdown: null, sarWinRate: null, sarTrades: null, tests: null, odds: null }];
 }
 
 /** Adds the missing recommended SMAs to the daily chart and switches to it (the selector works on daily bars). */
@@ -101,10 +99,11 @@ const beats = (rank: { pct: number } | null | undefined) => (rank ? `贏過 ${Ma
 /** VERSION 3 range notes: a caution when no MA in the range worked as a boundary, and why a held pick differs from the new best. */
 export function MaRangeNotes({ range }: { range: MaRecommendationRange }) {
   const heldNote = range.held && range.computedFinal !== range.final;
-  if (!range.unsuitable && !heldNote) return null;
+  if (!range.unsuitable && !heldNote && range.second === null) return null;
   return <>
     {range.unsuitable && <p className="ws-ma-reco-note ws-ma-reco-caution" role="note">反手回測為負，此區間均線僅供參考</p>}
     {heldNote && <p className="ws-ma-reco-note ws-ma-reco-held">沿用舊線（本次試算 MA{range.computedFinal}，差距未達換線門檻）</p>}
+    {range.second !== null && <p className="ws-ma-reco-note ws-ma-reco-held">另一條可參考：MA{range.second}（差 10 天以上、分數不輸）</p>}
   </>;
 }
 
@@ -136,12 +135,12 @@ export function MaBacktestMetrics({ range, comparable }: { range: MaRecommendati
   </>;
 }
 
-/** One toggle button per candidate period (shared by the current and the experimental v2 tables). */
+/** One toggle button per candidate period. */
 function CandidateButton({ period, star, score, extra, applied, disabled = false, onToggle }: {
   period: number;
   star: boolean;
   score: number | null;
-  /** Secondary score shown under the period, e.g. 「2年 63」. */
+  /** Secondary score shown under the period, e.g. 「回測 7 次」. */
   extra?: string;
   applied: readonly number[];
   disabled?: boolean;
@@ -156,79 +155,6 @@ function CandidateButton({ period, star, score, extra, applied, disabled = false
     {star ? '★' : ''}{period}{scoreText(score)}{present ? ' ✓' : ''}
     {extra && <small className="ws-ma-candidate-extra">{extra}</small>}
   </button>;
-}
-
-/** Experimental selector v2 (not validated): shown for comparison, never replaces the current picks. */
-function MaRecommendationV2({ v2, applied, disabled, onToggle, onApply }: {
-  v2: MaRecommendationV2;
-  disabled: boolean;
-  applied: readonly number[];
-  onToggle: (period: number) => void;
-  onApply: (periods: readonly number[]) => void;
-}) {
-  const { short, medium, long, suitability, rank } = v2;
-  const shortCandidates = [...short.candidates, ...short.relaxed.filter((c) => !short.candidates.some((d) => d.period === c.period))];
-  const shortShown = shortCandidates.filter((c) => c.period === short.final1 || c.period === short.final2 || short.candidates.includes(c));
-  const second = short.final2 === null ? '無第二條' : short.secondSource === 'relaxed' ? '第二條放寬' : null;
-  const periods = v2Periods(v2);
-  const missing = periods.filter((p) => !applied.includes(p));
-  const suit = (label: string, value: number | null, r?: { pct: number } | null) =>
-    value === null ? null : <li key={label}>{label} {Math.round(value)}{r ? `（${beats(r)}）` : ''}</li>;
-  return (
-    <details className="help-disclosure ws-ma-v2" data-testid="ma-recommendation-v2">
-      <summary>實驗選線 v2（尚未驗證）：短 {short.final1}{short.final2 === null ? '' : `／${short.final2}`} · 中 {medium.final} · 長 {long.final}</summary>
-      <div className="help-disclosure-body">
-        <p className="ws-ma-reco-status">
-          短期 {short.min}–{short.max} 看近 2 年選 2 條、中期 {medium.min}–{medium.max} 看近 3 年選 1 條，長期同現行。只供比較，不取代上面的建議；規則只在舊區間驗證過。
-        </p>
-        <table className="ws-ma-reco-table">
-          <thead>
-            <tr>
-              <th scope="col">區間</th>
-              <th scope="col">候選（2 年分數，★＝v2 選線）</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row">短期<small>{short.min}–{short.max}</small>{second && <small>{second}</small>}</th>
-              <td>
-                <div className="ws-ma-candidates">
-                  {shortShown.map((c) => <CandidateButton key={c.period} period={c.period} star={c.period === short.final1 || c.period === short.final2}
-                    score={c.score2y} extra={c.score1y === null ? undefined : `1年 ${Math.round(c.score1y)}`} applied={applied} disabled={disabled} onToggle={onToggle} />)}
-                </div>
-              </td>
-            </tr>
-            <tr>
-              <th scope="row">中期<small>{medium.min}–{medium.max}</small></th>
-              <td>
-                <div className="ws-ma-candidates">
-                  {(medium.candidates.some((c) => c.period === medium.final) ? medium.candidates : [...medium.candidates, { period: medium.final, score3y: null }])
-                    .map((c) => <CandidateButton key={c.period} period={c.period} star={c.period === medium.final}
-                      score={c.score3y} extra="3年" applied={applied} disabled={disabled} onToggle={onToggle} />)}
-                </div>
-              </td>
-            </tr>
-            <tr>
-              <th scope="row">長期</th>
-              <td>
-                <div className="ws-ma-candidates">
-                  <CandidateButton period={long.final} star score={null} extra="同現行" applied={applied} disabled={disabled} onToggle={onToggle} />
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <ul className="ws-ma-v2-suitability">
-          {suit('短期 2 年最高分', suitability.short2y, rank?.short2y)}
-          {suit('短期 1 年最高分', suitability.short1y, rank?.short1y)}
-          {suit('中期 3 年最高分', suitability.mid3y, rank?.mid3y)}
-        </ul>
-        <button type="button" className="ghost-button" disabled={disabled || !missing.length} onClick={() => onApply(periods)}>
-          {missing.length ? '套用 v2 全部' : 'v2 已全部套用'}
-        </button>
-      </div>
-    </details>
-  );
 }
 
 type RecommendationProps = {
@@ -303,15 +229,16 @@ function DailyMaRecommendation({
   };
   const link = maSelectorLink(symbol);
   const comparable = data ? hasComparableMaWindow(data) : false;
-  const ranges = data ? MA_RANGE_KEYS.map((key) => data.ranges.find((range) => range.key === key)!) : [];
+  const ranges = data ? recommendedRanges(data) : [];
+  const twoRanges = !!data?.lineRule;
   return (
     <div className="ws-ma-reco" data-testid="ma-recommendation" aria-busy={!result}>
       <dl className="ws-volatility-values">
-        <div title="ma-selector 依日線選出「最能分出多空」的 SMA：短期 15–33、中期 34–45、長期 46–110（股票每 3 個月、指數與商品每月更新一次）。括號內為結構分數。">
+        <div title="ma-selector 依日線選出「最能分出多空」的 SMA（股票每 3 個月、指數與商品每月更新一次）。括號內為結構分數。">
           <dt>建議均線</dt>
           <dd>
             {data
-              ? ranges.map((range) => `${MA_RANGE_LABELS[range.key].slice(0, 1)} ${range.final}${scoreText(scoreOf(range))}`).join(' · ')
+              ? ranges.map((range) => `${maRangeLabel(range).slice(0, -1)} ${range.final}${scoreText(scoreOf(range))}`).join(' · ')
               : '—'}
           </dd>
         </div>
@@ -358,7 +285,7 @@ function DailyMaRecommendation({
                 return (
                   <tr key={range.key}>
                     <th scope="row">
-                      {MA_RANGE_LABELS[range.key]}
+                      {maRangeLabel(range)}
                       <small>
                         {range.min}–{range.max}
                       </small>
@@ -368,7 +295,7 @@ function DailyMaRecommendation({
                       <div className="ws-ma-candidates">
                         {selectableCandidates(range).map((candidate) => (
                           <CandidateButton key={candidate.period} period={candidate.period} star={candidate.period === range.final} score={candidate.score}
-                            extra={'score2y' in candidate && candidate.score2y !== null ? `2年 ${Math.round(candidate.score2y)}` : undefined}
+                            extra={candidate.tests === null ? undefined : `回測 ${candidate.tests} 次`}
                             applied={applied} disabled={readOnly} onToggle={toggle} />
                         ))}
                       </div>
@@ -383,12 +310,11 @@ function DailyMaRecommendation({
             </tbody>
           </table>
           <MaBreakoutOdds ranges={ranges} />
-          {data.v2 && <MaRecommendationV2 v2={data.v2} applied={applied} disabled={readOnly} onToggle={toggle} onApply={apply} />}
           <HelpDisclosure label="建議均線與分數說明">
-            {ranges.map((range) => `${MA_RANGE_LABELS[range.key]} ${range.min}–${range.max}`).join('、')}（{kind ? '每月' : '每檔每 3 個月'}更新一次），括號內為結構分數。分數＝結構分數（0–100）：突破、二日、回測、雜訊、糾結等指標相對 {maReferenceDescription(data)}的百分位加權，越高越能分出多空。候選＝與最高分相差 ≤15 分；建議＝多空反手報酬距最佳
-            ≤5 個百分點者中分數最高，所以★不一定是分數最高的那條。{data.shortRule && '短期加重雜訊與糾結、二日不計分；新線沒有比舊線高出 10 分以上就沿用舊線（每月底檢查）。'}反手報酬為歷史模擬，不代表未來績效。{kind ?? '股票'}適合度{' '}
+            {ranges.map((range) => `${maRangeLabel(range)} ${range.min}–${range.max}`).join('、')}（{kind ? '每月' : '每檔每 3 個月'}更新一次），括號內為結構分數。分數＝結構分數（0–100）：突破、回測、雜訊、糾結等指標相對 {maReferenceDescription(data)}的百分位加權，越高越能分出多空。候選＝與最高分相差 ≤15 分；建議＝多空反手報酬距最佳
+            ≤5 個百分點者中分數最高，所以★不一定是分數最高的那條。{twoRanges && '候選一定是分數的高峰（比左右各 3 條都高）；較長的線（短中期 34 以上、長期 71 以上）要高出 10 分才取代較短的線；長期要近 3 年回測至少 6 次才算數；新線沒有比舊線高出 10 分以上就沿用舊線（每月底檢查）。'}反手報酬為歷史模擬，不代表未來績效。{kind ?? '股票'}適合度{' '}
             {data.suitability.short === null ? '—' : `${Math.round(data.suitability.short)} / 100`}。
-            「贏過 X%」＝這檔的區間最高分（平滑後）在 {maReferenceDescription(data)}各自的區間最高分中贏過幾 %；「2年」＝同一個短期公式在近 2 年的分數，短期與中期可以用同一把尺比較。兩者只是參考，不影響選線。
+            「贏過 X%」＝這檔的區間最高分（平滑後）在 {maReferenceDescription(data)}各自的區間最高分中贏過幾 %，只是參考，不影響選線。
           </HelpDisclosure>
         </>
       )}
