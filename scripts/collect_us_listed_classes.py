@@ -1,12 +1,16 @@
 """Refresh private membership evidence inside the existing serial SEC IPO lane."""
 import argparse
-from datetime import datetime, timezone
 import json
 import os
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.request import urlopen
 
-from scripts import universe_sources as src, us_listed_equity as eq
+from scripts import universe_sources as src
+from scripts import us_listed_equity as eq
+from scripts import us_taxonomy as tax
+from scripts import us_taxonomy_collect as tc
 
 DIRECTORY = "https://www.nasdaqtrader.com/dynamic/SymDir/"
 LIMIT = 3_000_000
@@ -20,7 +24,7 @@ def download(name):
     return raw.decode("utf-8-sig")
 
 
-def refresh(path, today, read_directory, get, *, log=print):
+def refresh(path, today, read_directory, get, *, targets=None, prior=None, log=print):
     if not get:
         log("SEC contact not configured; listing evidence skipped.")
         return False
@@ -36,13 +40,17 @@ def refresh(path, today, read_directory, get, *, log=print):
             return False
         before = json.dumps(state, sort_keys=True)
         candidates = src.listed_class_candidates(*raw, today)
-        if not candidates:
+        if not candidates and not targets:
             log("No current eligible directory classes; retaining prior receipts.")
             return False
-        eq.resolve(candidates, today, state, get, log=log)
+        budget = tc.Budget(get)
+        # Still inside the original 50s step; reserve time for the atomic checkpoint.
+        deadline = time.monotonic() + eq.MAX_SECONDS + 4
+        eq.resolve(candidates, today, state, budget, log=log)
+        tc.refresh(state, targets, today, budget, deadline, log=log, prior=prior)
         after = json.dumps(state, sort_keys=True)
-        if before == after or not any(isinstance(r, dict) and r.get("checked")
-                                        for r in (state.get("classes") or {}).values()):
+        if before == after or (not state.get("taxonomyDay") and not any(isinstance(r, dict) and r.get("checked")
+                                        for r in (state.get("classes") or {}).values())):
             log("No completed change to listing evidence; retaining prior receipts.")
             return False
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -63,7 +71,14 @@ def main():
     # cooldown checkpoint, not a concurrent new universe reader.
     if os.environ.get("ATLAS_SEC_LANE") != "ipo":
         return
-    if refresh(Path(eq.CACHE), datetime.now(timezone.utc).date().isoformat(), download, eq.network_get()) and a.output:
+    try:
+        doc = json.loads(Path("docs/report/universe.json").read_bytes())
+        targets = tax.collect_input(doc)
+        prior = (((doc.get("markets") or {}).get("US") or {}).get("profileTaxonomy") or {}).get("overrides")
+    except (OSError, ValueError, TypeError, AttributeError):
+        targets, prior = {}, {}
+    if refresh(Path(eq.CACHE), datetime.now(UTC).date().isoformat(), download, eq.network_get(),
+               targets=targets, prior=prior) and a.output:
         with a.output.open("a") as f:
             print("changed=true", file=f)
 

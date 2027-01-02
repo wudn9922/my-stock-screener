@@ -38,7 +38,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from scripts import us_decision_cache  # noqa: E402
+from scripts import us_decision_cache, us_taxonomy  # noqa: E402
 from scripts import held_kline_recovery as recovery  # noqa: E402
 from scripts import us_revision_evidence as us_revision  # noqa: E402
 from scripts import us_listed_equity as listed_equity  # noqa: E402
@@ -1968,7 +1968,13 @@ class Run:
             for record in records
         ]
         cap_reviews = {}
+        taxonomy = None
         if market == "US":
+            state = uc.read_json(listed_equity.CACHE) or {}
+            prior = report_metrics.read_universe_json(self.args.report_dir) or {}
+            previous = ((prior.get("markets") or {}).get("US") or {}).get("profileTaxonomy")
+            taxonomy = us_taxonomy.apply(rows, FULL_QUALITY_FIELDS if anomalies else FULL_FIELDS,
+                                         state.get(us_taxonomy.CACHE_KEY) or {}, previous)
             covers = uc.read_json(Path(ROOT) / cap_basis.CACHED_FILE) or {}
             if covers.get("issuers"):
                 progress = uc.read_json(Path(self.args.report_dir) / "fundamentals/us-market-progress.json") or {}
@@ -2007,6 +2013,7 @@ class Run:
         blocks = (archive_blocks(entries, self.now.astimezone(timezone.utc).isoformat())
                   if isinstance(archive_markets, dict) and isinstance(archive_markets.get(market.lower()), dict) else None)
         return {
+            **({"profileTaxonomy": taxonomy} if taxonomy else {}),
             **({"marketCapReview": cap_reviews} if cap_reviews else {}),
             **({"archiveAdjustmentBlocks": blocks} if blocks is not None else {}),
             **report_metrics.cash_statuses({"records": records}),
@@ -2124,7 +2131,7 @@ def describe(market, info, listed, rows, reasons, profiles_date):
         return label, note
 
     label = f"美股 NYSE／NASDAQ／NYSE American 等交易所普通股與 ADR（{listed:,} 檔）"
-    profile = "產業分類與市值：Nasdaq 股票篩選器（英文分類）"
+    profile = "產業分類與市值：Nasdaq 股票篩選器；分類缺漏時依 SEC 同公司股別或明確產業代碼補上"
 
     if profiles_date:
         profile += f"，{profiles_date} 更新"
