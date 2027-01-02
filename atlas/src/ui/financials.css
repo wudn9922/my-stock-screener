@@ -603,6 +603,11 @@
   margin: 0;
   font-size: 15px;
 }
+/* Filed half-years below the quarters of an issuer that has both. */
+.fin-half-title {
+  margin: 16px 0 8px;
+  font-size: 15px;
+}
 .fin-earlier > .source-note {
   margin: 4px 0 8px;
 }

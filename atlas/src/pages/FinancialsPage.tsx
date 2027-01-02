@@ -33,6 +33,8 @@ import { EpsBasisToggle, readEpsBasis, writeEpsBasis } from '../ui/financials/Ep
 import { hasEpsRestatement, restatedEpsLabel, twSplitNote, type EpsDisplayBasis } from '../fundamentals/epsBasis';
 import { StatementTable } from '../ui/financials/StatementTable';
 import { eligibleLegacySymbol, TwLegacyIncome } from '../ui/financials/TwLegacyIncome';
+import { halfReport, hasQuarterResults } from '../fundamentals/halfYears';
+import { HalfYearReport, HalfYearStrip } from '../ui/financials/HalfYearReport';
 import { EarlierYearsSections } from '../ui/financials/EarlierYearsSections';
 import type { StatementId } from '../fundamentals/financialStatements';
 import { PeRiverCard } from '../ui/financials/PeRiverCard';
@@ -241,7 +243,12 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
       : { id: 'financials', label: `${symbol} 財報`, status: result.status, detail: result.message });
   }, [symbol, result]);
   // Preserve each source's quarterly periods; missing quarters are never filled from annual EPS.
-  const effectiveKind: PeriodKind = history && showQuarterly && !history[kind].end.length ? (kind === 'annual' ? 'quarterly' : 'annual') : kind;
+  // Half-years of an issuer that reports twice a year: in place of the quarters it never publishes, else beside them.
+  // The rest of such a page (overview, valuation) reads the years.
+  const halves = useMemo(() => (history ? halfReport(history) : null), [history]);
+  const halvesOnly = !!halves && !!history && !hasQuarterResults(history);
+  const showHalves = halvesOnly && kind === 'quarterly';
+  const effectiveKind: PeriodKind = halvesOnly ? 'annual' : history && showQuarterly && !history[kind].end.length ? (kind === 'annual' ? 'quarterly' : 'annual') : kind;
   const displayHistory = useMemo(() => {
     if (!history) return null;
     const maskSummedAnnualEps = history.market === 'US' && history.quality.issues.includes('eps-annual-summed');
@@ -315,7 +322,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   const onSymbol = (picked: SearchResult) => navigateWithView({
     page: 'financials',
     symbol: picked.symbol,
-    p: effectiveKind === 'quarterly' ? 'q' : 'a',
+    p: showHalves || effectiveKind === 'quarterly' ? 'q' : 'a',
   });
   const homeListing = twListingForAdr(symbol);
   const onHomeListing = (listing: { tw: string }) => navigateWithView({ page: 'financials', symbol: listing.tw, p });
@@ -389,7 +396,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     );
     body = part === 'overview' ? (
       <>
-        {showQuarterly && quarterlyView && <QuarterStrip history={displayHistory} quarterly={quarterlyView} gaps={gaps} />}
+        {halvesOnly ? <HalfYearStrip history={displayHistory} report={halves} /> : showQuarterly && quarterlyView && <QuarterStrip history={displayHistory} quarterly={quarterlyView} gaps={gaps} />}
         {basisToggle}
         <div className="fin-folds fin-folds-wide">
           <KeyMetrics history={displayHistory} view={overview} />
@@ -404,6 +411,8 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         </div>
         <AnalystEpsCard key={`analyst-${displayHistory.symbol}`} history={displayHistory} />
       </>
+    ) : showHalves ? (
+      <HalfYearReport key={displayHistory.symbol} history={displayHistory} report={halves} mode={mode} statement={routeStatement} onStatement={onStatement} />
     ) : (
       <>
         {basisToggle}
@@ -421,6 +430,10 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
           </>
         )}
         {effectiveKind === 'annual' && <EarlierYearsSections history={displayHistory} mode={mode} statement={routeStatement} onStatement={onStatement} />}
+        {halves && effectiveKind === 'quarterly' && <>
+          <h2 className="fin-half-title">半年報 FY{halves.periods[0]!.fy}–{halves.periods.at(-1)!.fy}</h2>
+          <HalfYearReport key={displayHistory.symbol} history={displayHistory} report={halves} mode={mode} statement={routeStatement} onStatement={onStatement} />
+        </>}
         {displayHistory.market === 'TW' && !displayHistory.foreignReporter && eligibleLegacySymbol(displayHistory.symbol, name) &&
           <TwLegacyIncome key={displayHistory.symbol} symbol={displayHistory.symbol} />}
         {mode === 'table' ? null : <div className="fin-folds">{folded.map(metricCard)}</div>}
@@ -431,7 +444,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
             {history.checkedAt ? ` · 資料更新日 ${formatDateTime(history.checkedAt, false)}` : ''}
             {' · 金額單位：'}<span data-testid="financials-currency">財報幣別：{history.currency}</span>
           </p>
-          {effectiveKind !== kind && <p className="fin-warn">這檔股票沒有{kind === 'annual' ? '年度' : '季度'}資料，先顯示{effectiveKind === 'annual' ? '年度' : '季度'}。</p>}
+          {effectiveKind !== kind && !showHalves && <p className="fin-warn">這檔股票沒有{kind === 'annual' ? '年度' : '季度'}資料，先顯示{effectiveKind === 'annual' ? '年度' : '季度'}。</p>}
           {history.split.adjusted && splitEvents.length > 0 && (
             <p>
               已依股票分割還原 EPS 與股數：
@@ -454,7 +467,8 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         name={name}
         commonActions={symbol && <FinancialStockActions symbol={symbol} name={name} tf={tf} onBack={() => onBack()} onManage={onManageLists} />}
         history={history}
-        kind={effectiveKind}
+        kind={showHalves ? 'quarterly' : effectiveKind}
+        halfYearly={halvesOnly}
         showQuarterly={showQuarterly}
         futuSymbol={symbol && key && !isTaiwanSymbol ? symbol.replace(/^([A-Z]+)-([A-Z])$/, '$1.$2') : null}
         mode={mode}

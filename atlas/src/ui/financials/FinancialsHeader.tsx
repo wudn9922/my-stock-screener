@@ -23,6 +23,8 @@ export interface FinancialsHeaderProps {
   name: string | null;
   history: FinancialHistory | null;
   kind: PeriodKind;
+  /** The issuer reports twice a year: the second period choice reads 半年. */
+  halfYearly?: boolean;
   showQuarterly: boolean;
   /** Futu spells US share classes with a dot (BRK.B). */
   futuSymbol: string | null;
@@ -66,7 +68,7 @@ function useArchivedClose(symbol: string | undefined): ArchivedClose | null {
 }
 
 export function FinancialsHeader({
-  symbol, name, history, kind, showQuarterly, futuSymbol, mode, part, onPart, localSymbols, homeListing, commonActions, onBack, onExit, stockViews = false, onKind, onMode, onSymbol, onHomeListing,
+  symbol, name, history, kind, halfYearly = false, showQuarterly, futuSymbol, mode, part, onPart, localSymbols, homeListing, commonActions, onBack, onExit, stockViews = false, onKind, onMode, onSymbol, onHomeListing,
 }: FinancialsHeaderProps) {
   const [searching, setSearching] = useState(!symbol);
   const [qualityOpen, setQualityOpen] = useState(false);
@@ -165,7 +167,7 @@ export function FinancialsHeader({
             {(
               [
                 ['annual', '年度'],
-                ['quarterly', '季度'],
+                ['quarterly', halfYearly ? '半年' : '季度'],
               ] as const
             ).map(([value, label]) => (
               <button key={value} type="button" className={kind === value ? 'active' : ''} aria-pressed={kind === value} onClick={() => onKind(value)}>

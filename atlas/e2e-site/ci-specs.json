@@ -87,6 +87,7 @@
     "analysis-panel-layout.spec.ts",
     "notes-density.spec.ts",
     "financials.spec.ts",
+    "half-year.spec.ts",
     "pe-river.spec.ts",
     "screener-pe-river.spec.ts",
     "themes.spec.ts",
