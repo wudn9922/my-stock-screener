@@ -2270,3 +2270,4 @@
 {"kind":"workflow","id":"nightly-market-slices.yml","status":"skipped","lastSuccessAt":"2027-01-01T16:56:30+00:00","reasonCode":"run-observed","observedAt":"2027-01-02T04:45:59.652421+00:00"}
 {"kind":"workflow","id":"breadth-calibration.yml","status":"skipped","lastSuccessAt":"2027-01-01T16:55:58+00:00","reasonCode":"schedule-ok","observedAt":"2027-01-02T04:45:59.652421+00:00"}
 {"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2027-01-02T00:10:36+00:00","reasonCode":"schedule-late","observedAt":"2027-01-02T04:45:59.652421+00:00"}
+{"kind":"source","id":"world-usdtwd","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-31","observedAt":"2027-01-02T05:31:55.680583+00:00"}
