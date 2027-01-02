@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 
 from scripts import market_sessions, us_revision_evidence as rev
 
-LIMIT = {"US": 20, "TW": 10}
+LIMIT = {"US": 60, "TW": 10}
 MAX_REWRITE = 750
 MAX_SPLITS = 2
 ATTEMPT = "archiveTailReviewAt"

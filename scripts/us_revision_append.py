@@ -15,6 +15,7 @@ CENT = Decimal(".01")
 # The existing overlap policy already treats a relative move beyond 0.5% as
 # possible repricing. Half a cent alone would not protect low-priced stocks.
 CENT_ROUND_LIMIT = Decimal(".005")
+MILL = Decimal(".001")
 
 
 def _day(value):
@@ -156,6 +157,19 @@ def is_cent_rounding(base, source, raw_close):
     )
 
 
+def is_mill_rounding(base, source, raw_close):
+    """Yahoo also settles low-priced closes on a three-decimal grid (0.9312 → 0.9310).
+
+    The archived fourth decimal is itself rounded, so an exact half may have gone either way.
+    """
+    return (
+        source > 0 and source != base
+        and source % MILL == 0
+        and abs(source - base) <= min(MILL / 2, base * CENT_ROUND_LIMIT)
+        and float(raw_close) in (float(source), unpack(">f", pack(">f", float(source)))[0])
+    )
+
+
 def check_legacy_closes(archived, packet):
     """Without an exact old witness, do not ignore a conflict in the received overlap."""
     if not isinstance(packet, dict):
@@ -217,7 +231,7 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions,
         tick_witness, dollar_witness, counts = {}, {}, Counter()
         changed = 0
         max_close_ratio = Decimal(0)
-        close_bad = ohl_bad = False
+        close_bad = ohl_bad = mill = False
         for d in common:
             a = list(map(Decimal, old[d][1:]))
             b = list(map(Decimal, src[d][1:]))
@@ -227,6 +241,8 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions,
             close_tick = Decimal(".01") if a[3] >= 1 else Decimal(".0001")
             if safe_tail:
                 agrees = a[3] == b[3] or is_cent_rounding(a[3], b[3], raw_closes[d])
+                if not agrees and is_mill_rounding(a[3], b[3], raw_closes[d]):
+                    agrees = mill = True
                 max_close_ratio = max(max_close_ratio, diffs[3] / a[3])
             else:
                 # The pre-existing tick/three-decimal checks are unchanged.
@@ -309,7 +325,7 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions,
                        appendThrough=tail[-1], appendCount=len(tail), archiveSha256=_hash(old.values()),
                        tailSha256=_hash([src[d] for d in tail]), units=UNITS.copy())
         if safe_tail:
-            receipt.update(closeMatch="cent-rounded" if counts["close"] else "exact",
+            receipt.update(closeMatch="mill-rounded" if mill else "cent-rounded" if counts["close"] else "exact",
                            maxRelativeCloseDifference=float(max_close_ratio))
         out.update(status="would-append", reason="source-minor-revision", appendCount=len(tail), receipt=receipt)
         return out
