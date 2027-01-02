@@ -152,7 +152,24 @@ export interface FinancialSeries {
   values: Record<RawField, (number | null)[]>;
 }
 
+// An independent filing frequency. Never add halfYear to PeriodKind or the
+// quarter-based TTM / growth reducers; its EPS is per share as filed.
+const cadence = z.enum(['quarterly', 'half-year', 'annual']);
+const halfYears = z.object({
+  end: z.array(z.iso.date()), fy: z.array(z.number().int()),
+  half: z.array(z.union([z.literal(1), z.literal(2)])),
+  src: z.array(z.string()).optional(),
+  values: z.record(z.string(), z.array(z.number().finite().nullable())),
+  secPeriodReceipt: z.array(z.unknown()).optional(),
+  balanceSource: z.array(z.unknown()).optional(), legacyPeriodReceipt: z.array(z.unknown()).optional(),
+}).refine(s => new Set(s.end).size === s.end.length &&
+  [s.fy, s.half, ...Object.values(s.values), s.src, s.secPeriodReceipt, s.balanceSource, s.legacyPeriodReceipt]
+    .every(v => !v || v.length === s.end.length));
+
 export interface FinancialHistory {
+  halfYear?: z.infer<typeof halfYears>;
+  reportingCadence?: z.infer<typeof cadence>;
+  reportingCadenceByYear?: Record<string, z.infer<typeof cadence>>;
   statementBasis?: 'bdc-investment-operations';
   version: 1;
   symbol: string;
@@ -652,6 +669,9 @@ const historySchema = z
     fyEndMonth: z.unknown().optional(),
     annual: z.unknown().optional(),
     quarterly: z.unknown().optional(),
+    halfYear: z.unknown().optional(),
+    reportingCadence: z.unknown().optional(),
+    reportingCadenceByYear: z.unknown().optional(),
     q4EpsSources: z.unknown().optional(),
     secQ4EpsFacts: z.unknown().optional(),
     split: z.unknown().optional(),
@@ -675,7 +695,13 @@ const historySchema = z
       return number === null ? null : Math.max(0, Math.floor(number));
     };
     const isBdc = market === 'US' && raw.statementBasis === 'bdc-investment-operations';
+    const halfData = halfYears.safeParse(raw.halfYear);
+    const frequency = cadence.safeParse(raw.reportingCadence);
+    const frequencies = z.record(z.string().regex(/^\d{4}$/), cadence).safeParse(raw.reportingCadenceByYear);
     const history: FinancialHistory = {
+      ...(halfData.success ? {halfYear: halfData.data} : {}),
+      ...(frequency.success ? {reportingCadence: frequency.data} : {}),
+      ...(frequencies.success ? {reportingCadenceByYear: frequencies.data} : {}),
       ...(isBdc ? { statementBasis: 'bdc-investment-operations' as const } : {}),
       version: 1,
       symbol,

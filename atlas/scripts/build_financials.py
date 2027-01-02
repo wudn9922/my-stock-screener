@@ -1969,6 +1969,8 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     if foreign_filer(document):
         from foreign_filing_basis import retain as retain_filing_basis
         retain_filing_basis(document, previous)
+        from foreign_half_years import preserve as preserve_half_years
+        preserve_half_years(document, previous)
     return keep_filed_loss_signs(document, today_iso, previous), info
 
 

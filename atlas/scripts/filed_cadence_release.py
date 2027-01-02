@@ -1,0 +1,239 @@
+"""Reuse a 6-K already requested by the release reader. No HTTP of its own."""
+
+from copy import deepcopy
+
+import build_financials as fin
+import foreign_half_years as halves
+import foreign_statements as foreign
+import sec_ifrs
+from filed_eps_xbrl import Inline
+
+
+class Interim(Inline):
+    def handle_starttag(self, tag, attrs):
+        super().handle_starttag(tag, attrs)
+        if self.context is not None and tag == "xbrli:instant":
+            self.text_tag = (tag, dict(attrs), [])
+        if self.context is not None and tag in ("xbrli:segment", "xbrli:scenario"):
+            self.context["typed"] = True
+
+
+def packet(body, cik, accn, filed):
+    """Read only dated, unit-tagged, consolidated figures of the actual issuer."""
+    out = {}
+    if (
+        not halves.ACC.fullmatch(accn)
+        or not fin.parse_day(filed)
+        or "ix:nonfraction" not in body.lower()
+    ):
+        return out
+    parser = Interim(allow_plain=True)
+    parser.feed(body)
+    parser.close()
+    tags = {
+        f"{b.taxonomy}:{tag}": b
+        for b in foreign.BASES.values()
+        for tag in b.concept_names
+    }
+    for _, ref, name, uid, v in parser.rows:
+        b = tags.get(name)
+        c = parser.contexts.get(ref, {})
+        u = parser.units.get(uid, {})
+        if (
+            not b
+            or c.get("members")
+            or c.get("typed")
+            or c.get("identifier", "").zfill(10) != str(cik).zfill(10)
+        ):
+            continue
+        unit = u.get("measure", [])
+        if not unit and u.get("unitdenominator") == ["xbrli:shares"]:
+            unit = [s + "/shares" for s in u.get("unitnumerator", [])]
+        if len(unit) != 1 or not unit[0].startswith("iso4217:"):
+            continue
+        start = c.get("startdate")
+        end = c.get("enddate") if start else c.get("instant")
+        if (
+            not end
+            or not fin.parse_day(end)
+            or end > filed
+            or start
+            and not fin.parse_day(start)
+        ):
+            continue
+        point = dict(end=end, accn=accn, filed=filed, form="6-K", val=v)
+        if start:
+            point["start"] = start
+        out.setdefault(b.taxonomy, {}).setdefault(name.split(":")[1], {"units": {}})[
+            "units"
+        ].setdefault(unit[0].split(":")[1], []).append(point)
+    return out
+
+
+def combined(doc, cik, source, items, annual_ends=None):
+    """Use the same proof gate as ZIP; even the local FY anchor must have a SEC receipt."""
+    facts = (
+        deepcopy(source)
+        if source and foreign.same_payload(source, str(cik).zfill(10))
+        else {"cik": int(cik), "facts": {}}
+    )
+    if annual_ends:
+        facts["_annualFilingEnds"] = annual_ends
+    groups = facts["facts"]
+    b = foreign.basis_of(doc)
+    if b:
+        section = doc["annual"]
+        for i, p in enumerate(section.get("secPeriodReceipt", [])):
+            if (
+                not isinstance(p, dict)
+                or p.get("currency") != doc["currency"]
+                or p.get("end") != section["end"][i]
+            ):
+                continue
+            # Stored receipts without positively identified form cannot supply a new annual fact.
+            if p.get("form") not in b.annual_forms or p.get("standard") != (
+                "IFRS" if b is sec_ifrs.IFRS_BASIS else "US GAAP"
+            ):
+                continue
+            for k in sec_ifrs.EXISTENCE_FIELDS:
+                tags = p.get("concepts", {}).get(k, [])
+                vals = section["values"].get(k)
+                if len(tags) != 1 or not vals or vals[i] is None:
+                    continue
+                f = {
+                    "start": p["start"],
+                    "end": p["end"],
+                    "form": p["form"],
+                    "filed": p["filed"],
+                    "accn": p["accn"],
+                    "val": vals[i],
+                }
+                groups.setdefault(b.taxonomy, {}).setdefault(tags[0], {"units": {}})[
+                    "units"
+                ].setdefault(doc["currency"], []).append(f)
+    for supplement in items:
+        for tax, tags in supplement.items():
+            for tag, entry in tags.items():
+                units = groups.setdefault(tax, {}).setdefault(tag, {"units": {}})[
+                    "units"
+                ]
+                for unit, pts in entry["units"].items():
+                    units.setdefault(unit, []).extend(pts)
+    return facts
+
+
+def annual_only(doc, ledger, annual_forms, forms, now):
+    """Positive annual filings + complete EDGAR filing list with NO interim filing.
+    A 6-K of unknown contents means unresolved, never proof of annual-only reporting.
+    """
+    known = dict(doc.get("reportingCadenceByYear") or {})
+    for i, end in enumerate(doc["annual"]["end"]):
+        year = str(doc["annual"]["fy"][i])
+        if not i or year in known or end not in annual_forms or not ledger:
+            continue
+        start, until = ledger
+        earlier = doc["annual"]["end"][i - 1]
+        if (
+            not 350 <= fin.days_between(earlier, end) <= 380
+            or start > earlier
+            or until < end
+            or any(earlier < day <= end for day in forms)
+        ):
+            continue
+        known[year] = "annual"
+    if not known or known == doc.get("reportingCadenceByYear"):
+        return doc
+    result = {
+        **doc,
+        "reportingCadence": known[max(known)],
+        "reportingCadenceByYear": dict(sorted(known.items())),
+        "generatedAt": now.isoformat().replace("+00:00", "Z"),
+    }
+    if halves.has_newer_fiscal_year(doc, max(known)):
+        result.pop("reportingCadence", None)
+    return result
+
+
+def review_spare(sec, report, out, ledger, save, now, *, archive=None):
+    """One issuer from the remaining time/request budget of the existing 6-K job.
+    No separate timer, client, network Companyfacts lookup or workflow.
+    """
+    import json
+    from datetime import date, timedelta
+
+    import fill_foreign_release_quarters as lane
+
+    if sec.left() < lane.COMPANY_SECONDS or sec.budget - sec.requests < 3:
+        return
+    meta = json.loads((out / "index.json").read_text())
+    tickers = (
+        json.loads((report / "fundamentals/us-market-progress.json").read_text())
+        if (report / "fundamentals/us-market-progress.json").exists()
+        else {}
+    )
+    tickers = tickers.get("tickerMap") or {}
+    state = ledger.setdefault("filedHalfYears", {})
+    candidates = []
+    for key, info in (
+        meta.get(fin.FOREIGN_COVERAGE_KEY, {}).get("files") or {}
+    ).items():
+        if (
+            info.get("state") == "person"
+            or info.get("freq") == "quarterly"
+            or not tickers.get(key)
+        ):
+            continue
+        checked = state.get(key, {}).get("checkedOn", "")
+        if checked and now.date() - date.fromisoformat(checked) < timedelta(
+            days=lane.RETRY_DAYS
+        ):
+            continue
+        candidates.append((checked, key))
+    for _, key in sorted(candidates):
+        ok, doc = fin.load_document(out / (key + ".json"), key)
+        if ok != "ok" or not fin.foreign_filer(doc) or not doc["annual"]["end"]:
+            continue
+        cik = tickers[key]
+        since = (now.date() - timedelta(days=2 * 366)).isoformat()
+        coverage = {}
+        raw = lane.announcements(sec, cik, since, coverage=coverage)
+        changed = annual_only(
+            doc,
+            coverage.get("bounds"),
+            coverage.get("annual", {}),
+            coverage.get("interims", ()),
+            now,
+        )
+        known = {h for h in (doc.get("halfYear") or {}).get("end", ())}
+        reader = lane.Reader(sec, cik, raw)
+        ends = set()
+        for end in doc["annual"]["end"][-3:]:
+            d = date.fromisoformat(end)
+            for probe in (
+                lane.announced.quarter_end(d, 6),
+                lane.announced.quarter_end(d, -6),
+            ):
+                if (
+                    probe.isoformat() not in known
+                    and since <= probe.isoformat() <= now.date().isoformat()
+                ):
+                    ends.add(probe)
+        reader.round(0, sorted(ends), collect_halves=True)
+        if reader.half_packets:
+            bulk = archive.company_facts(cik) if archive else None
+            result, why = halves.apply(
+                changed,
+                cik,
+                combined(
+                    changed, cik, bulk, reader.half_packets, coverage.get("annual")
+                ),
+                now,
+            )
+            changed = result or changed
+        else:
+            why = "no-unambiguous-tagged-6-K"
+        if changed != doc:
+            lane.store(out, meta, key, changed, now.date())
+        state[key] = {"checkedOn": now.date().isoformat(), "reason": why}
+        save()
+        return

@@ -520,7 +520,8 @@ def protect(doc, previous=None):
         if r.get("kind") in (Q4_KIND, CURRENCY_KIND) and r.get("currency") == doc.get("currency"):
             protected[(r["period"], r["end"], r["field"])] = r
     for (period, end, field), base in protected.items():
-        section = doc.get(period, {}) if period in ("annual", "quarterly", "semiannual") else {}
+        block = "halfYear" if period == "semiannual" and "halfYear" in doc else period
+        section = doc.get(block, {}) if block in ("annual", "quarterly", "semiannual", "halfYear") else {}
         if end not in section.get("end", ()):
             continue
         value = base["new"]
@@ -545,5 +546,5 @@ def protect(doc, previous=None):
         column[section["end"].index(end)] = value
     if previous and doc.get("currency") == previous.get("currency"):
         for key in ("semiannual", "earlier"):
-            if previous.get(key) and not doc.get(key):
+            if previous.get(key) and not doc.get(key) and not (key == "semiannual" and doc.get("halfYear")):
                 doc[key] = deepcopy(previous[key])
