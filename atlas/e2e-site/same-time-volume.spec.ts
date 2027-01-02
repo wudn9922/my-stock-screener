@@ -860,6 +860,47 @@ test('a signed-out stock page identifies a current archived close as daily volum
   await expect(page.getByRole('tooltip')).not.toContainText('估量較基準日');
 });
 
+test('US close-volume estimate uses the loaded daily reference and leaves same-time volume native', async ({page}) => {
+  const day = '2026-12-07', start = calendar.markets.US.sessions[day].open as number;
+  await page.clock.install({time:new Date((start+77*60)*1000)});
+  // Native daily receipts carry fractional seconds: even an immediate render in the
+  // same wall-clock second must not mistake a completed prior-session receipt for future data.
+  await page.clock.setFixedTime(new Date((start+77*60)*1000+500));
+  await mockSite(page);
+  await mockCalendar(page);
+  const history = normalHistory('US',day,20_000);
+  const baseline = history.at(-1)!.date;
+  const daily = yahooChart('AAPL','1d'), r = daily.chart.result[0]!;
+  r.timestamp = history.map(s => calendar.markets.US.sessions[s.date].open as number);
+  const prices = history.map(()=>r.meta.regularMarketPrice);
+  r.indicators.quote[0] = {open:prices,high:prices,low:prices,close:prices,
+    volume:history.map(s => s.date === baseline ? 2_808_000 : 2_340_000)};
+  let dailyReads = 0;
+  await page.route('**/functions/v1/market-chart**', route => {
+    const p = new URL(route.request().url()).searchParams;
+    if (p.get('symbol') !== 'AAPL') return route.fallback();
+    if (p.get('interval') === '1d') { dailyReads++; return route.fulfill({json:daily}); }
+    if (p.get('interval') === '5m') return route.fulfill({json:usForecastBars('AAPL',[
+      ...history,{date:day,buckets:13,volume:()=>30_000},
+    ])});
+    return route.fallback();
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const chip = estimateChip(page);
+  await expect(chip).toHaveAttribute('data-status','ok');
+  await openForecastDetails(page);
+  const tip = page.getByRole('tooltip');
+  await expect(tip).toContainText('基準日日 K 成交量2,808,000 股');
+  await expect(tip).toContainText('今日實際累計量360,000 股');
+  await expect(tip).toContainText('基準日同期量比1.50×');
+  const loaded = dailyReads;
+  const beforeAdvance = await page.evaluate(()=>Date.now());
+  await page.clock.setSystemTime(new Date(beforeAdvance));
+  await page.clock.fastForward('03:00');
+  expect(await page.evaluate(()=>Date.now())).toBeGreaterThanOrEqual(beforeAdvance+180_000);
+  expect(dailyReads).toBe(loaded);
+});
+
 for (const [symbol, source, type] of [['^GSPC', '^GSPC', 'INDEX'], ['^SOX', 'SOXX', 'ETF'], ['SPY', 'SPY', 'ETF']] as const)
   test(`${symbol} shows the full-day estimate instead of the old same-time ratio`, async ({ page }, info) => {
     const day = '2026-12-08', asOf = Date.parse(day + 'T14:30:00Z') / 1000 + 13 * 300 + 60;
@@ -893,3 +934,70 @@ for (const [symbol, source, type] of [['^GSPC', '^GSPC', 'INDEX'], ['^SOX', 'SOX
     if (symbol === '^SOX') await expect(chip).toContainText('以 SOXX 估');
     await info.attach(`${source}.png`, { body: await page.screenshot({ path: info.outputPath(`${source}.png`) }), contentType: 'image/png' });
   });
+
+// The index/ETF estimate route introduced in #1314 must use one and the same source
+// for both volume legs. A larger baseline daily ratio proves the percentage is calibrated,
+// not simply a change to the words on the old native comparison.
+for (const [symbol, source, type] of [['^GSPC','^GSPC','INDEX'],['^IXIC','^IXIC','INDEX'],['^DJI','^DJI','INDEX'],
+  ['^SOX','SOXX','ETF'],['SPY','SPY','ETF'],['^NDX','^NDX','INDEX']] as const) {
+  test(`${symbol} daily-volume calibration keeps the native same-time ratio`, async ({ page }) => {
+    const day='2026-12-08', start=calendar.markets.US.sessions[day].open as number;
+    const now=(start+13*300+60)*1000+500;
+    await page.clock.install({time:new Date(now)});
+    await page.clock.setFixedTime(new Date(now));
+    // SOX needs the single authorized extra SOXX daily read; the other symbols
+    // reuse their already-open daily chart (NDX must not be calibrated at all).
+    await mockDeviceAccount(page);
+    await mockSite(page);
+    await mockCalendar(page);
+    const history=normalHistory('US',day,20_000);
+    const baseline=history.at(-1)!.date;
+    const daily=yahooChart(source,'1d'), r=daily.chart.result[0]!;
+    r.meta.instrumentType=type;
+    r.timestamp=history.map(s=>calendar.markets.US.sessions[s.date].open as number);
+    const price=history.map(()=>r.meta.regularMarketPrice);
+    r.indicators.quote[0]={open:price,high:price,low:price,close:price,
+      volume:history.map(s=>s.date===baseline ? 2_808_000 : 2_340_000)};
+    const native=yahooVolumeFixture(source,type);
+    function yahooVolumeFixture(ticker:string, instrumentType:string) {
+      const raw=usForecastBars(ticker,[...history,{date:day,buckets:14,volume:()=>30_000}]);
+      raw.chart.result[0]!.meta.instrumentType=instrumentType;
+      return raw;
+    }
+    const dailyReads:string[]=[], reads:string[]=[];
+    await page.route('**/functions/v1/market-chart**', route=>{
+      const p=new URL(route.request().url()).searchParams, requested=p.get('symbol');
+      if (p.get('interval')==='1d' && requested) {
+        dailyReads.push(requested);
+        if (requested===source) return route.fulfill({json:daily});
+      }
+      if (p.get('interval')==='5m' && requested) {
+        reads.push(requested);
+        if(requested===source) return route.fulfill({json:native});
+      }
+      return route.fallback();
+    });
+    await page.goto(`./?page=chart&symbol=${encodeURIComponent(symbol)}&tf=1D`);
+    const chip=estimateChip(page), calibrated=symbol!=='^NDX';
+    await expect(chip).toContainText(calibrated ? '估量較昨 +5.0%' : '估量較昨 +23.3%');
+    await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+    await openForecastDetails(page);
+    const tip=page.getByRole('tooltip');
+    await expect(tip).toContainText('20 日同期量比1.50×');
+    if(calibrated) await expect(tip).toContainText('日 K 成交量校正');
+    else await expect(tip).not.toContainText('日 K 成交量校正');
+    if(symbol==='SPY') await expect(tip).toContainText('基準日日 K 成交量2,808,000 股');
+    else await expect(tip).not.toContainText('股');
+    if(symbol==='^SOX') {
+      await expect(chip).toContainText('以 SOXX 估');
+      await expect(tip).toContainText('改用 SOXX');
+    }
+    expect(new Set(reads)).toEqual(new Set([source]));
+    expect(dailyReads.filter(s=>s===source)).toHaveLength(1);
+    const beforeAdvance=await page.evaluate(()=>Date.now());
+    await page.clock.setSystemTime(new Date(beforeAdvance));
+    await page.clock.fastForward('03:00');
+    expect(await page.evaluate(()=>Date.now())).toBeGreaterThanOrEqual(beforeAdvance+180_000);
+    expect(dailyReads.filter(s=>s===source)).toHaveLength(1);
+  });
+}

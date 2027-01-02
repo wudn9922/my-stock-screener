@@ -49,6 +49,9 @@ export type VolumeEvidence = Quantity & {
   completedThrough: number;    // latest observable completed bar END, never inferred from quote price
   /** Same-source historical retrieval failed; today's separately verified bars remain usable. */
   historyUnavailable?: boolean;
+  /** Same volume instrument, in shares. Only independently confirmed completed daily candles;
+   * historical pairs are selected by the normal-session 5m window, never by future dates. */
+  dailyTotals?: Readonly<Record<string, number>>;
   untrustedDates?: readonly string[];
   closedSessions?: readonly string[]; // verified MARKET closures, not stock-specific holes
 }
@@ -66,6 +69,9 @@ export interface VolumeForecast {
   delayMinutes: number | null;
   currentCumVolume: number | null;
   estimatedFullDayVolume: number | null;
+  /** Absent for legacy forecasts. The 5m cumulative and same-time ratios always stay unscaled. */
+  dailyCalibration?: {factor: number; days: number};
+  closeVolumeBasis?: 'daily' | 'estimated';
   refDate: string | null;
   refFullDayVolume: number | null;
   isRefDateRolledBack: boolean;
@@ -172,6 +178,23 @@ function median(values: number[]): number {
   const m = Math.floor(values.length / 2);
   return values.length % 2 ? values[m]! : (values[m - 1]! + values[m]!) / 2;
 }
+function validDaily(total: number | undefined): total is number {
+  return total !== undefined && Number.isSafeInteger(total) && total > 0;
+}
+function dailyAnchor(days: readonly NormalDay[], ref: NormalDay | null, totals?: Readonly<Record<string, number>>) {
+  if (!totals || !ref || !validDaily(totals[ref.date])) return null;
+  const pairs = days.flatMap(d => {
+    const total = totals[d.date];
+    return validDaily(total) ? [{date: d.date, total, ratio: total / d.total}] : [];
+  });
+  if (pairs.length < MIN_DAYS) return null;
+  const center = median(pairs.map(p => p.ratio));
+  // Symmetric rejection: exactly triple or a third is already an incompatible scale.
+  const valid = pairs.filter(p => p.ratio < center * 3 && p.ratio > center / 3);
+  if (valid.length < MIN_DAYS || !valid.some(p => p.date === ref.date)) return null;
+  return {factor: median(valid.map(p => p.ratio)), days: valid.length,
+    medianDaily: median(valid.map(p => p.total)), refDaily: totals[ref.date]};
+}
 function buildHistory(days: readonly NormalDay[], slots: number): HistoricalVolumeProfile {
   const count = days.length;
   if (!count) return { validDays: 0, medianDailyVolume: null, progress: [], medianCumVolume: [] };
@@ -259,7 +282,7 @@ function getHistory(input: ForecastInput, market: EstimatorMarket, rules: Market
   }
   const history = input.profileCache?.get([market, input.symbol, input.day, input.evidence!.source].join('|'), days, slots)
     ?? buildHistory(days, slots);
-  return { history, ref, skipped, densityDays, activeBarRatio: densityDays ? positive / (densityDays * slots) : null };
+  return { history, days, ref, skipped, densityDays, activeBarRatio: densityDays ? positive / (densityDays * slots) : null };
 }
 function currentPrefix(data: BucketDay | undefined, state: DayClassification, n: number) {
   if (!data) return null;
@@ -314,15 +337,17 @@ export function forecastVolume(input: ForecastInput): VolumeForecast {
   if (state.kind !== 'normal' || !state.session) return finish('unavailable', '缺少可靠的交易日曆，無法確認基準日或特殊日。');
   const historyIssue = '同一來源的歷史正式盤 5 分 K 暫時無法驗證';
   if (e.historyUnavailable) profileCache?.clear();
-  const { history, ref, skipped, densityDays, activeBarRatio } = e.historyUnavailable ? {
-    history: buildHistory([], slots), ref: null, skipped: [], densityDays: 0, activeBarRatio: null,
+  const { history, days, ref, skipped, densityDays, activeBarRatio } = e.historyUnavailable ? {
+    history: buildHistory([], slots), days: [], ref: null, skipped: [], densityDays: 0, activeBarRatio: null,
   } : getHistory(input, market, rules, grouped, closed);
+  const anchor = market === 'US' && symbol !== '^NDX' ? dailyAnchor(days, ref, e.dailyTotals) : null;
+  if (anchor) output.dailyCalibration = {factor: anchor.factor, days: anchor.days};
   output.validHistoryDays = history.validDays;
   output.densityHistoryDays = densityDays;
   output.activeBarRatio = activeBarRatio;
   if (ref) {
     output.refDate = ref.date;
-    output.refFullDayVolume = ref.total;
+    output.refFullDayVolume = anchor?.refDaily ?? ref.total;
     output.isRefDateRolledBack = skipped.length > 0;
     output.refRollbackReason = skipped.length ? '已跳過 ' + skipped.join('、') : null;
   }
@@ -337,7 +362,14 @@ export function forecastVolume(input: ForecastInput): VolumeForecast {
       ? '歷史正式盤成交量中位數低於 ' + config.minMedianDailyVolume + (market === 'TW' ? ' 張。' : ' 股。')
       : lowDensity && config.enforceMinActiveBarRatio ? '歷史有效成交密度低於 ' + (config.minActiveBarRatio * 100).toFixed(0) + '%。' : null;
   const haltReason = market === 'TW' ? '報價來源標記暫停交易或漲跌停鎖死。' : '報價來源標記暫停交易（LULD）。';
+  const dailyClose = anchor && now >= state.session.close ? e.dailyTotals?.[day] : undefined;
+  function publishDaily(volume: number) {
+    output.closeVolumeBasis = 'daily';
+    compare(volume);
+    return finish('post_close', '以當日及基準日已確認的日 K 成交量比較。');
+  }
   if (!current) {
+    if (validDaily(dailyClose)) return publishDaily(dailyClose);
     if (!turnover && input.haltedOrLocked && now >= state.session.open && now < state.session.close && ref && !e.untrustedDates?.includes(day))
       return liquidityReason ? finish('insufficient_liquidity', liquidityReason) : finish('trading_halted_or_locked', haltReason);
     return finish('unavailable', e.untrustedDates?.includes(day) ? '今日分時成交量待查，暫不估量。' :
@@ -355,14 +387,20 @@ export function forecastVolume(input: ForecastInput): VolumeForecast {
 
   function compare(volume: number) {
     output.estimatedFullDayVolume = volume;
-    if (ref) {
-      output.vsRefRatio = volume / ref.total;
+    if (output.refFullDayVolume !== null) {
+      output.vsRefRatio = volume / output.refFullDayVolume;
       output.vsRefChangePct = (output.vsRefRatio - 1) * 100;
     }
   }
   if (now >= state.session.close) {
+    if (validDaily(dailyClose)) return publishDaily(dailyClose);
     if (slot !== slots - 1 || current.endTime !== state.session.close)
       return finish('unavailable', '已收盤，等待完整正式盤 5 分 K，不以日 K 或未完成量代替。');
+    if (anchor) {
+      output.closeVolumeBasis = 'estimated';
+      compare(cum * anchor.factor);
+      return finish('post_close', '當日日 K 成交量尚未確認，以完整分時量校正後估計。');
+    }
     compare(cum);
     return finish('post_close', ref ? '正式盤全數完成，顯示實際總量。' :
       '正式盤全數完成；' + (e.historyUnavailable ? historyIssue : '缺少可驗證的基準日') + '，不比較增減。');
@@ -374,9 +412,10 @@ export function forecastVolume(input: ForecastInput): VolumeForecast {
   if (!ref) return finish('unavailable', '五個交易日內無可用基準，或前一正常日成交量未驗證。');
   const f = output.historicalProgressF;
   if (f === null) return finish('unavailable', '缺少有效的歷史累計進度。');
-  const estimate = (input.strategy ?? DEFAULT_STRATEGY).estimate({ market, slot, currentCumVolume: cum,
-    refFullDayVolume: ref.total, medianDailyVolume: history.medianDailyVolume, historicalProgressF: f, gamma: config.gamma, eta: config.eta });
-  if (estimate === null || !Number.isFinite(estimate) || estimate < cum || !Number.isFinite(estimate / ref.total * 100)) return finish('unavailable', '估量模型無法產生有效結果。');
+  const modelCum = cum * (anchor?.factor ?? 1);
+  const estimate = (input.strategy ?? DEFAULT_STRATEGY).estimate({ market, slot, currentCumVolume: modelCum,
+    refFullDayVolume: anchor?.refDaily ?? ref.total, medianDailyVolume: anchor?.medianDaily ?? history.medianDailyVolume, historicalProgressF: f, gamma: config.gamma, eta: config.eta });
+  if (estimate === null || !Number.isFinite(estimate) || estimate < modelCum || !Number.isFinite(estimate / (anchor?.refDaily ?? ref.total) * 100)) return finish('unavailable', '估量模型無法產生有效結果。');
   compare(estimate);
   return output.timeKey! < config.earlyNoiseBefore || f < 0.08 ? finish('early_noise', '早盤波動大，僅供參考。') : finish('ok', '');
 }

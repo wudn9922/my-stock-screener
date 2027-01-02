@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from breakout_alert import market_data_provider as data
+from breakout_alert.volume_forecast import trading_calendar
 
 
 class MonitorDownloads(TestCase):
@@ -39,6 +40,37 @@ class MonitorDownloads(TestCase):
         self.assertEqual([c.kwargs["tickers"] for c in fetch.call_args_list],
                          [["BRK-B"], ["BRK-B"]])
         self.assertIs(fetch.call_args_list[1].kwargs["prepost"], False)
+
+
+    def test_daily_volume_is_reused_and_requires_a_confirmed_close(self):
+        daily = pd.DataFrame({"Close": [11, 12, 13, 90], "Volume": [800, 100, 200, 300]}, index=pd.to_datetime(
+            ["2026-12-17", "2026-12-18", "2026-12-18", "2026-12-21"]))
+        minutes = pd.DataFrame({"Volume": [100, 200]}, index=pd.to_datetime(
+            ["2026-12-18 14:30Z", "2026-12-21 14:30Z"]))
+        calendar = trading_calendar("US", "2026-12-21")
+        closed = calendar["sessions"]["2026-12-21"]["close"]
+        meta = {"regularMarketTime": closed, "regularMarketVolume": 300, "regularMarketPrice": 90.0}
+        with patch.object(data.yf, "download", side_effect=[daily, minutes]) as fetch:
+            with patch.object(data.time, "time", return_value=closed - 1):
+                self.provider.build_analytics(self.configs, {"BRK-B": object()}, self.session)
+            result = self.provider.get_volume_daily_totals("BRK-B", closed + 60, calendar, meta)
+            self.assertEqual(result, {"2026-12-17": 800}) # duplicate day rejected; pre-close snapshot not promoted
+            self.assertEqual(fetch.call_count, 2)
+        with patch.object(data.yf, "download", side_effect=[daily, minutes]) as fetch:
+            with patch.object(data.time, "time", return_value=closed + 60):
+                self.provider.build_analytics(self.configs, {"BRK-B": object()}, self.session)
+            result = self.provider.get_volume_daily_totals("BRK-B", closed + 60, calendar, meta)
+            self.assertEqual(result, {"2026-12-17": 800, "2026-12-21": 300})
+            delayed = dict(meta, regularMarketTime=closed + 50)
+            self.assertEqual(self.provider.get_volume_daily_totals("BRK-B", closed + 60, calendar, delayed), result)
+            for wrong in (dict(meta, regularMarketVolume=299), dict(meta, regularMarketPrice=89.0),
+                          dict(meta, postMarketTime=closed), dict(meta, regularMarketTime=closed + 901)):
+                self.assertEqual(self.provider.get_volume_daily_totals("BRK-B", closed + 60, calendar, wrong),
+                                 {"2026-12-17": 800})
+            self.assertEqual(self.provider.get_volume_daily_totals("XYZ", closed + 60, calendar, meta), {})
+            self.assertEqual(fetch.call_count, 2)
+        self.provider.build_analytics([], {}, {})
+        self.assertEqual(self.provider.get_volume_daily_totals("BRK-B", closed + 60, calendar, meta), {})
 
     def test_bounded_history_downloads_and_batch_timeout(self):
         tickers = [f"S{i}" for i in range(21)]
