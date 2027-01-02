@@ -21,6 +21,7 @@ from build_valuation_us import read_json, write_atomic
 import foreign_statements as foreign
 import sec_history_heal as history_heal
 import recent_quarter_revenue as recent
+from sec_listing_directory import bank_reason
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = "statement-gaps.json"
@@ -57,6 +58,9 @@ MISSING_FILES = {
     "issuer-unverified": "SEC 發行人身分或上市代號尚未核實",
     "name-differs": "交易所和 SEC 的發行人名稱尚未核對一致",
     "investment-company": "投資公司另採專用口徑，數字尚未核實",
+    "royalty-trust": "礦權收益信託，不按一般營運公司的營收財報列示",
+    "registered-closed-end": "封閉型投資基金，不按一般營運公司的營收財報列示",
+    "filed-history-preserved": "新舊申報值或期末日期尚未核對，保留已有期別",
     "no-periodic-filing": "目前查到的申報清單沒有可採用的定期財報",
     "no-facts": "SEC 無可用結構化數字，不代表未申報",
     "no-us-gaap": "SEC 資料的會計科目或幣別尚未核實",
@@ -78,24 +82,6 @@ MISSING_FILES = {
 TEXTS.update({"file-" + code: msg for code, msg in MISSING_FILES.items()})
 
 
-# Evidence of previously published bank reports, not an exclusion list. A new SEC
-# file wins; a ticker alone (e.g. a later company that reuses it) is insufficient.
-# Issuer filings: Bank OZK https://ir.ozk.com/static-files/658c7447-2668-48cd-94fb-fa8d00e1c485
-# TowneBank https://s201.q4cdn.com/520199522/files/doc_financials/2025/q4/TOWN-2025-12-31-10K-FINAL.pdf
-# Northeast Bank https://investor.northeastbank.com/static-files/c20982c7-1df0-4aaf-b4ab-34edc68f97f6
-# FRBA https://s206.q4cdn.com/450111087/files/doc_downloads/2026/11/FRBA-10Q-Q32026.pdf
-# HIFS https://www.hinghamsavings.com/assets/2026/11/Form-10-Q-Q32026.pdf
-# RCBC https://investors.rivercitybank.com/static-files/cf1ef54f-5c62-466d-9277-a8dafa63f078
-# SSBI https://www.summitstatebank.com/pdf/Form%2010Q%20June%202026%20FINAL.pdf
-# ASBH https://ir.asbhawaii.com/financials/securities-filings/ (OCC, *not* FDIC)
-BANK_REPORT_NAMES = {
-    "NBN": ("northeast bank", "bank-reports"), "TOWN": ("towne bank", "bank-reports"),
-    "OZK": ("bank ozk", "bank-reports"), "FRBA": ("first bank", "bank-reports"),
-    "HIFS": ("hingham institution for savings", "bank-reports"), "RCBC": ("river city bank", "bank-reports"),
-    "SSBI": ("summit state bank", "bank-reports"), "ASBH": ("american savings bank, n.a.", "bank-occ-reports"),
-}
-
-
 def missing_files(report, index):
     coverage = ((index.get(fin.SEC_NEW_FILES_KEY) or {}).get("files") or {})
     universe = read_json(report / "universe.json") or {}
@@ -111,9 +97,8 @@ def missing_files(report, index):
         if not key or fin.market_of(key) != "US" or (report / "financials" / f"{key}.json").is_file():
             continue
         reason = (coverage.get(key) or {}).get("outcome")
-        if (reason in {"no-cik", "issuer-unverified"} and key in BANK_REPORT_NAMES
-                and str(entry.get("name") or "").strip().casefold() == BANK_REPORT_NAMES[key][0]):
-            reason = BANK_REPORT_NAMES[key][1]
+        if reason in {"no-cik", "issuer-unverified"}:
+            reason = bank_reason(key, entry.get("name")) or reason
         result[key] = "file-" + (reason if reason in MISSING_FILES else "pending")
     return result
 

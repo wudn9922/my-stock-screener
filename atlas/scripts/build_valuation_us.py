@@ -474,6 +474,29 @@ def annual_gap_valuation_inputs(document, record, quote, rates):
     return {**document, "annual": {**section, "values": values, "filedEps": old}}
 
 
+def guard_first_filing_pe(record, document, through):
+    """A first SEC-only short history does not prove a full trailing year or a filed annual EPS.
+    Only this explicitly marked cohort is considered. Existing vetted and ordinary records are unchanged.
+    """
+    if not (document or {}).get("secFirstFilingCik"):
+        return False
+    changed = False
+    quarter = document.get("quarterly") or {}
+    fy, fq = quarter.get("fy") or [], quarter.get("fq") or []
+    ids = [y * 4 + q for y, q in zip(fy[-4:], fq[-4:], strict=False)
+           if type(y) is int and type(q) is int and 1 <= q <= 4]
+    full = trailing_quarters(document)
+    if (not full or not full[1] or len(ids) != 4 or ids != list(range(ids[0], ids[0] + 4))):
+        changed = record.get("epsTtm") is not None or "ttmSign" in record
+        record["epsTtm"] = None
+        record.pop("ttmSign", None)
+    annual = us_annual_pe.latest(document, through)
+    if (not annual or all(annual.filed(k) is None for k in ("epsDiluted", "epsBasic"))) and record.get("epsAnnual") is not None:
+        record["epsAnnual"] = None
+        changed = True
+    return changed
+
+
 def apply_newer_annuals(items, quotes, financials_dir, rates=None):
     """Annual EPS from the site's own financials where newer_annual has one, in place. → symbols no longer on
     Yahoo's figure since this run."""
@@ -508,6 +531,8 @@ def apply_newer_annuals(items, quotes, financials_dir, rates=None):
                     else:
                         record.pop(k, None)
                 replaced.append(symbol)
+        if guard_first_filing_pe(record, document, quote.get("priceDate") or record.get("asOf")) and symbol not in replaced:
+            replaced.append(symbol)
     return replaced
 
 

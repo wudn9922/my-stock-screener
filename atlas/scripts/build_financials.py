@@ -2285,6 +2285,7 @@ def index_item(document, checked=None, last_listed=None):
         checked_at = checked
     return {
         **({"statementBasis": document["statementBasis"]} if document.get("statementBasis") else {}),
+        **({"secFirstFilingCik": document["secFirstFilingCik"]} if document.get("secFirstFilingCik") else {}),
         "market": document.get("market") or None,
         "currency": document.get("currency") or None,
         "latestAnnual": annual[-1] if annual else None,
@@ -2423,6 +2424,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
 
     pending = [
         key for key in listed if key not in corrupt and (documents.get(key) or {}).get("statementBasis") != "bdc-investment-operations"
+        and not (documents.get(key) or {}).get("secFirstFilingCik")
         and (needs_refresh(items.get(key), today, misses.get(key)) or confirmation_due(key)
              or foreign_gap_due(index, key, items.get(key), today))
     ]
