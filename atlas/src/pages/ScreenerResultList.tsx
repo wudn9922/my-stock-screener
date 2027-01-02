@@ -171,7 +171,7 @@ export function ScreenerResultList({columns,
                     simple={density === 'compact'}
                     barScale={barScale}
                     displayMode={displayMode}
-                    foreign={filters.fbuy ? foreignSteadyPill(foreignRanking, item.symbol) : undefined}
+                    foreign={filters.fbuy ? foreignSteadyPill(foreignRanking, item.symbol, filters.fbuy) : undefined}
                     patterns={filters.kp ? matchingPatterns(chartPatterns, market, item.symbol, filters.kp) : undefined}
                     hot={isHot ? hotNotes.get(item.symbol) : undefined}
                     onOpen={() => openChart({ symbol: item.symbol, name: item.name, tf: '1D', maList: item.maList, list: chartListContext })}

@@ -1,4 +1,4 @@
-import { FOREIGN_MIN_POINTS, foreignBuyingLabel } from '../../report/foreignRanking';
+import { FOREIGN_BUYING, foreignBuyingLabel } from '../../report/foreignRanking';
 import { INSIDER_CONDITION_LABELS, type InsiderCondition } from '../../report/insiderBuys';
 import { Section } from './Controls';
 import type { FilterSectionProps, FilterSheetProps } from './types';
@@ -10,9 +10,9 @@ const OPTIONS: readonly (readonly [InsiderCondition | null, string])[] = [
 /** 籌碼: who is buying. Taiwan has foreign holdings; US filings give insider purchases. */
 export function ChipSections({ market, availability, draft, update, insiderNotice, foreignNotice }: FilterSectionProps & Pick<FilterSheetProps, 'insiderNotice' | 'foreignNotice'>) {
   if (market === 'TW') return <Section title="外資買進" unavailable={availability.fbuy} notice={foreignNotice}
-    hint="近 13 週外資持股比率增加至少 1.5 或 3 個百分點（3 點的名單較短），中間賣掉的不超過買進的四分之一，而且近 4 週還在買；增資、換股造成的跳動不算，日均成交額要有 2,000 萬元。這是用來找股票的，不代表外資會繼續買，也不是買進訊號。">
+    hint="「13 週持續」：近 13 週外資持股比率增加至少 1.5 或 3 個百分點（3 點的名單較短），中間賣掉的不超過買進的四分之一，而且近 4 週還在買。「8 週穩定」：近 8 週增加至少 1.5 個百分點，而且持股幾乎沿一條直線往上（R² 至少 0.9），通常比 13 週的晚選到。增資、換股造成的跳動不算，日均成交額要有 2,000 萬元。這是用來找股票的，不代表外資會繼續買，也不是買進訊號。">
     <div className="fs-chips" role="group" aria-label="外資買進">
-      {[[false, '不限'] as const, ...FOREIGN_MIN_POINTS.map(points => [points, foreignBuyingLabel(points)] as const)].map(([value, label]) => <button type="button" key={label} className={`fs-chip ${(draft.fbuy || false) === value ? 'active' : ''}`}
+      {[[false, '不限'] as const, ...FOREIGN_BUYING.map(rule => [rule, foreignBuyingLabel(rule)] as const)].map(([value, label]) => <button type="button" key={label} className={`fs-chip ${(draft.fbuy || false) === value ? 'active' : ''}`}
         aria-pressed={(draft.fbuy || false) === value} onClick={() => update({ fbuy: value })}>{label}</button>)}
     </div>
   </Section>;

@@ -19,6 +19,8 @@ const schema = z.object({
     changes: z.array(change).length(FOREIGN_HORIZONS.length),
     /** [percentage points over 13 weeks, that gain ÷ the sum of all weekly moves, percentage points over the latest 4 weeks]; null without 13 weeks of figures. */
     buying: z.tuple([z.number(), z.number().min(-1).max(1), z.number()]).nullable().optional(),
+    /** [percentage points over 8 weeks, R² of a straight line through them]; null together with `buying`. */
+    line: z.tuple([z.number(), z.number().min(0).max(1)]).nullable().optional(),
     trend: z.array(z.number().nullable()),
   })),
 });
@@ -55,24 +57,33 @@ export const MIN_TURNOVER_TW = 20_000_000;
  * buying or whether the price rises, so no wording may promise either.
  */
 export const FOREIGN_STEADY_LABEL = '外資 13 週持續買進';
-/** Smallest gain in percentage points a reader can ask for; 3 keeps fewer stocks, bought more heavily. */
-export const FOREIGN_MIN_POINTS = [1.5, 3] as const;
-export type ForeignMinPoints = typeof FOREIGN_MIN_POINTS[number];
-export const foreignBuyingLabel = (points: ForeignMinPoints) => points === 1.5 ? FOREIGN_STEADY_LABEL : `${FOREIGN_STEADY_LABEL} ≥${points} 點`;
+/**
+ * 1.5 and 3: smallest 13-week gain in percentage points; 3 keeps fewer stocks, bought more heavily.
+ * '8w': the holding rose along a nearly straight line for 8 weeks. It usually finds a stock later than the 13-week rule.
+ */
+export const FOREIGN_BUYING = [1.5, 3, '8w'] as const;
+export type ForeignBuying = typeof FOREIGN_BUYING[number];
+export const foreignBuyingLabel = (rule: ForeignBuying) =>
+  rule === '8w' ? '外資 8 週穩定買進' : rule === 1.5 ? FOREIGN_STEADY_LABEL : `${FOREIGN_STEADY_LABEL} ≥${rule} 點`;
 /** Falls took back at most a quarter of the rises. */
 const STEADY_MIN_PURITY = 0.6;
 /** Still buying: the latest 4 of the 13 weeks hold at least this part of the gain. */
 const STEADY_MIN_RECENT = 0.15;
+const LINE_MIN_POINTS = 1.5;
+const LINE_MIN_FIT = 0.9;
 
 const foreignStock = (file: ForeignRankingFile | null | undefined, symbol: string) =>
   file && Object.hasOwn(file.stocks, symbol) ? file.stocks[symbol]! : null;
 
 /** null: this stock has no 13 weeks of holdings to judge. */
-export function foreignSteadyStatus(file: ForeignRankingFile | null | undefined, item: GroupItem, minPoints: ForeignMinPoints = 1.5): boolean | null {
-  const buying = foreignStock(file, item.symbol)?.buying;
+export function foreignSteadyStatus(file: ForeignRankingFile | null | undefined, item: GroupItem, rule: ForeignBuying = 1.5): boolean | null {
+  const stock = foreignStock(file, item.symbol);
+  const liquid = (item.metrics?.turnover20 ?? 0) >= MIN_TURNOVER_TW;
+  if (rule === '8w') return stock?.line ? stock.line[0] >= LINE_MIN_POINTS && stock.line[1] >= LINE_MIN_FIT && liquid : null;
+  const buying = stock?.buying;
   if (!buying) return null;
   const [points, purity, recent] = buying;
-  return points >= minPoints && purity >= STEADY_MIN_PURITY && recent >= points * STEADY_MIN_RECENT && (item.metrics?.turnover20 ?? 0) >= MIN_TURNOVER_TW;
+  return points >= rule && purity >= STEADY_MIN_PURITY && recent >= points * STEADY_MIN_RECENT && liquid;
 }
 
 export const canFilterForeignSteady = (file: ForeignRankingFile) => Object.values(file.stocks).some(({ buying }) => buying);
@@ -83,10 +94,13 @@ export function foreignSteadyNotice(file: ForeignRankingFile | null | undefined)
   return `外資持股到 ${file.days.twse.asOf}${unknown ? `；${unknown} 檔未滿 13 週，不列入。` : ''}`;
 }
 
-export function foreignSteadyPill(file: ForeignRankingFile | null | undefined, symbol: string) {
+export function foreignSteadyPill(file: ForeignRankingFile | null | undefined, symbol: string, rule: ForeignBuying = 1.5) {
   const stock = foreignStock(file, symbol);
+  const signed = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(2)}`;
+  if (rule === '8w') return stock?.line ? { text: `外資 8 週 ${signed(stock.line[0])} 點`,
+    title: `外資持股比率近 8 週 ${signed(stock.line[0])} 個百分點（直線程度 R² ${stock.line[1].toFixed(2)}），現在 ${stock.pct.toFixed(2)}%`, tone: 'flat' as const } : null;
   if (!stock?.buying) return null;
-  const [change, recent] = [stock.buying[0], stock.buying[2]].map(value => `${value > 0 ? '+' : ''}${value.toFixed(2)}`);
+  const [change, recent] = [signed(stock.buying[0]), signed(stock.buying[2])];
   return { text: `外資 ${change} 點`, title: `外資持股比率近 13 週 ${change} 個百分點（近 4 週 ${recent}），現在 ${stock.pct.toFixed(2)}%`, tone: 'flat' as const };
 }
 
