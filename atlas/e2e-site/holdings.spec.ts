@@ -1193,10 +1193,12 @@ test('波段持股檢查：打開才計算，跌破排最前，同一檔多帳�
   await mockMarketLogin(page);
   await open(page, () => page.route('https://edge.test/functions/v1/market-chart**', (route) => {
     const params = new URL(route.request().url()).searchParams;
-    if (params.get('symbol') !== 'AAPL' || params.get('interval') !== '1d') return route.fallback();
-    // Quiet at 100, then the last completed close falls under the previous session's stop.
-    const packet = yahooChart('AAPL', '1d');
+    const ticker = params.get('symbol'), interval = params.get('interval');
+    if ((ticker !== 'AAPL' && ticker !== 'MSFT') || (interval !== '1d' && interval !== '1mo')) return route.fallback();
+    // The same $5 drop is real for AAPL, but entirely explained by MSFT's own cash dividend.
+    const packet = yahooChart(ticker, interval);
     const raw = packet.chart.result[0]!, q = raw.indicators.quote[0]!, last = raw.timestamp.length - 1;
+    if (ticker === 'MSFT') Object.assign(raw, { events: { dividends: { [raw.timestamp[last]!]: { date: raw.timestamp[last], amount: 5 } } } });
     q.open = q.open.map(() => 100);
     q.high = q.high.map(() => 101);
     q.low = q.low.map((_, i) => (i === last ? 94 : 99));
@@ -1227,6 +1229,9 @@ test('波段持股檢查：打開才計算，跌破排最前，同一檔多帳�
   await expect(first).toContainText('+85.00');
   await expect(first).toContainText('10/08 收盤跌破停損價');
   await expect(rows.filter({ hasText: '美股乙' })).toContainText('-107.50');
+  const msft = rows.filter({ hasText: 'MSFT' });
+  await expect(msft).toContainText('93.58');
+  await expect(msft).not.toContainText('已跌破');
   await expect(rows.filter({ hasText: '2330.TW' })).toContainText(/接近停損|鎖住獲利|正常/);
   await expect(card).toContainText('不是投資建議');
   await page.setViewportSize({ width: 390, height: 844 });

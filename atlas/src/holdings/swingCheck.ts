@@ -1,3 +1,5 @@
+import { decisionDividendSteps, scaleDividendBar } from '../chart/dividendView';
+import { confirmedCash, usesUsDecisionDividends, type DividendReceipt } from '../market-data/usDecisionDividends';
 import { defaultMovingAverage } from '../app/defaultMovingAverage';
 import type { Bar, BarResult } from '../market-data/MarketDataProvider';
 import { calendarDate, getMarketProfile, marketDateTime, sessionDate } from '../market-data/MarketProfile';
@@ -44,7 +46,7 @@ function analyticalBars(symbol: string, bars: readonly Bar[], view: CashTimeline
     let day = dates?.get(b.time);
     if (day === undefined) { day = calendarDate(b.time, profile); dates?.set(b.time, day); }
     const f = priceFactor(view, day);
-    return f === 1 ? b : { ...b, open: b.open * f, high: b.high * f, low: b.low * f, close: b.close * f };
+    return scaleDividendBar(b, f);
   });
 }
 function rebased(held: StopInForce, view: CashTimeline, rule: TickRule): string {
@@ -88,10 +90,10 @@ function cachedReplay(symbol: string, result: BarResult, bars: readonly Bar[], t
   return replay;
 }
 
-const cashReplays = new WeakMap<BarResult, { key: string; cash: CashTimeline; levels: SwingLevels }>();
+const cashReplays = new WeakMap<BarResult, { key: string; evidence: CashTimeline | DividendReceipt; levels: SwingLevels }>();
 
 /** Per symbol. Completed bars only, so a live quote never moves the stop. */
-export function swingLevels(symbol: string, result: BarResult | null, completed: CompletedEntrySession | null, nowMs: number, tickRule: TickRule, cash?: CashTimeline): SwingLevels {
+export function swingLevels(symbol: string, result: BarResult | null, completed: CompletedEntrySession | null, nowMs: number, tickRule: TickRule, cash?: CashTimeline, usReceipt?: DividendReceipt | null): SwingLevels {
   if (!result) return missing('日 K 讀取失敗，請稍後再打開');
   if (result.dataState === 'simulated') return missing('只有模擬日 K，不計算');
   if (result.priceBasis !== 'split-adjusted') return missing('日 K 未確認已還原分割，不計算');
@@ -105,14 +107,21 @@ export function swingLevels(symbol: string, result: BarResult | null, completed:
   // account's average cost/current P&L; only the hypothetical stop is rebased.
   const profile = getMarketProfile(symbol), today = sessionDate(nowMs / 1000, profile);
   const first = calendarDate(bars[0]!.time, profile);
-  const relevant = profile.market === 'TW' && !symbol.startsWith('^') && cash?.filter(r => r.day > first);
+  const us = usesUsDecisionDividends(symbol);
+  const actions = us ? confirmedCash(symbol, usReceipt, nowMs) : null;
+  if (us && !actions) return missing('除息未確認，暫不判定停損');
+  const usCash = actions && decisionDividendSteps(bars, actions, profile, today).map(({ date, factor }) =>
+    ({ day: date, factor, at: marketDateTime(date, 0, profile) * 1000 }));
+  if (usCash?.some(r => r.factor === null)) return missing('除息未確認，暫不判定停損');
+  const evidence = us ? usReceipt : cash;
+  const relevant = usCash ?? (profile.market === 'TW' && !symbol.startsWith('^') && cash?.filter(r => r.day > first));
   const view = relevant ? cashAt(relevant, today, nowMs) : [];
   if (view.some(r => r.day === today && r.factor === null))
     return missing('除息未確認，暫不判定停損');
-  if (cash && view.some(r => r.factor !== null && r.factor !== 1)) {
+  if (evidence && view.some(r => r.factor !== null && r.factor !== 1)) {
     const key = [symbol, tickRule, bars.length, day, today, completed?.day, ...view.map(r => r.day + ':' + r.at + ':' + r.factor)].join('|');
     const cached = cashReplays.get(result);
-    if (cached?.cash === cash && cached.key === key) return cached.levels;
+    if (cached?.evidence === evidence && cached.key === key) return cached.levels;
     const held = replayStop(symbol, bars, tickRule, relevant || undefined);
     if (!held) return missing('日 K 資料不足');
     const adjusted = analyticalBars(symbol, bars, view);
@@ -121,7 +130,7 @@ export function swingLevels(symbol: string, result: BarResult | null, completed:
     const levels: SwingLevels = { ok: true, stop: rebased(held, view, tickRule), reason: held.reason,
       originalStop: replay.stop.price, decisionCash: view, atr, close, day,
       since: held.since, brokenOn: held.brokenOn, behind: !!completed && day < completed.day };
-    cashReplays.set(result, { key, cash, levels });
+    cashReplays.set(result, { key, evidence, levels });
     return levels;
   }
   const { price: stop, reason, since, brokenOn } = replay.stop;
