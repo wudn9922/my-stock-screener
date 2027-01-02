@@ -1,8 +1,9 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from unittest import TestCase
 from urllib.error import HTTPError
 
 import _test_paths  # noqa: F401
+import filed_cadence_release as cadence
 import filed_interim_evidence as gate
 import filed_interim_tables as tables
 import fill_foreign_release_quarters as lane
@@ -169,6 +170,21 @@ class StatutoryTablesTests(TestCase):
             ],
         )
 
+    def test_previous_success_becomes_due_on_new_period_not_on_stale_history_cutoff(
+        self,
+    ):
+        d = {"halfYear": {"end": ["2025-12-31"], "values": {"netIncome": [7]}}}
+        self.assertFalse(cadence.due_interim(d, date(2026, 3, 1), True))
+        self.assertTrue(cadence.due_interim(d, date(2026, 7, 5), True))
+        self.assertFalse(cadence.due_interim(d, date(2026, 7, 5), False))
+        self.assertTrue(
+            cadence.due_interim(
+                {"quarterly": {"end": ["2026-06-30"], "values": {"totalAssets": [42]}}},
+                date(2026, 7, 5),
+                False,
+            )
+        )
+
     def test_429_aborts_without_retries(self):
         def deny(req):
             raise HTTPError(req.full_url, 429, "Too many requests", {}, None)
@@ -182,6 +198,65 @@ class StatutoryTablesTests(TestCase):
 
 
 class RealLayouts(TestCase):
+    def test_ownership_geometry_not_comprehensive_income_or_negative_assets(self):
+        d, _ = fixture()
+        html = sample(2026, (30, 6, 4, "0.8", 80)).replace(
+            "Profit attributable to owners of the parent",
+            "Attributable to BHP shareholders",
+        )
+        c = tables.read(html, B, "report.htm", "2026-07-20", "USD", issuer_symbol="BHP")
+        self.assertEqual(
+            [x["value"] for x in c if x["field"] == "netIncome"], [4e6, 2e6]
+        )
+        self.assertFalse(
+            any(
+                x["field"] == "netIncome"
+                for x in tables.read(
+                    html, B, "report.htm", "2026-07-20", "USD", issuer_symbol="RIO"
+                )
+            )
+        )
+        h = html.replace(
+            "<tr><td>Attributable to BHP shareholders",
+            "<tr><td>Attributable to:</td></tr><tr><td>Equity holders of the parent",
+        ).replace(
+            "</table>",
+            "<tr><td>Other comprehensive income:</td></tr><tr><td>Attributable to:</td></tr><tr><td>Shareholders</td><td>9</td><td></td><td>100</td><td></td><td>95</td></tr></table>",
+        )
+        self.assertEqual(
+            [
+                x["value"]
+                for x in gate.packet(h, B, "report.htm", "2026-07-20", d)
+                if x["field"] == "netIncome"
+            ],
+            [4e6, 2e6],
+        )
+        balance = sample(
+            2026,
+            ("25", "(8)", 4, "0.8", 80),
+            title="Consolidated balance sheet",
+            income="Total liabilities",
+        ).replace("Revenue", "Total assets")
+        self.assertFalse(
+            [
+                x
+                for x in tables.read(balance, B, "report.htm", "2026-07-20", "USD")
+                if x["field"] == "totalLiabilities" and x["value"] < 0
+            ]
+        )
+
+    def test_ifrs_uk_statement_and_coexisting_annual_basis_reference(self):
+        text = "Prepared in accordance with UK adopted IAS 34. The annual statements are prepared in accordance with UK adopted International Accounting Standards and IFRS Accounting Standards as issued by the International Accounting Standards Board."
+        self.assertEqual(gate.standard(text), "IFRS")
+        self.assertNotEqual(
+            gate.standard(
+                text.replace(
+                    "as issued by the International Accounting Standards Board", ""
+                )
+            ),
+            "IFRS",
+        )
+
     def test_relx_prior_first_and_separate_annual_column(self):
         # RELX H1 2026: annual / label / note / previous half / current half,
         # as printed in SEC accession 0000929869-26-000054; amounts in GBPm.

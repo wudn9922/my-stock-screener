@@ -19,7 +19,12 @@ INCOME = {"revenue", "operatingIncome", "pretaxIncome", "netIncome"}
 
 def standard(body):
     # Reconciliation to IFRS/US GAAP is not a statement of the basis of preparation.
-    text = dates.cell_text(body)
+    text = re.sub(r"\bU\.S\.", "US", dates.cell_text(body), flags=re.I)
+    iasb = re.search(
+        r"(?:IFRS(?: accounting)? standards|international financial reporting standards|international accounting standard 34)[^.]{0,75}as issued by (?:the )?(?:international accounting standards board|IASB)",
+        text,
+        re.I,
+    )
     found = set()
     for match in re.finditer(
         r"(?i)\b(?:prepared|presented|compiled)\s+(?:in (?:accordance|conformity|compliance) with|under)\s+(?:the recognition and measurement (?:requirements|principles) of\s+)?([^.;]{1,160})",
@@ -31,10 +36,9 @@ def standard(body):
             val,
         ):
             found.add("IFRS")
-        elif re.search(r"\buk[- ]adopted ias\s*34\b", val) and re.search(
-            r"(?:ifrs(?: accounting)? standards|international financial reporting standards) as issued by (?:the )?(?:international accounting standards board|iasb)",
-            text,
-            re.I,
+        elif iasb and re.search(
+            r"\buk[- ]adopted (?:ias\s*34|international accounting standards?(?: 34)?)\b",
+            val,
         ):
             found.add("IFRS")
         elif re.match(
@@ -60,7 +64,14 @@ def packet(body, accession, file, filed, doc):
         return []
     return [
         dict(c, standard=expected)
-        for c in tables.read(body, accession, file, filed, doc["currency"])
+        for c in tables.read(
+            body,
+            accession,
+            file,
+            filed,
+            doc["currency"],
+            issuer_symbol=doc.get("symbol"),
+        )
     ]
 
 

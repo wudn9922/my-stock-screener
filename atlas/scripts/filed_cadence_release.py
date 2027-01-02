@@ -155,6 +155,29 @@ def annual_only(doc, ledger, annual_forms, forms, now):
     return result
 
 
+def due_interim(doc, today, returning):
+    """Before the first verified filing, focus on a real earnings gap. Afterwards look
+    again when the next period can have ended. A balance-only row is not later earnings."""
+    from datetime import timedelta
+
+    for name, cadence_days in (("quarterly", 75), ("halfYear", 165)):
+        secn = doc.get(name) or {}
+        cutoff = (
+            today - timedelta(days=cadence_days if returning else 225)
+        ).isoformat()
+        if any(
+            end >= cutoff
+            and any(
+                i < len(col) and col[i] is not None
+                for fld, col in secn.get("values", {}).items()
+                if fld in ("netIncome", "operatingIncome")
+            )
+            for i, end in enumerate(secn.get("end", ()))
+        ):
+            return False
+    return True
+
+
 def review_spare(sec, report, out, ledger, save, now, *, archive=None):
     """One issuer from the remaining time/request budget of the existing 6-K job.
     No separate timer, client, network Companyfacts lookup or workflow.
@@ -184,23 +207,24 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
         checked = state.get(key, {}).get("checkedOn", "")
         if checked and now.date() - date.fromisoformat(checked) < timedelta(days=30):
             continue
-        candidates.append((checked, -caps.get(key, 0), key))
-    for _, _, key in sorted(candidates):
+        # Alternate priority for proven issuers/initial discovery so new releases and
+        # the untouched tail both make progress under the same one-issuer slice.
+        proven_before = bool(state.get(key, {}).get("provenInterim"))
+        prefer_known = now.date().toordinal() % 2 == 0
+        candidates.append(
+            (
+                proven_before != prefer_known,
+                checked,
+                -caps.get(key, 0),
+                key,
+                proven_before,
+            )
+        )
+    for _, _, _, key, proven_before in sorted(candidates):
         ok, doc = fin.load_document(out / (key + ".json"), key)
         if ok != "ok" or not fin.foreign_filer(doc) or not doc["annual"]["end"]:
             continue
-        # A revenue-only flash estimate or balance-only quarter is not interim earnings.
-        cutoff = (now.date() - timedelta(days=225)).isoformat()
-        if any(
-            end >= cutoff
-            and any(
-                i < len(col) and col[i] is not None
-                for fld, col in secn.get("values", {}).items()
-                if fld in ("netIncome", "operatingIncome")
-            )
-            for secn in (doc.get("quarterly") or {}, doc.get("halfYear") or {})
-            for i, end in enumerate(secn.get("end", ()))
-        ):
+        if not due_interim(doc, now.date(), proven_before):
             continue
         cik = tickers[key]
         since = (now.date() - timedelta(days=2 * 366)).isoformat()
@@ -209,6 +233,7 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
         if not coverage.get("bounds"):
             # An incomplete list is NOT proof of absence. Rotate instead of blocking the cohort.
             state[key] = {
+                **state.get(key, {}),
                 "checkedOn": now.date().isoformat(),
                 "reason": "submissions-identity-or-coverage-unverified",
             }
@@ -237,20 +262,19 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
                 probe = lane.announced.quarter_end(date.fromisoformat(ae), months)
                 if since <= probe.isoformat() <= now.date().isoformat():
                     ends.add(probe)
+        partial = False
+        rank = int(state.get(key, {}).get("rank", 0))
         try:
-            reader.round(
-                0,
-                sorted(ends, reverse=True),
-                collect_halves=True,
-                statement_doc=changed,
-            )
+            for number in dict.fromkeys([0, rank]):
+                reader.round(
+                    number,
+                    sorted(ends, reverse=True),
+                    collect_halves=True,
+                    statement_doc=changed,
+                )
         except lane.releases.OutOfBudget:
-            state[key] = {
-                "checkedOn": now.date().isoformat(),
-                "reason": "originals-not-fully-read-budget",
-            }
-            save()
-            return
+            # Use only already verified pairs, not absence of an unread exhibit.
+            partial = True
         if reader.half_packets:
             bulk = archive.company_facts(cik) if archive else None
             result, why = halves.apply(
@@ -278,7 +302,11 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
             lane.store(out, meta, key, changed, now.date())
         state[key] = {
             "checkedOn": now.date().isoformat(),
-            "reason": why,
+            "reason": "originals-not-fully-read-budget"
+            if partial and not projected
+            else why,
+            "provenInterim": bool(projected) or proven_before,
+            "rank": 0 if projected else (rank % 3) + 1,
             "tableReasons": table_reasons,
         }
         save()

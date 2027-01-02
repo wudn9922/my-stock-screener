@@ -53,7 +53,7 @@ FIELDS = {
     "operatingIncome": r"operating (?:profit|income|loss)|profit from operations",
     "pretaxIncome": r"(?:income|profit|loss)(?:/\(loss\)| \(loss\))? before (?:income )?tax(?:es|ation)?",
     "netIncome": r"(?:net (?:income|profit|loss)|profit(?:/\(loss\))?|earnings|loss)(?: for the (?:period|half year|quarter))? attributable to (?:the )?(?:owners of the parent|parent shareholders|equity shareholders of the parent|ordinary shareholders of the parent)",
-    "operatingCashFlow": r"net cash (?:from|used in|provided by|generated from) operating activities",
+    "operatingCashFlow": r"net (?:operating cash flows?|cash (?:flows? |inflow )?(?:from|used in|provided by|generated from) operating activities)",
     "capex": r"(?:purchases? of|payments for(?: acquisition of)?) property,? plant and equipment",
     "cash": r"cash and cash equivalents",
     "totalAssets": r"total assets",
@@ -202,7 +202,7 @@ def numeric(raw):
     return Decimal("-" + raw[1:-1] if raw.startswith("(") else raw)
 
 
-def read(body, accession, filename, filed, currency):
+def read(body, accession, filename, filed, currency, *, issuer_symbol=None):
     """Each result is a literal annotated cell, including prior-period comparative cells."""
     if not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession) or not re.fullmatch(
         r"[\w.-]+\.html?", filename, re.IGNORECASE
@@ -256,12 +256,18 @@ def read(body, accession, filename, filed, currency):
             if any(t in title.lower() for t in ("balance", "financial position"))
             else "income"
         )
+        attribution = False
         for row in rows[first:]:
             # Never carry headers through another table/section. In particular a
             # continuing-operations breakdown often repeats 'Revenue' or 'Operating profit'.
             joined = " ".join(v for _, _, v in row)
             if (
                 LENGTH.search(joined)
+                or re.search(
+                    r"\b(?:other comprehensive income|total comprehensive income)\b",
+                    joined,
+                    re.I,
+                )
                 or TITLES.search(joined)
                 or re.fullmatch(
                     r"(?:continuing|discontinued) operations[: ]*",
@@ -284,6 +290,42 @@ def read(body, accession, filename, filed, currency):
                 for name, eps in [field_name(label)]
                 if name
             ]
+            if family == "income":
+                # A label such as "Shareholders" alone is NOT a profit line. It must be directly
+                # below the attribution heading of this income statement. Never cross into OCI.
+                if not any(numeric(v) is not None for _, _, v in row):
+                    attribution = bool(
+                        re.fullmatch(
+                            r"(?:profit (?:for the period )?)?attributable to:?",
+                            joined,
+                            re.I,
+                        )
+                    )
+                    continue
+                owner = next(
+                    (
+                        v
+                        for _, _, v in row
+                        if attribution
+                        and re.fullmatch(
+                            r"(?:equity holders of the (?:company|parent)|shareholders|owners of the parent)",
+                            v,
+                            re.I,
+                        )
+                        or issuer_symbol
+                        and re.fullmatch(
+                            r"attributable to "
+                            + re.escape(issuer_symbol)
+                            + r" shareholders",
+                            v,
+                            re.I,
+                        )
+                    ),
+                    None,
+                )
+                if owner and not names:
+                    names = [("netIncome", None, owner)]
+                attribution = False
             if len(names) != 1:
                 continue
             name, eps, label = names[0]
@@ -355,6 +397,10 @@ def read(body, accession, filename, filed, currency):
                 value = (
                     int(value) if value == value.to_integral_value() else float(value)
                 )
+                if name in ("totalLiabilities", "cash", "totalAssets") and value < 0:
+                    # Some net-asset presentations show liabilities as deductions.
+                    # Do not publish a negative balance or guess which sign to change.
+                    continue
                 if name == "capex":
                     value = abs(value)
                 cells.append(
