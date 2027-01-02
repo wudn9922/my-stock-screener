@@ -46,6 +46,15 @@ describe('P/E selection', () => {
     expect(screenerPeValue(figure(10, { peLoss: true }))).toBe(10);
     expect(applyFilters([{ ...rows[0]!, status: 'failed' }], parseFilters('pe:10:20'), { market: 'US', pe })).toEqual([]);
   });
+  it('does not turn a verified one-quarter IPO with no filed annual/trailing EPS into a low-P/E match', async () => {
+    const short = [groupItemSchema.parse({ symbol: 'GBC', close: 23 })];
+    const json = JSON.stringify({ version: 1, market: 'US', items: { GBC: { source: 'SEC frames', epsTtm: null, epsAnnual: null } } });
+    vi.mocked(readFile).mockReset().mockResolvedValueOnce(json);
+    const prices = await getScreenerPeFigures(short, 'US', collectorValuationProvider('/short-filing'));
+    expect(screenerPeValue(prices!.GBC)).toBeNull();
+    expect(applyFilters(short, parseFilters('pe:0:20'), { market: 'US', pe: prices })).toEqual([]);
+    vi.mocked(readFile).mockReset();
+  });
   it('combines P/E with other conditions and never falls back to an unfiltered list while unavailable', () => {
     const items = rows.map(row => groupItemSchema.parse({ ...row, metrics: { volumeAvg20: row.symbol === 'HIGH' ? 200000 : 50000 } }));
     expect(applyFilters(items, parseFilters('vol:100000;pe::20'), { market: 'US', pe }).map(row => row.symbol)).toEqual(['HIGH']);

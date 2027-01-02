@@ -260,13 +260,17 @@ class SecClient:
             except OSError:
                 # The normal SEC reads never depend on this optional local witness.
                 pass
+        self.bind_basis_symbols(mapping)
+        return mapping
+
+    def bind_basis_symbols(self, mapping):
+        """Keep same-run capture active even when the current SEC directory came from disk."""
         if os.environ.get("ATLAS_BASIS_FACTS_DIR"):
             # No inference for multiple classes sharing a CIK.
             unique = {}
             for key, value in mapping.items():
                 unique[value] = key if value not in unique else None
             self.basis_symbols = unique
-        return mapping
 
     def company_facts(self, cik):
         """companyfacts payload of one CIK, or None when SEC has none (404)."""
