@@ -217,6 +217,7 @@ function Detail({
   const disclosure = result.epsDisclosure;
   const directDisclosure = result.basis === 'reported' ? disclosure : undefined;
   const valueScale = data.unit === 'money' ? moneyScale([result.value]) : scale;
+  const first = metric === 'revenue' || metric === 'netIncome' ? history[view.kind].firstReported?.[period]?.[metric] : undefined;
   return (
     <div className="fin-detail" aria-live="polite">
       <div className="fin-detail-head">
@@ -237,6 +238,11 @@ function Detail({
             {disclosure && <>（{disclosure.source}{disclosure.end && `，公告期末 ${formatDateTime(disclosure.end, false)}`}）</>}
           </small>
         )}
+        {first !== undefined && (
+          <small className="fin-reported" data-testid="fin-first-reported">
+            當年原本申報 {formatValue(first, 'money', moneyScale([first]))} {unitText('money', history.currency, moneyScale([first]))}，之後重編
+          </small>
+        )}
         <span className={`fin-chip ${changeChip.tone}`}>{changeChip.text}</span>
       </div>
       <FinancialNote label="公式與計算說明">
@@ -249,7 +255,7 @@ function Detail({
           {result.inputs.map((input) => (
             <div key={input.label}>
               <dt>{input.label}</dt>
-              <dd>{inputText(input, history.currency, scale)}</dd>
+              <dd>{inputText(input, data.currency ?? history.currency, scale)}</dd>
             </div>
           ))}
         </dl>

@@ -79,7 +79,7 @@ function gapLines(gaps: StatementGaps | null | undefined, rows: readonly Stateme
   return [...lines, ...[...found.values()].map(({ labels, periods, why }) => ({ what: `${labels.join('、')}（${periods}）`, why }))];
 }
 
-export function StatementTable({ history, view, gaps, epsBasis = 'restated', statement: controlledStatement, onStatement }: { history: FinancialHistory; view: FinancialsView; gaps?: StatementGaps | null; epsBasis?: EpsDisplayBasis; statement?: StatementId; onStatement?: (statement: StatementId) => void }) {
+export function StatementTable({ history, filed = history, view, gaps, epsBasis = 'restated', statement: controlledStatement, onStatement }: { history: FinancialHistory; /** The statement in its own currency, when `history` is translated: only filed amounts add up. */ filed?: FinancialHistory; view: FinancialsView; gaps?: StatementGaps | null; epsBasis?: EpsDisplayBasis; statement?: StatementId; onStatement?: (statement: StatementId) => void }) {
   const [localStatement, setLocalStatement] = useState<StatementId>('income');
   const statement = controlledStatement ?? localStatement;
   const [showYoy, setShowYoy] = useState<boolean>(readShowYoy);
@@ -106,7 +106,7 @@ export function StatementTable({ history, view, gaps, epsBasis = 'restated', sta
   const order = series.end.map((_, index) => index).reverse();
   const quarterly = view.kind === 'quarterly';
   const rows = useMemo(() => statementRows(history, view.kind, statement, epsBasis), [history, view.kind, statement, epsBasis]);
-  const sumGaps = useMemo(() => quarterSumGaps(history), [history]);
+  const sumGaps = useMemo(() => quarterSumGaps(filed), [filed]);
   const blanks = useMemo(() => gapLines(gaps, rows, view), [gaps, rows, view]);
   const title = STATEMENT_TABS.find((tab) => tab.id === statement)!.label;
   const periodTitle = (index: number) => (quarterly ? view.labels[index]!.long.replace('FY20', 'FY') : view.labels[index]!.long);
@@ -222,7 +222,7 @@ export function StatementTable({ history, view, gaps, epsBasis = 'restated', sta
       )}
       {sumGaps.length > 0 && (
         <FinancialNote className="source-note fin-table-note" label={`四季加總和全年不同（${sumGaps.length} 年）`}>
-          <p>全年採公司最新申報的數字。常見原因是公司後來重編、出售事業或改變列法，當年各季卻沒有重新公布；不代表少了一季。</p>
+          <p>全年採公司最新申報的數字。常見原因是公司後來重編、出售事業或改變列法，當年各季卻沒有重新公布；不代表少了一季。{history.translatedFrom && `金額為原幣（${history.translatedFrom}）。`}</p>
           {sumGaps.map(({ year, text }) => <p key={year}>{year}：{text}。</p>)}
         </FinancialNote>
       )}
