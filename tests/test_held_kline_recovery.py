@@ -75,7 +75,7 @@ class HeldRecovery(_ArchiveCase):
         self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), rows)
 
     def test_review_limit_includes_due_and_cooling_names(self):
-        for i in range(25):
+        for i in range(recovery.LIMIT["US"] + 5):
             symbol = f"TEST{i}"
             self.job.listing["US"][symbol] = {}
             self.hold(symbol)
