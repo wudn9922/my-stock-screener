@@ -301,12 +301,13 @@ def _valid_safe_close_summary(receipt):
         return (receipt["closeMatch"] == "exact" and relative == 0
                 and receipt["maxDifference"]["close"] == receipt["maxTicksWitness"]["close"]["ticks"] == 0
                 and any(receipt["changedByField"][k] for k in policy.FIELDS[:3]))
-    if not (receipt["closeMatch"] == "cent-rounded" and 0 < relative <= float(policy.CENT_ROUND_LIMIT)):
+    if not (receipt["closeMatch"] in ("cent-rounded", "mill-rounded") and 0 < relative <= float(policy.CENT_ROUND_LIMIT)):
         return False
     for key in ("maxUsdWitness", "maxTicksWitness"):
         witness = receipt[key]["close"]
         old, new = (Decimal(str(witness[k])) for k in ("archivedUsd", "sourceUsd"))
-        if not policy.is_cent_rounding(old, new, new):
+        if not (policy.is_cent_rounding(old, new, new)
+                or receipt["closeMatch"] == "mill-rounded" and policy.is_mill_rounding(old, new, new)):
             return False
     return True
 

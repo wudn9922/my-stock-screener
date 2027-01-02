@@ -242,6 +242,21 @@ def review(doc, payload, today):
         lines, reason = evidence(periods, ends)
         direct = periods.get((_next(ends[2]), ends[3]), {})
         decisions = {name: _decision(doc, i, js, lines.get(name), name, reason, direct) for name in TAGS}
+        # The previous full review explicitly retained the old quarterly scope. Do not
+        # silently change that decision with the same annual and another derived Q4.
+        # A newer filing or directly printed fourth quarter can reopen the case.
+        prior = _at(a, "fiscalEdition", i) or {}
+        kept = any(decisions[name] == "confirmed" and (item := prior.get(name, {})).get("edition") == "held"
+                   and item.get("reason") == "A-recast-partial"
+                   and item.get("latest") == lines[name].get("accn") and not lines[name].get("directAccn")
+                   and (_at(q, "secFilingBasis", js[-1]) or {}).get("asReported")
+                   for name in differences)
+        if kept:
+            audit.extend(dict(symbol=doc["symbol"], fy=a["fy"][i], field=name, end=ends[-1],
+                              old=_at(q["values"], name, js[-1]), new=_at(q["values"], name, js[-1]),
+                              oldAnnual=_at(a["values"], name, i), newAnnual=_at(a["values"], name, i),
+                              reason="quarterly-as-reported", evidence=lines.get(name)) for name in differences)
+            continue
         approved = any(decisions[name] == "confirmed" for name in differences)
         if approved and any(decisions[name] != "confirmed" and _at(q["values"], name, js[-1]) in residuals(line)
                             for name, line in lines.items()):

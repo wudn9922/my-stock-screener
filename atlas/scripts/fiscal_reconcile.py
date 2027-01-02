@@ -368,11 +368,11 @@ def mark_eps_basis(doc, i, js):
             mark.pop("epsDiluted", None)
 
 
-def reconcile(document, payload, today, *, edition_review=False):
+def reconcile(document, payload, today, *, edition_review=False, reserved=()):
     """All decisions use the immutable input. Only publish a whole reconciled set."""
     import build_financials as fin
 
-    pending = list(gaps(document))
+    pending = [g for g in gaps(document) if (g.i, g.field) not in reserved]
     if not pending:
         return document, []
     index = index_facts(payload, document.get("currency"), today)
@@ -451,6 +451,9 @@ def protect(doc, previous):
                         continue
                     block.setdefault("fiscalYearEnd", [None] * len(block["end"]))[j] = r["owner"]
                 target[r["field"]][j] = r["new"]
+                if r.get("reason", "").startswith("filed-") and r["period"] == "quarterly":
+                    marks = block.setdefault(MARK, [None] * len(block["end"]))
+                    marks[j] = {**(marks[j] or {}), r["field"]: "filed-scope-change"}
                 if r.get("edition"):
                     versions = block.setdefault("fiscalEdition", [None] * len(block["end"]))
                     versions[j] = {**(versions[j] or {}), r["field"]: r["edition"]}

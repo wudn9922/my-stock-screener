@@ -10,6 +10,7 @@ from zipfile import BadZipFile
 
 from build_valuation_us import write_atomic
 from fiscal_reconcile import gaps, reconcile
+import filed_year_chain
 import fiscal_editions
 import sec_client
 import sec_recast_q4
@@ -17,7 +18,7 @@ import sec_recast_q4
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run(directory, archive, mapping, today, *, apply=False, audit=None, q4_audit=None, edition_audit=None, editions_only=False):
+def run(directory, archive, mapping, today, *, apply=False, audit=None, q4_audit=None, edition_audit=None, editions_only=False, chain_audit=None):
     counts, reasons = Counter(files=0, changedCells=0, aligned=0), Counter()
     symbols, years = set(), set()
     for path in sorted(directory.glob("*.json")):
@@ -44,7 +45,12 @@ def run(directory, archive, mapping, today, *, apply=False, audit=None, q4_audit
                 counts["stagedAnnualChanges"] += 1
             if q4_audit is not None:
                 q4_audit.write(json.dumps(dict(cik=cik, **decision), separators=(",", ":")) + "\n")
-        result, rows = (doc, []) if editions_only else reconcile(reviewed, facts, today, edition_review=True)
+        strict, chain_rows, reserved = filed_year_chain.review(reviewed, facts, today)
+        for row in chain_rows:
+            reasons[row["reason"]] += 1
+            if chain_audit is not None:
+                chain_audit.write(json.dumps(dict(cik=cik, **row), separators=(",", ":")) + "\n")
+        result, rows = (strict, []) if editions_only else reconcile(strict, facts, today, edition_review=True, reserved=reserved)
         if rows:
             symbols.add(symbol)
         for row in rows:
@@ -53,7 +59,7 @@ def run(directory, archive, mapping, today, *, apply=False, audit=None, q4_audit
             counts["gaps"] += 1
             if audit is not None:
                 audit.write(json.dumps(dict(cik=cik, **row), separators=(",", ":")) + "\n")
-        result, editions = fiscal_editions.review(result, facts, today)
+        result, editions = fiscal_editions.review(result, facts, today, reserved=reserved)
         for row in editions:
             symbols.add(symbol)
             years.add((symbol, row["fy"]))
@@ -73,9 +79,9 @@ def run(directory, archive, mapping, today, *, apply=False, audit=None, q4_audit
                     counts[field + "Changes"] += sum(x != y for x, y in zip(
                         left.get(field, ()), right.get(field, ()), strict=True))
             if not editions_only and (sec_recast_q4.review(result, facts, today)[0] != result or
-                                      reconcile(result, facts, today, edition_review=True)[0] != result):
+                                      reconcile(result, facts, today, edition_review=True, reserved=reserved)[0] != result):
                 raise ValueError(f"{symbol}: repeated legacy changes")
-            if fiscal_editions.review(result, facts, today)[0] != result:
+            if fiscal_editions.review(result, facts, today, reserved=reserved)[0] != result:
                 raise ValueError(f"{symbol}: repeated changes")
             counts["files"] += 1
             if apply:
@@ -93,6 +99,7 @@ def main():
     parser.add_argument("--audit", type=Path)
     parser.add_argument("--q4-audit", type=Path)
     parser.add_argument("--edition-audit", type=Path)
+    parser.add_argument("--chain-audit", type=Path, help="One decision per screened annual field, including held evidence")
     parser.add_argument("--editions-only", action="store_true", help="Only the post-2011 USD five-period review")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
@@ -113,7 +120,8 @@ def main():
 
         print(json.dumps(run(args.dir, archive, mapping, args.as_of, apply=args.apply,
                              audit=output(args.audit), q4_audit=output(args.q4_audit),
-                             edition_audit=output(args.edition_audit), editions_only=args.editions_only), sort_keys=True))
+                             edition_audit=output(args.edition_audit), editions_only=args.editions_only,
+                             chain_audit=output(args.chain_audit)), sort_keys=True))
 
 
 if __name__ == "__main__":

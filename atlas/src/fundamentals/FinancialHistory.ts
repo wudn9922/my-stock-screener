@@ -76,7 +76,7 @@ export interface TwSplitEvent {
 }
 
 export type PeriodKind = 'annual' | 'quarterly';
-export type PeriodSource = 'sec' | 'finmind' | 'mops' | 'yahoo' | 'issuer';
+export type PeriodSource = 'sec' | 'finmind' | 'mops' | 'yahoo' | 'issuer' | 'estimated';
 export type QualityLevel = 'good' | 'partial' | 'limited';
 
 /** Retention limits of the builder (SEC-seeded files keep the longest history). */
@@ -147,6 +147,8 @@ export interface FinancialSeries {
   revenueComparison?: ({ end: string; baseEnd: string; value: number; stored: number; comparable: number } | null)[];
   /** Field holds and the revenue presentation of earlier periods. */
   yearBasis?: (Partial<Record<'revenue' | 'revenueScope' | 'netIncome' | 'epsDiluted', string>> | null)[];
+  /** Annual only: what the year was first filed as, where a later report restated it. */
+  firstReported?: ({ revenue?: number; netIncome?: number } | null)[];
   /** The fourth quarter's EPS is the year minus the first three quarters, not a figure of the company (markQ4Difference). */
   q4EpsDifference?: (Q4EpsDifference | null)[];
   values: Record<RawField, (number | null)[]>;
@@ -175,6 +177,8 @@ export interface FinancialHistory {
   symbol: string;
   market: 'US' | 'TW';
   currency: string;
+  /** Currency of the filing when the amounts were translated into `currency` for display (usdStatement.ts). */
+  translatedFrom?: string;
   /** Files annual reports as a foreign private issuer (ADR): EPS is per ordinary share unless adrRatio says otherwise. */
   foreignReporter: boolean;
   /** EPS basis of a foreign reporter whose SEC EPS were put on the ADR basis (see AdrRatio); null otherwise. */
@@ -426,7 +430,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false, bdc
       for (const field of RAW_FIELDS) {
         const source = rawSources[field];
         if (source === 'sec' || source === 'finmind' || source === 'mops' || source === 'yahoo' ||
-            (source === 'issuer' && (field === 'epsBasic' || field === 'epsDiluted'))) sources[field] = source;
+            ((source === 'issuer' || (source === 'estimated' && field === 'epsDiluted')) && (field === 'epsBasic' || field === 'epsDiluted'))) sources[field] = source;
       }
       (out.fieldSrc ??= []).push(sources);
     }
@@ -457,6 +461,15 @@ export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false, bdc
       const value = finiteOrNull(proof.value), stored = finiteOrNull(proof.stored), comparable = finiteOrNull(proof.comparable);
       (out.revenueComparison ??= []).push(current && baseEnd && value !== null && stored !== null && comparable !== null && comparable > 0
         ? { end: current, baseEnd, value, stored, comparable } : null);
+    }
+    if (kind === 'annual' && Array.isArray(block.firstReported) && block.firstReported.length === ends.length) {
+      const first = recordOf(block.firstReported[index]);
+      const found: { revenue?: number; netIncome?: number } = {};
+      for (const field of ['revenue', 'netIncome'] as const) {
+        const value = finiteOrNull(first[field]), now = finiteOrNull(arrayOf(rawValues[field])[index]);
+        if (value !== null && now !== null && value !== now) found[field] = value;
+      }
+      (out.firstReported ??= []).push(found.revenue === undefined && found.netIncome === undefined ? null : found);
     }
     if (Array.isArray(block.yearBasis) && block.yearBasis.length === ends.length) {
       const mark = recordOf(block.yearBasis[index]);

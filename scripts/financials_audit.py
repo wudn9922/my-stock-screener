@@ -118,6 +118,11 @@ NO_USABLE = "SEC 的資料格式無法使用"
 # A listed stock without a file (fill_us_sec_coverage.py's outcomes; other texts are errors of one payload)
 US_FILES = {
     "investment-company": (NONE, "投資基金，沒有一般公司財報"),
+    "registered-closed-end": (NONE, "封閉型基金，沒有一般公司的營收財報"),
+    "royalty-trust": (NONE, "權利金信託，沒有一般公司的營收財報"),
+    "bank-reports": (NONE, "銀行曾向美國存款保險機構申報財報"),
+    "bank-occ-reports": (NONE, "銀行曾向美國貨幣監理署申報財報"),
+    "filed-history-preserved": (STUCK, "新舊申報無法核對，保留已核實的財報"),
     "blank-check": (NONE, "空殼上市公司，沒有營運財報"),
     "asset-backed": (NONE, "資產證券化信託，沒有公司財報"),
     "no-periodic-filing": (NONE, "申報清單尚無可用定期財報"),

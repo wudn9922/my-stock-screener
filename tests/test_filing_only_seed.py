@@ -448,6 +448,21 @@ class SeedTests(unittest.TestCase):
         )
         self.assertFalse(first.identity_boundary(self.doc))
 
+    def test_foreign_successor_without_an_8k_is_bounded_by_the_delisting_at_its_rename(self):
+        """Spring Valley → General Fusion: no 8-K, only the old listing removed on the day of the new name."""
+        self.sample()
+        recent = self.doc["filings"]["recent"]
+        for key, val in (("form", "25-NSE"), ("accessionNumber", "0000123456-26-000002"),
+                         ("filingDate", "2026-07-10"), ("reportDate", "")):
+            recent[key].append(val)
+        self.assertEqual(first.identity_boundary(self.doc), "")  # e.g. warrants removed, same issuer
+        for name, to, want in [("Spring Valley Acquisition Corp", "2026-07-10T04:00:00.000Z", "2026-07-10"),
+                               ("Spring Valley Acquisition Corp", "2026-02-01T05:00:00.000Z", ""),
+                               ("EXAMPLE CORP", "2026-07-10T04:00:00.000Z", "")]:
+            with self.subTest(name=name, to=to):
+                self.doc["formerNames"] = [{"name": name, "to": to}]
+                self.assertEqual(first.identity_boundary(self.doc), want)
+
     def test_existing_bounded_rotation_writes_once_then_retains_identical_file(self):
         self.sample(bdc=True)
         with TemporaryDirectory() as td:

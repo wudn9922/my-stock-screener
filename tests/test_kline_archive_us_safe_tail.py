@@ -124,6 +124,44 @@ class USSafeTailTests(_ArchiveCase):
                 self.assertEqual(rev.policy.is_cent_rounding(Decimal(old[4]), Decimal(new[4]), source_close),
                                  expected)
 
+    def test_three_decimal_closes_append_only_the_new_tail(self):
+        """Yahoo shows 0.7227 as 0.723; that is the same price, not a revision."""
+        mills = unpack(">f", pack(">f", .723))[0]
+        packet = self.source(skip=2, close=".72")
+        packet["rows"][0][4] = mills
+        self.entry["archiveRejectedClose"] = {"date": self.old[2][0], "archive": ".7227", "yahoo": ".723"}
+        self.collect(packet)
+        self.assertFalse(self.entry.get("archiveAdjustmentBlocked"), self.entry.get("failReason"))
+        receipt = self.publish_untouched_rows("mill-rounded")
+        self.assertEqual(receipt["changedByField"]["close"], 2)
+        [event] = [e for e in ka.ki.read_log(self.archive / ka.LOG)["events"] if e.get("reason") == rev.REASON]
+        self.assertTrue(rev._valid_safe_close_summary(event["revision"]))
+        # A receipt that claims cents may not hide a three-decimal witness, nor any other price.
+        witness = {**event["revision"]["maxUsdWitness"], "close": dict(archivedUsd=.7227, sourceUsd=.723)}
+        self.assertFalse(rev._valid_safe_close_summary(
+            {**event["revision"], "closeMatch": "cent-rounded", "maxUsdWitness": witness}))
+        witness["close"] = dict(archivedUsd=.7227, sourceUsd=.725)
+        self.assertFalse(rev._valid_safe_close_summary({**event["revision"], "maxUsdWitness": witness}))
+
+    def test_mill_rules_need_the_exact_grid_within_half_a_mill(self):
+        for old_close, source_close, expected in [
+            ("0.9312", ".931", True),
+            ("2.1608", "2.161", True),
+            ("0.8145", ".815", True),  # an exact half: the archived digit is itself rounded
+            ("0.8145", ".814", True),
+            ("0.9312", ".930", False),  # on the grid but not this price
+            ("0.9312", ".9311", False),
+            ("0.9312", ".93104", False),  # four-place storage alone would conceal the extra precision
+            ("0.0804", ".080", True),
+            ("0.0804", ".081", False),
+            ("0.0604", ".060", False),  # beyond 0.5%
+        ]:
+            with self.subTest(old=old_close, source=source_close):
+                old = ka.normalize([self.days[0], old_close, 3, ".01", old_close, 1000])
+                new = ka.normalize([self.days[0], old_close, 3, ".01", source_close, 1000])
+                self.assertEqual(rev.policy.is_mill_rounding(Decimal(old[4]), Decimal(new[4]), source_close),
+                                 expected)
+
     def test_real_old_close_conflict_is_not_hidden_by_exact_recent_closes(self):
         packet = self.source(skip=1, close=".72")
         packet["rows"][0][4] = ".7290"

@@ -9,7 +9,8 @@ import { symbolInAnyList } from '../lists/unifiedLists';
 import { ListPicker } from '../ui/ListPicker';
 import { shareStockLink, StockHeaderShare, StockHeaderStar } from '../ui/StockHeaderIdentity';
 import { StockStatsMenu } from '../ui/StockStatsMenu';
-import { userStorage } from '../auth/storage';
+import { accessState } from '../auth/access';
+import { getStorageContextKey, userStorage } from '../auth/storage';
 import type { StockView } from '../ui/StockTabs';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { PageProps } from './pageProps';
@@ -34,6 +35,8 @@ import { hasEpsRestatement, restatedEpsLabel, twSplitNote, type EpsDisplayBasis 
 import { StatementTable } from '../ui/financials/StatementTable';
 import { eligibleLegacySymbol, TwLegacyIncome } from '../ui/financials/TwLegacyIncome';
 import { halfReport, hasQuarterResults } from '../fundamentals/halfYears';
+import { canShowUsd, halvesInUsd, historyInUsd, loadUsdRates, usdNote, type UsdRates } from '../fundamentals/usdStatement';
+import { CurrencyToggle, readShowUsd, writeShowUsd } from '../ui/financials/CurrencyToggle';
 import { HalfYearReport, HalfYearStrip } from '../ui/financials/HalfYearReport';
 import { EarlierYearsSections } from '../ui/financials/EarlierYearsSections';
 import type { StatementId } from '../fundamentals/financialStatements';
@@ -46,7 +49,7 @@ import { CompanyOverview } from '../ui/financials/CompanyOverview';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
-import { BDC_METRIC_IDS, CHART_PERIODS, addedUpNote, adrEpsNote, buildView, overviewPeriod, explainView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
+import { BDC_METRIC_IDS, CHART_PERIODS, addedUpNote, adrEpsNote, buildView, overviewPeriod, explainView, cardSummaryLine, depthText, provenanceText, usdView, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
 import '../ui/figures.css';
 import '../ui/financials.css';
 import { loadStatementGaps, statementGapsFor, type StatementGapsFile } from '../report/statementGaps';
@@ -281,16 +284,36 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     };
   }, [wantsGaps]);
   const gaps = useMemo(() => (wantsGaps && key ? statementGapsFor(gapsFile, key) : null), [wantsGaps, gapsFile, key]);
-  const annualView = useMemo(() => (displayHistory ? explainView(buildView(displayHistory, 'annual', undefined, epsBasis), gaps) : null), [displayHistory, epsBasis, gaps]);
-  const quarterlyView = useMemo(
-    () => (displayHistory && showQuarterly ? explainView(buildView(displayHistory, 'quarterly', undefined, epsBasis), gaps) : null),
-    [displayHistory, showQuarterly, epsBasis, gaps],
-  );
+  // 原幣／美元: offered only for a foreign issuer's file with official rates; valuation always reads the filed currency.
+  const [usdRates, setUsdRates] = useState<UsdRates | null>(null);
+  const [usdChoice, setUsdChoice] = useState(false);
+  // The choice belongs to the account, whose storage may open only after the page is up.
+  const storageContext = useSyncExternalStore(accessState.subscribe, getStorageContextKey);
+  useEffect(() => setUsdChoice(readShowUsd()), [storageContext]);
+  const wantsUsd = history?.market === 'US' && history.currency !== 'USD';
+  useEffect(() => {
+    if (!wantsUsd) return;
+    let active = true;
+    void loadUsdRates().then((file) => {
+      if (active) setUsdRates(file);
+    });
+    return () => {
+      active = false;
+    };
+  }, [wantsUsd]);
+  const usdOffered = canShowUsd(displayHistory, usdRates);
+  const usdHistory = useMemo(() => (usdOffered && usdChoice && displayHistory && usdRates ? historyInUsd(displayHistory, usdRates) : null), [usdOffered, usdChoice, displayHistory, usdRates]);
+  const shownHistory = usdHistory ?? displayHistory;
+  const shownHalves = useMemo(() => (halves && history && usdHistory && usdRates ? halvesInUsd(halves, history.currency, usdRates) : halves), [halves, history, usdHistory, usdRates]);
+  const makeView = useCallback((of: PeriodKind, range?: ChartSpan) => {
+    if (!displayHistory) return null;
+    const filed = buildView(displayHistory, of, range, epsBasis);
+    return explainView(usdHistory ? usdView(filed, buildView(usdHistory, of, range, epsBasis), displayHistory.currency) : filed, gaps);
+  }, [displayHistory, usdHistory, epsBasis, gaps]);
+  const annualView = useMemo(() => makeView('annual'), [makeView]);
+  const quarterlyView = useMemo(() => (showQuarterly ? makeView('quarterly') : null), [makeView, showQuarterly]);
   // The chart range applies to the period type on screen; the summary tiles keep the default annual window.
-  const view = useMemo(
-    () => (displayHistory ? explainView(buildView(displayHistory, effectiveKind, span, epsBasis), gaps) : null),
-    [displayHistory, effectiveKind, span, epsBasis, gaps],
-  );
+  const view = useMemo(() => makeView(effectiveKind, span), [makeView, effectiveKind, span]);
 
   useEffect(() => {
     if (showQuarterly || p !== 'q') return;
@@ -361,8 +384,8 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     );
   else if (!('data' in result))
     body = <PageState kind="error" title={result.status === 'invalid' ? '財報資料無法辨識' : '財報資料載入失敗'} message={result.message} onRetry={retry} />;
-  else if (history && displayHistory && view && annualView && (!showQuarterly || quarterlyView)) {
-    const overview = overviewPeriod(displayHistory, view, annualView);
+  else if (history && displayHistory && shownHistory && view && annualView && (!showQuarterly || quarterlyView)) {
+    const overview = overviewPeriod(shownHistory, view, annualView);
     const issues = history.quality.issues;
     const splitEvents = history.split.events;
     const adrNote = adrEpsNote(history);
@@ -371,13 +394,13 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
       <MetricCard
         key={group.id}
         group={group}
-        history={displayHistory}
+        history={shownHistory}
         view={view}
         metric={metricOf[group.id] ?? group.metrics.find((id) => view.metrics[id].window.some((i) => view.metrics[id].values[i] !== null)) ?? group.metrics[0]!}
         onMetric={(id) => setMetricOf((current) => ({ ...current, [group.id]: id }))}
         note={cardNote(group.id, issues, effectiveKind, foreignOrdinaryEps, addedUpNote(history, effectiveKind))}
         defaultOpen={OPEN_GROUPS.includes(group.id)}
-        summary={cardSummaryLine(view, group.metrics, history.currency)}
+        summary={cardSummaryLine(view, group.metrics, shownHistory.currency)}
       />
     );
     // An investment company files no sales, margins or cash-flow lines: one chart card, not five empty ones.
@@ -394,13 +417,25 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
             }}
           />
     );
+    const currencyToggle = usdOffered && usdRates && (
+      <CurrencyToggle
+        currency={history.currency}
+        usd={!!usdHistory}
+        note={usdHistory ? usdNote(displayHistory, usdRates) : null}
+        onUsd={(next) => {
+          setUsdChoice(next);
+          writeShowUsd(next);
+        }}
+      />
+    );
     body = part === 'overview' ? (
       <>
-        {halvesOnly ? <HalfYearStrip history={displayHistory} report={halves} /> : showQuarterly && quarterlyView && <QuarterStrip history={displayHistory} quarterly={quarterlyView} gaps={gaps} />}
+        {currencyToggle}
+        {halvesOnly ? <HalfYearStrip history={shownHistory} report={shownHalves!} /> : showQuarterly && quarterlyView && <QuarterStrip history={shownHistory} quarterly={quarterlyView} gaps={gaps} />}
         {basisToggle}
         <div className="fin-folds fin-folds-wide">
-          <KeyMetrics history={displayHistory} view={overview} />
-          {!view.bdc && <SummaryChips history={displayHistory} annual={annualView} current={overview} />}
+          <KeyMetrics history={shownHistory} view={overview} />
+          {!view.bdc && <SummaryChips history={shownHistory} annual={annualView} current={overview} />}
         </div>
       </>
     ) : part === 'valuation' ? (
@@ -412,12 +447,16 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         <AnalystEpsCard key={`analyst-${displayHistory.symbol}`} history={displayHistory} />
       </>
     ) : showHalves ? (
-      <HalfYearReport key={displayHistory.symbol} history={displayHistory} report={halves} mode={mode} statement={routeStatement} onStatement={onStatement} />
+      <>
+        {currencyToggle}
+        <HalfYearReport key={displayHistory.symbol} history={shownHistory} report={shownHalves!} mode={mode} statement={routeStatement} onStatement={onStatement} />
+      </>
     ) : (
       <>
+        {currencyToggle}
         {basisToggle}
         {mode === 'table' ? (
-          <StatementTable history={displayHistory} view={view} gaps={gaps} epsBasis={epsBasis} statement={routeStatement} onStatement={onStatement} />
+          <StatementTable history={shownHistory} filed={displayHistory} view={view} gaps={gaps} epsBasis={epsBasis} statement={routeStatement} onStatement={onStatement} />
         ) : (
           <>
             <SpanControl
@@ -429,10 +468,10 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
             <div className="fin-cards">{leading.map(metricCard)}</div>
           </>
         )}
-        {effectiveKind === 'annual' && <EarlierYearsSections history={displayHistory} mode={mode} statement={routeStatement} onStatement={onStatement} />}
-        {halves && effectiveKind === 'quarterly' && <>
-          <h2 className="fin-half-title">半年報 FY{halves.periods[0]!.fy}–{halves.periods.at(-1)!.fy}</h2>
-          <HalfYearReport key={displayHistory.symbol} history={displayHistory} report={halves} mode={mode} statement={routeStatement} onStatement={onStatement} />
+        {effectiveKind === 'annual' && <EarlierYearsSections history={shownHistory} mode={mode} statement={routeStatement} onStatement={onStatement} />}
+        {shownHalves && effectiveKind === 'quarterly' && <>
+          <h2 className="fin-half-title">半年報 FY{shownHalves.periods[0]!.fy}–{shownHalves.periods.at(-1)!.fy}</h2>
+          <HalfYearReport key={displayHistory.symbol} history={shownHistory} report={shownHalves} mode={mode} statement={routeStatement} onStatement={onStatement} />
         </>}
         {displayHistory.market === 'TW' && !displayHistory.foreignReporter && eligibleLegacySymbol(displayHistory.symbol, name) &&
           <TwLegacyIncome key={displayHistory.symbol} symbol={displayHistory.symbol} />}
@@ -442,7 +481,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
           <p>
             {provenanceText(displayHistory, effectiveKind)}
             {history.checkedAt ? ` · 資料更新日 ${formatDateTime(history.checkedAt, false)}` : ''}
-            {' · 金額單位：'}<span data-testid="financials-currency">財報幣別：{history.currency}</span>
+            {' · 金額單位：'}<span data-testid="financials-currency">財報幣別：{history.currency}{usdHistory && '，目前換算成美元顯示'}</span>
           </p>
           {effectiveKind !== kind && !showHalves && <p className="fin-warn">這檔股票沒有{kind === 'annual' ? '年度' : '季度'}資料，先顯示{effectiveKind === 'annual' ? '年度' : '季度'}。</p>}
           {history.split.adjusted && splitEvents.length > 0 && (

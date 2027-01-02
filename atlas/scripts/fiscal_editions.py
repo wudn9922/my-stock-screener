@@ -583,15 +583,15 @@ def publish(doc, gap, reason, choice, evidence, today, index):
         b["values"][name][j] = values[pos]
 
 
-def review(document, payload, today):
-    pending = list(fiscal.gaps(document, screen=True))
+def review(document, payload, today, *, reserved=()):
+    pending = [g for g in fiscal.gaps(document, screen=True) if (g.i, g.field) not in reserved]
     if not pending:
         return document, []
     index = fiscal.index_facts(payload, document["currency"], today, editions=True)
     doc = deepcopy(document)
     audit = []
     changed = align(doc, index, pending, today)
-    current = {(g.i, g.field): g for g in fiscal.gaps(doc, screen=True)}
+    current = {(g.i, g.field): g for g in fiscal.gaps(doc, screen=True) if (g.i, g.field) not in reserved}
     keys = {(g.i, g.field): g for g in pending}
     # Neither proposal may use another proposed change as a witness.
     decisions = {k: choose(doc, g, index) for k, g in current.items() if not ambiguous(doc, g)}
