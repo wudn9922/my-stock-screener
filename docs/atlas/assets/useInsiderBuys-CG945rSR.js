@@ -1,0 +1,1 @@
+import{r as u,d4 as f}from"./index-DOvhARGQ.js";function c(s,r){const[e,i]=u.useState();return u.useEffect(()=>{if(!s)return;let t=!0;return f(r>0).then(o=>{t&&i({attempt:r,file:o})}),()=>{t=!1}},[s,r]),s&&e?.attempt===r?e.file:void 0}export{c as u};
