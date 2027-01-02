@@ -234,6 +234,25 @@ def with_split_events(frame):
     return result
 
 
+def _market_dates(index, market):
+    """Convert a full Yahoo date index once, retaining order and missing rows."""
+    if isinstance(index, pd.DatetimeIndex):
+        zone = get_market_timezone(market)
+        if index.tz is not None:
+            return index.tz_convert(zone).date
+        # Naive daily timestamps describe local exchange dates. Drop ambiguous
+        # or nonexistent times just as the scalar conversion does.
+        return index.tz_localize(zone, ambiguous="NaT", nonexistent="NaT").date
+
+    days = []
+    for stamp in index:
+        try:
+            days.append(get_timestamp_local_date(stamp, market))
+        except Exception:
+            days.append(None)
+    return days
+
+
 def clean_daily_close_series(
     df,
     market,
@@ -256,30 +275,8 @@ def clean_daily_close_series(
     if close_series.empty:
         return close_series
 
-    valid_positions = []
-
-    for index_value in close_series.index:
-        try:
-            local_date = (
-                get_timestamp_local_date(
-                    index_value,
-                    market
-                )
-            )
-
-            valid_positions.append(
-                local_date
-                < current_session_date
-            )
-
-        except Exception:
-            valid_positions.append(False)
-
-    close_series = close_series[
-        valid_positions
-    ]
-
-    return close_series
+    days = _market_dates(close_series.index, market)
+    return close_series[[pd.notna(day) and day < current_session_date for day in days]]
 
 
 def calculate_previous_day_ma(
@@ -885,7 +882,7 @@ class MarketDataProvider:
                 read_cash = getattr(reader, {"TW": "read", "US": "read_us"}.get(market, ""), None)
                 if ((read_cash is not None or market == "US") and not ticker.startswith("^")
                         and not completed_closes.empty):
-                    days = [get_timestamp_local_date(v, market) for v in completed_closes.index]
+                    days = _market_dates(completed_closes.index, market)
                     if all(d is not None for d in days):
                         if market == "US":
                             first = min(days)
