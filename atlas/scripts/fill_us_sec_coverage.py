@@ -524,8 +524,14 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
              "checked": 0, "written": 0, "receipts": 0, "held": {}}
     if not queue:
         return stats
-    current_map = directory.same_run_map(os.environ.get("ATLAS_GROSS_TICKER_FILE"))
-    tickers = fin.supplement_witnessed_ciks(current_map or client.ticker_map(), read_json(out.parent / "universe.json"))
+    path = os.environ.get("ATLAS_GROSS_TICKER_FILE")
+    current_map = directory.same_run_map(path)
+    if not current_map:
+        fetched = client.ticker_map()  # populates the same-run witness when the file was not there yet
+        current_map = directory.same_run_map(path) or fetched
+    if isinstance(client, SecClient):
+        client.bind_basis_symbols(current_map)
+    tickers = fin.supplement_witnessed_ciks(current_map, read_json(out.parent / "universe.json"))
     # At most two supplementary registration covers across the entire rotation. Use the
     # already rate-limited client, explicit deployment identity, original time/failure budget.
     covers_left = 2

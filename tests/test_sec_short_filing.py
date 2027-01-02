@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import build_growth
 import build_valuation_us as val
@@ -116,6 +117,12 @@ class ShortFilingTests(unittest.TestCase):
         self.assertIsNone(coverage.screen(f.doc, f.cik, "EXAM", listing, f.now.date()))
         f.doc["tickers"]=["FORMER"]
         self.assertEqual(coverage.screen(f.doc, f.cik, "EXAM", listing, f.now.date()),"issuer-unverified")
+
+    def test_reused_directory_preserves_unique_issuer_fact_capture(self):
+        client = object.__new__(coverage.SecClient)
+        with patch.dict("os.environ", {"ATLAS_BASIS_FACTS_DIR": "/test-only"}):
+            client.bind_basis_symbols({"A": "0000000001", "A-B": "0000000001", "UNIQUE": "0000000002"})
+        self.assertEqual(client.basis_symbols, {"0000000001": None, "0000000002": "UNIQUE"})
 
     def test_immutable_backfill_receipts_even_when_current_directory_changes(self):
         with TemporaryDirectory() as temp:

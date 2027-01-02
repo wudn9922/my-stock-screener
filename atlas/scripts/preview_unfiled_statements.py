@@ -111,7 +111,7 @@ def preview(report, now, keys, source=None, tickers=None):
                     symbol, cik, listing, source, now, None, source.read_original
                 )
                 if cik
-                else (None, "no-cik", None)
+                else (None, coverage.directory.bank_reason(symbol, listing.get("name")) or "no-cik", None)
             )
             entry["replay"] = {
                 "result": outcome,
@@ -158,7 +158,7 @@ def main():
         facts = sec_client.FactsArchive(a.facts)
         try:
             with ZipFile(a.submissions) as sub:
-                mapping = sec_client.parse_ticker_map(json.loads(a.tickers.read_text()))
+                mapping = coverage.directory.same_run_map(a.tickers) or sec_client.parse_ticker_map(json.loads(a.tickers.read_text()))
                 result = preview(
                     a.report, now, a.symbol, Offline(sub, facts, a.instances), mapping
                 )
