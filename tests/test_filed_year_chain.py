@@ -121,3 +121,40 @@ class FiledYearChainTest(TestCase):
                 result = chain.review(doc, f, TODAY)[0]
                 self.assertEqual(result["annual"]["values"], doc["annual"]["values"])
                 self.assertEqual(result["quarterly"]["values"], doc["quarterly"]["values"])
+
+    def test_correct_quarters_stay_when_the_stored_annual_is_only_part_of_revenue(self):
+        """NJR, OWL and CNNE: the narrower annual's own quarters are filed too, but the statement total is the other line."""
+        regulated, total = "RegulatedAndUnregulatedOperatingRevenue", [2592, 812, 866, 435, 479]
+        part = [782, 224, 317, 137, 104]
+        for other, costs, operating in [(regulated, 2427, 165), ("Revenues", None, None)]:
+            with self.subTest(other=other):
+                doc, f = sample("revenue", [part[0], *total[1:]], fiscal.EX, part)
+                doc["annual"]["yearBasis"] = [{"revenue": "D-incomplete-total"}]
+                fact(f, other, total[0], fp="FY")
+                for tag, value in [("CostsAndExpenses", costs), ("OperatingIncomeLoss", operating)]:
+                    if value is not None:
+                        fact(f, tag, value, fp="FY")
+                result, rows, _ = chain.review(doc, f, TODAY)
+                self.assertEqual(rows[0]["reason"], "filed-statement-revenue-annual")
+                self.assertEqual(result["annual"]["values"]["revenue"], [total[0]*M])
+                self.assertEqual(result["quarterly"]["values"]["revenue"], [x*M for x in total[1:]])
+                self.assertEqual(result["annual"]["yearBasis"], [None])
+                self.assertEqual(chain.review(result, f, TODAY)[0], result)
+
+    def test_a_segment_note_that_includes_affiliates_is_not_the_annual(self):
+        doc, f = sample("revenue", [2965, 173, 103, 140, 170], "Revenues", [2965, 1090, 689, 334, 852])
+        for tag, value in [(fiscal.EX, 586), ("CostsAndExpenses", 774), ("OperatingIncomeLoss", -188)]:
+            fact(f, tag, value, fp="FY")
+        result, _, _ = chain.review(doc, f, TODAY)
+        self.assertEqual(result["annual"]["values"]["revenue"], [586*M])
+        self.assertEqual(result["quarterly"]["values"]["revenue"], [x*M for x in (173, 103, 140, 170)])
+
+    def test_a_hedging_loss_or_excise_tax_keeps_the_broader_line_out(self):
+        for tag in ("DerivativeInstrumentsNotDesignatedAsHedgingInstrumentsGainLossNet", "ExciseAndSalesTaxes"):
+            with self.subTest(tag=tag):
+                doc, f = sample("revenue", [75, 30, 30, 30, 31], "Revenues", [75, 18, 19, 19, 19])
+                fact(f, fiscal.EX, 121, fp="FY")
+                fact(f, tag, -46, fp="FY")
+                result, rows, _ = chain.review(doc, f, TODAY)
+                self.assertEqual(result, doc)
+                self.assertEqual(rows[0]["reason"], "quarters-match-another-filed-total")

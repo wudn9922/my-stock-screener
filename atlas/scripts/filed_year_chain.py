@@ -15,6 +15,8 @@ COMMON = "NetIncomeLossAvailableToCommonStockholdersBasic"
 ALL = "ProfitLoss"
 MINORITY = "NetIncomeLossAttributableToNoncontrollingInterest"
 SALES = ("Revenues", "SalesRevenueNet", fiscal.EX, fiscal.INC)
+TOTALS = (*SALES, "RegulatedAndUnregulatedOperatingRevenue")
+COSTS, OPERATING = "CostsAndExpenses", "OperatingIncomeLoss"
 ANNUALS = ("10-K", "10-K/A")
 INTERIMS = ("10-Q", "10-Q/A")
 
@@ -130,6 +132,53 @@ def series(rows, tag):
     return first, last, records
 
 
+def filed_amount(payload, tag, like):
+    """One undimensioned USD amount of the same filing and dates, from a line the period index does not carry."""
+    block = ((payload.get("facts") or {}).get("us-gaap") or {}).get(tag) or {}
+    values = {p["val"] for p in (block.get("units") or {}).get("USD") or [] if fiscal.finite(p.get("val"))
+              and all(p.get(k) == like[k] for k in ("accn", "filed", "start", "end"))}
+    return next(iter(values)) if len(values) == 1 else None
+
+
+def explained_difference(payload, stored, gap):
+    """A hedging loss or an excise tax inside the same filing can be why the broader line is NOT the total."""
+    for tag in (payload.get("facts") or {}).get("us-gaap") or {}:
+        if "Excise" in tag or ("Derivative" in tag and "GainLoss" in tag):
+            value = filed_amount(payload, tag, stored)
+            if value and abs(value) > .2 * abs(gap):
+                return True
+    return False
+
+
+def other_statement_total(g, rows, payload):
+    """The stored quarters add up to another total revenue line of the filing behind the stored annual.
+
+    A contract-only line (NJR), one revenue category (OWL) or a segment note that includes affiliates (CNNE) can be
+    stored as the annual while the quarters already are the income statement. The quarters must then stay. The other
+    line is the statement's revenue when it less total costs is the filed operating income, or when that identity is
+    not filed, it is the broader line and no hedging or excise line explains the gap. → (annual fact or None to keep everything, evidence), or None when no such line exists.
+    """
+    total = sum(g.values[1:])
+    if total == g.values[0]:
+        return None
+    for stored in reversed([r for t in TOTALS for r in line(rows, t) if r["form"] in ANNUALS and r["val"] == g.values[0]]):
+        other = [x for t in TOTALS if t != stored["tag"]
+                 if (x := in_filing(rows, stored, t, stored["start"])) and x["val"] == total]
+        if not other:
+            continue
+        costs, operating = (filed_amount(payload, t, stored) for t in (COSTS, OPERATING))
+        if costs is not None and operating is not None:
+            if stored["val"] - costs == operating:
+                return None
+            if total - costs == operating:
+                return other[0], [other[0], stored, *({**stored, "tag": t, "val": v}
+                                                     for t, v in ((COSTS, costs), (OPERATING, operating)))]
+        if total > stored["val"]:
+            unclear = explained_difference(payload, stored, total - stored["val"])
+            return None if unclear else other[0], [other[0], stored]
+    return None
+
+
 def protected(doc, g, proposed):
     for k, (j, p) in enumerate(zip((g.i, *g.js), proposed, strict=True)):
         if p is None or p["val"] == g.values[k]:
@@ -154,10 +203,15 @@ def protected(doc, g, proposed):
     return False
 
 
-def plan(doc, g, index):
+def plan(doc, g, index, payload):
     rows = index["FY", g.ends[0]]
     if editions.ambiguous(doc, g) or possible_successor(rows):
         return "unconfirmed-period-or-issuer", [], [], None
+    if g.field == "revenue" and (found := other_statement_total(g, rows, payload)):
+        proposed = [found[0], None, None, None, None]
+        if not found[0] or protected(doc, g, proposed):
+            return "quarters-match-another-filed-total", [], found[1], None
+        return "filed-statement-revenue-annual", proposed, found[1], None
     tags = SALES if g.field == "revenue" else (PARENT, COMMON)
     if g.field == "netIncome" and not any(line(rows, t) for t in tags):
         # A consolidated net income is only a usable proxy if it is the sole earnings line.
@@ -304,7 +358,7 @@ def review(document, payload, today):
     index = fiscal.index_facts(payload, "USD", today, editions=True)
     doc, rows, owned = document, [], set()
     for g in gaps:
-        why, proposed, support, pair = plan(document, g, index)
+        why, proposed, support, pair = plan(document, g, index, payload)
         changed = []
         if proposed or pair:
             owned.add((g.i, g.field))
@@ -337,6 +391,10 @@ def review(document, payload, today):
             b["values"][g.field][j] = p["val"]
             if pos:
                 editions.put(b, fiscal.MARK, j, {**(at(b, fiscal.MARK, j) or {}), g.field: "filed-scope-change"})
+            elif (at(b, fiscal.MARK, j) or {}).get(g.field) == "D-incomplete-total":
+                # The held note said this annual was only part of the total; it no longer is.
+                mark = {k: v for k, v in at(b, fiscal.MARK, j).items() if k != g.field}
+                editions.put(b, fiscal.MARK, j, mark or None)
         rows.append(dict(symbol=doc["symbol"], fy=g.fy, field=g.field, reason=why, old=g.values,
                          new=[p["val"] if p else o for p, o in zip(proposed, g.values, strict=True)] if proposed else g.values,
                          firstReported=at(doc["annual"], "firstReported", g.i), changed=changed, evidence=support))
