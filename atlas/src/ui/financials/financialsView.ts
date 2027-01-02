@@ -78,6 +78,8 @@ export interface MetricView {
   cagr: CagrResult | null;
   /** Percentages / multiples: mean over the chart window. */
   average: { value: number | null; count: number } | null;
+  /** Currency of the formula's amounts where it differs from the page's (a ratio of a statement shown in dollars). */
+  currency?: string;
 }
 
 export interface FinancialsView {
@@ -152,6 +154,19 @@ export function buildView(
       };
     }
   return { kind, epsBasis, labels, metrics, latestSecQuarterSupplement: ctx.series.secQuarterSupplement?.at(-1), ...(ctx.series.bdcOperations ? { bdc: true as const } : {}) };
+}
+
+/**
+ * The dollar view of a statement: amounts and EPS in dollars, ratios as filed. Two rates in one formula (income at the
+ * average, balance sheet at the closing rate) would otherwise move ROE and the like without anything having happened.
+ */
+export function usdView(filed: FinancialsView, usd: FinancialsView, currency: string): FinancialsView {
+  const metrics = { ...usd.metrics };
+  for (const id of Object.keys(metrics) as MetricId[])
+    if (metrics[id].unit === 'pct' || metrics[id].unit === 'times') metrics[id] = { ...filed.metrics[id], currency };
+    else metrics[id] = { ...metrics[id], results: metrics[id].results.map((result, i) =>
+      result.value === null && filed.metrics[id].values[i] !== null ? { ...result, reason: '沒有這段期間的官方匯率' } : result) };
+  return { ...usd, metrics };
 }
 
 // ------------------------------------------------------------------ key metrics (first screen)
@@ -713,7 +728,9 @@ export function quarterSumGaps(history: FinancialHistory): { year: string; text:
       if (Math.abs(sum - total) <= Math.abs(total) * 0.01) return [];
       const { divisor, unit } = Math.max(Math.abs(sum), Math.abs(total)) < 1e7 ? { divisor: 1e4, unit: '萬' } : moneyScale([sum, total]);
       const digits = digitsFor([sum / divisor, total / divisor], 'money');
-      return [`${name}四季共 ${formatNumber(sum / divisor, digits)}${unit}、全年 ${formatNumber(total / divisor, digits)}${unit}`];
+      const first = annual.firstReported?.[index]?.[field];
+      const original = first === undefined ? '' : `（當年原本申報 ${formatNumber(first / divisor, digits)}${unit}，之後重編）`;
+      return [`${name}四季共 ${formatNumber(sum / divisor, digits)}${unit}、全年 ${formatNumber(total / divisor, digits)}${unit}${original}`];
     });
     return parts.length ? [{ year: labels[index]!.long, text: parts.join('；') }] : [];
   }).reverse();

@@ -15,11 +15,12 @@ function currencyText(code: string): string {
 
 /** 「2014 年（含）以前是美國會計準則（US GAAP），不能和之後的年度直接比較。」 */
 export function earlierNote({ changed, standard, history }: EarlierYears, year: number): string {
+  const filedIn = history.translatedFrom ?? history.currency;
   const what = [
     changed.includes('standard') && `是${STANDARD_TEXT[standard]}`,
-    changed.includes('currency') && `以${currencyText(history.currency)}申報`,
+    changed.includes('currency') && `以${currencyText(filedIn)}申報`,
   ].filter(Boolean).join('，並');
-  const money = changed.includes('currency') ? '；金額照原幣顯示，沒有換算' : '';
+  const money = changed.includes('currency') ? (history.translatedFrom ? '；金額已換算成美元' : '；金額照原幣顯示，沒有換算') : '';
   return `${year} 年（含）以前${what}，不能和之後的年度直接比較${money}。`;
 }
 
