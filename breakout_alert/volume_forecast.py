@@ -14,6 +14,7 @@
 """
 import math
 import re
+import struct
 import threading
 import time
 from dataclasses import dataclass
@@ -72,6 +73,8 @@ class VolumeForecast:
     market: str = "US"
     # 台股 Yahoo 只比 09:05～13:25 的盤中量，不是網站的整股全口徑
     continuous_only: bool = False
+    close_volume_basis: str | None = None
+    daily_calibration: dict | None = None
 
 
 def market_open(market, day):
@@ -222,7 +225,53 @@ def _previous_days(day, calendar):
     return sorted((key for key in calendar["sessions"] if key < day), reverse=True)
 
 
-def forecast_volume(*, market, day, now, bars, completed_through, calendar, untrusted=()):
+def _daily_correction(history_days, history, ref, daily_totals):
+    if not ref or not daily_totals:
+        return None
+    pairs = [(key, daily_totals[key], daily_totals[key] / cum[-1])
+             for key, cum in zip(history_days, history, strict=True)
+             if _valid_daily_total(daily_totals.get(key))]
+    if len(pairs) < MIN_DAYS:
+        return None
+    typical = median(ratio for _, _, ratio in pairs)
+    pairs = [(key, daily, ratio) for key, daily, ratio in pairs
+             if typical / 3 < ratio < typical * 3]
+    if len(pairs) < MIN_DAYS or not any(key == ref[0] for key, _, _ in pairs):
+        return None
+    return median(ratio for _, _, ratio in pairs), median(total for _, total, _ in pairs), len(pairs)
+
+
+def _valid_daily_total(value):
+    # Share counts must be exact positive integers in both JavaScript and Python.
+    return type(value) is int and 0 < value <= 2**53 - 1
+
+
+def closing_daily_print(share_count, price, session, observed_at, meta):
+    """Match a daily row to the independently reported native regular close."""
+    printed_at = meta.get("regularMarketTime")
+    regular_price = meta.get("regularMarketPrice")
+    # As on the website, the index's regular closing print may be much later
+    # than an ordinary stock or ETF (including the SOXX proxy).
+    close_window = CLOSING_PRINT_SECONDS if meta.get("symbol") in US_INDICES else 900
+    if (not _valid_daily_total(share_count) or type(price) not in (int, float)
+            or type(regular_price) not in (int, float) or not math.isfinite(price)
+            or not math.isfinite(regular_price) or price <= 0 or regular_price <= 0
+            or not _valid_daily_total(meta.get("regularMarketVolume"))
+            or meta["regularMarketVolume"] != share_count or type(printed_at) is not int
+            or printed_at in (meta.get("preMarketTime"), meta.get("postMarketTime"))
+            or not session["close"] <= printed_at <= min(observed_at, session["close"] + close_window)):
+        return False
+    # Yahoo's OHLC row can be float32 while its regular print is a decimal value.
+    if price == regular_price:
+        return True
+    try:
+        return price == struct.unpack("f", struct.pack("f", regular_price))[0]
+    except OverflowError:
+        return False
+
+
+def forecast_volume(*, market, day, now, bars, completed_through, calendar, untrusted=(),
+                    daily_totals=None, symbol=None):
     """VolumeEstimator.forecastVolume 的對應實作（不含停牌與歷史讀取失敗的旗標）。"""
     config, slots = CONFIG[market], CONFIG[market]["slots"]
     result = VolumeForecast(market=market)
@@ -233,7 +282,7 @@ def forecast_volume(*, market, day, now, bars, completed_through, calendar, untr
     if result.status == "special_day_skipped" or classify_day(market, day, calendar, day in groups)[0] != "normal":
         return result
 
-    history, ref, ref_open, skipped = [], None, True, False
+    history, history_days, ref, ref_open, skipped = [], [], None, True, False
     density_days = positive = 0
     dates = _previous_days(day, calendar)
     quarantined = market == "TW" and bool(dates) and dates[0] in untrusted
@@ -250,6 +299,7 @@ def forecast_volume(*, market, day, now, bars, completed_through, calendar, untr
         valid = bool(cum and cum[-1] > 0)
         if valid:
             history.append(cum)
+            history_days.append(key)
         if quarantined or ref or index >= MAX_REF_DISTANCE or not ref_open:
             continue
         if kind == "special":
@@ -263,7 +313,26 @@ def forecast_volume(*, market, day, now, bars, completed_through, calendar, untr
     result.valid_days = len(history)
     if ref:
         result.ref_date, result.ref_volume, result.ref_rolled_back = ref[0], ref[1][-1], skipped
+    correction = (_daily_correction(history_days, history, ref, daily_totals)
+                  if market == "US" and symbol != "^NDX" else None)
+    if correction:
+        result.ref_volume = daily_totals[ref[0]]
+        result.daily_calibration = {"factor": correction[0], "days": correction[2]}
+    session = calendar["sessions"][day]
+    closed = now >= session["close"]
+
+    def compare(total):
+        result.estimated_volume = total
+        if result.ref_volume:
+            result.change_pct = (total / result.ref_volume - 1) * 100
+
+    # An independently confirmed same-source daily observation does not require
+    # a completed final five-minute bucket.
+    confirmed = correction and closed and _valid_daily_total(daily_totals.get(day))
     if not ready:
+        if confirmed:
+            result.status, result.close_volume_basis = "post_close", "daily"
+            compare(daily_totals[day])
         return result
     if history:
         progress = MIN_PROGRESS
@@ -273,15 +342,15 @@ def forecast_volume(*, market, day, now, bars, completed_through, calendar, untr
         typical = median(cum[slot] for cum in history)
         result.rvol20 = volume / typical if typical > 0 else None
 
-    def compare(total):
-        result.estimated_volume = total
-        if ref:
-            result.change_pct = (total / ref[1][-1] - 1) * 100
-
-    if now >= calendar["sessions"][day]["close"]:
-        if slot == slots - 1:
-            compare(volume)
+    if closed:
+        if confirmed:
+            compare(daily_totals[day])
+            result.status, result.close_volume_basis = "post_close", "daily"
+        elif slot == slots - 1:
+            compare(volume * correction[0] if correction else volume)
             result.status = "post_close"
+            if correction:
+                result.close_volume_basis = "estimated"
         return result
     median_volume = median(cum[-1] for cum in history) if history else 0
     thin = density_days and positive / (density_days * slots) < config["min_active"]
@@ -290,7 +359,9 @@ def forecast_volume(*, market, day, now, bars, completed_through, calendar, untr
         return result
     if not ref:
         return result
-    estimate = estimate_full_day(volume, ref[1][-1], median_volume, result.progress, config["gamma"], config["eta"])
+    model_volume = volume * correction[0] if correction else volume
+    model_median = correction[1] if correction else median_volume
+    estimate = estimate_full_day(model_volume, result.ref_volume, model_median, result.progress, config["gamma"], config["eta"])
     if estimate is None:
         return result
     compare(estimate)
@@ -390,9 +461,10 @@ def fetch_five_minute(ticker, now, timeout):
 class VolumeForecastReader:
     """單次監控執行使用；同一檔多條均線或多個清單只讀一次。"""
 
-    def __init__(self, fetch=fetch_five_minute, clock=time.time):
+    def __init__(self, fetch=fetch_five_minute, clock=time.time, daily_lookup=None):
         self._fetch = fetch
         self._clock = clock
+        self._daily_lookup = daily_lookup
         self._cache = {}
         self._remaining = RUN_BUDGET_SECONDS
 
@@ -416,10 +488,7 @@ class VolumeForecastReader:
 
         def work():
             try:
-                forecast = self._build(ticker, market, wait)
-                # 先在這裡組一次文字：格式若有問題，只少量能，不會等到發送時才出錯
-                alert_volume_text(ticker, None, forecast, detailed=True)
-                answer["value"] = forecast
+                self._build(ticker, market, wait, answer)
             except Exception as exc:  # noqa: BLE001 - 量能是附加資訊，不能影響提醒
                 answer["error"] = type(exc).__name__
 
@@ -432,13 +501,27 @@ class VolumeForecastReader:
             print(f"ℹ️ {ticker} 量能估算略過：{answer.get('error', '逾時')}")
         return answer.get("value")
 
-    def _build(self, ticker, market, timeout):
+    def _build(self, ticker, market, timeout, answer):
         payload = self._fetch(ticker, int(self._clock()), timeout)
         now = int(self._clock())
         day = datetime.fromtimestamp(now, CONFIG[market]["timezone"]).date().isoformat()
         inputs = dict(day=day, now=now, calendar=trading_calendar(market, day),
                       **yahoo_evidence(payload, ticker, market, now))
-        return continuous_same_time(**inputs) if market == "TW" else forecast_volume(market=market, **inputs)
+        forecast = continuous_same_time(**inputs) if market == "TW" else forecast_volume(market=market, symbol=ticker, **inputs)
+        # Publish the usable fallback before entering the optional daily lookup. The caller's
+        # deadline includes both phases, even when the optional lookup or parser hangs.
+        alert_volume_text(ticker, None, forecast, detailed=True)
+        answer["value"] = forecast
+        if market == "US" and ticker != "^NDX" and self._daily_lookup and forecast.ref_date and forecast.valid_days >= MIN_DAYS:
+            # Only the existing daily batch is eligible, including the mapped SOXX proxy
+            # (never ^SOX's own volume). Cloud Run workers have no durable daily request
+            # reservation, so do not add even an alert-triggered network request here.
+            daily = self._daily_lookup(ticker, now, inputs["calendar"], payload["chart"]["result"][0]["meta"])
+            if not daily:
+                return
+            corrected = forecast_volume(market=market, symbol=ticker, daily_totals=daily, **inputs)
+            alert_volume_text(ticker, None, corrected, detailed=True)
+            answer["value"] = corrected
 
 
 def _signed_percent(value):
@@ -456,7 +539,8 @@ def volume_headline(forecast):
         return "特殊日略過估量"
     ref = f"較 {f.ref_date[5:].replace('-', '/')}" if f.ref_rolled_back and f.ref_date else "較昨"
     if f.status == "post_close":
-        return f"收盤量{ref} {_signed_percent(f.change_pct)}" if f.change_pct is not None else f"收盤量 {f.current_volume:,} 股"
+        text = f"收盤量{ref} {_signed_percent(f.change_pct)}" if f.change_pct is not None else f"收盤量 {f.current_volume:,} 股"
+        return text + ("（估計）" if f.close_volume_basis == "estimated" else "")
     if f.status in {"ok", "early_noise"} and f.change_pct is not None:
         return f"估量{ref} {_signed_percent(f.change_pct)}"
     if f.rvol20 is not None:
@@ -483,7 +567,7 @@ def alert_volume_text(ticker, volume_ratio, forecast, detailed=False):
     if text is None or forecast.status == "special_day_skipped":
         return text
     notes = [f"以 {INDEX_PROXIES[ticker]} 估"] if ticker in INDEX_PROXIES else []
-    if forecast.delay_minutes is not None and forecast.delay_minutes >= 5:
+    if forecast.close_volume_basis != "daily" and forecast.delay_minutes is not None and forecast.delay_minutes >= 5:
         notes.append(f"至 {forecast.time_key} {'台北' if forecast.market == 'TW' else 'ET'}")
     if forecast.continuous_only:
         notes.append("不含集合競價")

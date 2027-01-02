@@ -404,3 +404,46 @@ describe('RTH, publication cutoffs, zero volume and status gates', () => {
     expect(s.estimate({...base,refFullDayVolume:0})).toBeNull();
   });
 });
+
+describe('US daily-candle anchor over the very same prior normal sessions', () => {
+  const make = (n = 12) => {
+    const f = fixture('US', '2025-02-12', n);
+    const dates = f.calendar.recentSessions('US', f.day, 60, new Set()).filter(d => d < f.day).slice(-20);
+    // median daily 1.5x the equal 5m sum, with a baseline at 2x.
+    const totals = Object.fromEntries(dates.map(d => [d, 1_170_000]));
+    totals[dates.at(-1)!] = 1_560_000;
+    return {f, dates, totals, calc: (dailyTotals: Record<string, number>) => evaluate({...f, evidence: {...f.evidence, dailyTotals}})};
+  };
+  it('uses daily median and reference only for the model, not progress or same-time volume', () => {
+    const {f, totals, calc} = make(), raw = evaluate(f);
+    const r = calc({...totals, [f.day]: 80_000_000, '2099-12-31': 90_000_000});
+    expect(r.dailyCalibration).toEqual({factor: 1.5, days: 20});
+    expect(r.currentCumVolume).toBe(144_000);
+    expect(r.refFullDayVolume).toBe(1_560_000);
+    expect(r.historicalProgressF).toBe(raw.historicalProgressF);
+    expect(r.rvol20SameTime).toBe(raw.rvol20SameTime);
+    expect(r.vsRefSameTimeRatio).toBe(raw.vsRefSameTimeRatio);
+    const progress = 12/78, prior = 1_170_000 ** 0.75 * 1_560_000 ** 0.25;
+    const expected = 216_000 + prior*(1-progress)*(216_000/(progress*prior))**(progress**0.5);
+    expect(r.estimatedFullDayVolume).toBeCloseTo(expected, 7);
+    expect(r.vsRefRatio).toBeCloseTo(expected / 1_560_000, 12);
+  });
+  it('requires 15 usable pairs after filtering; exact triple and one-third fail, especially on the baseline', () => {
+    const {f, totals, dates, calc} = make(), raw = evaluate(f);
+    const last15 = Object.fromEntries(dates.slice(-15).map(d => [d, totals[d]]));
+    expect(calc(last15).dailyCalibration?.days).toBe(15);
+    expect(calc({...last15, [dates.at(-2)!]: 3*1_170_000})).toEqual(raw);
+    expect(calc({...totals, [dates.at(-1)!]: 1_170_000 / 3})).toEqual(raw);
+    expect(calc({...totals, [dates.at(-2)!]: 3*1_170_000}).dailyCalibration?.days).toBe(19);
+    const missing = {...totals}; delete missing[dates.at(-1)!];
+    expect(calc(missing)).toEqual(raw);
+  });
+  it('preserves raw Taiwan and NDX output, even with supplied daily totals', () => {
+    for (const market of ['TW','US'] as const) {
+      const f = fixture(market);
+      if (market === 'US') { f.symbol = '^NDX'; f.evidence.symbol = '^NDX'; }
+      const totals = Object.fromEntries(f.calendar.recentSessions(market, f.day,60,new Set()).map(d=>[d,1_170_000]));
+      expect(evaluate({...f, evidence:{...f.evidence,dailyTotals:totals}})).toEqual(evaluate(f));
+    }
+  });
+});

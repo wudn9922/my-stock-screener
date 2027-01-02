@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { accessState } from '../auth/access';
-import { getStorageContextKey } from '../auth/storage';
+import { canPersist, getStorageContextKey } from '../auth/storage';
 import { VolumeAccessUnavailable } from '../market-data/EdgeYahooProvider';
+import { MarketSpecialDayCalendar } from '../market-data/MarketSpecialDayCalendar';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import type { BarResult, MarketDataProvider, Quote } from '../market-data/MarketDataProvider';
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
+import { reserveUsDailyVolumeAttempt } from '../market-data/usDailyVolumeAttempt';
 import { forecastVolume, HistoricalVolumeProfileCache, type VolumeEvidence } from '../market-data/VolumeEstimator';
-import { isTurnoverIndex, isTwForecastSymbol, prependUsHistory, yahooVolumeEvidence, type TwForecastPacket } from '../market-data/volumeForecastFeed';
+import { isTurnoverIndex, isTwForecastSymbol, prependUsHistory, readUsDailyVolumeOnce, usVolumeAnchorSymbol, withUsDailyVolume, yahooVolumeEvidence,
+  type YahooDailyVolumeReceipt, type TwForecastPacket } from '../market-data/volumeForecastFeed';
 
 const watchVisibility = (listener: () => void) => {
   document.addEventListener('visibilitychange', listener); return () => document.removeEventListener('visibilitychange', listener);
@@ -39,7 +42,7 @@ export function verifiedStockPause(symbol: string, q: Quote | null | undefined, 
  * TW never uses the display chart (it can splice Yahoo history + a private Fugle current day).
  * The private profile is in RAM, cleared on background/logout/account, symbol and market-date changes. */
 export function useStockVolumeForecast(symbol: string, provider: MarketDataProvider, bars: BarResult|null,
-  enabled: boolean, ready: boolean, quote?: Quote|null) {
+  enabled: boolean, ready: boolean, quote?: Quote|null, dailyChart?: YahooDailyVolumeReceipt, dailyLive?: YahooDailyVolumeReceipt) {
   const visibility = useSyncExternalStore(watchVisibility,visible,()=>false);
   const { userId: account, settled, revision, error } = useSyncExternalStore(accessState.subscribe,accessState.getSnapshot,accessState.getSnapshot);
   const context = getStorageContextKey();
@@ -53,6 +56,7 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
   const [clock,setClock] = useState<{at:number; key:string}>();
   const [packet,setPacket] = useState<{key:string; value:TwForecastPacket|null; reason?:string}>();
   const [extra,setExtra] = useState<{key:string; value:VolumeEvidence|null}>();
+  const [dailyExtra,setDailyExtra] = useState<{key:string; value:YahooDailyVolumeReceipt|undefined}>();
   const baseKey = [provider.id,context,symbol,tw ? twReady : ready,active].join('|');
   const day = sessionDate(Date.now()/1000,getMarketProfile(symbol));
   const key = baseKey + '|' + day + (index ? '|' + account + '|' + revision + '|turnover|TWD' : '');
@@ -114,14 +118,43 @@ export function useStockVolumeForecast(symbol: string, provider: MarketDataProvi
   const us = useMemo(()=>!tw && active && ready ? yahooVolumeEvidence(bars,symbol) : null,[tw,active,ready,bars,symbol]);
   const twPacket = packet?.key===key && (!index || twReady) ? packet.value : null;
   const extended = extra?.key===key ? extra.value : null;
-  const evidence = useMemo(()=>tw ? twPacket?.evidence ?? null : us ? prependUsHistory(us,extended) : null,[tw,twPacket,us,extended]);
+  const nativeEvidence = useMemo(()=>tw ? twPacket?.evidence ?? null : us ? prependUsHistory(us,extended) : null,[tw,twPacket,us,extended]);
+  const additionalDaily = dailyExtra?.key === key ? dailyExtra.value : undefined;
   const canScore = active && clock?.key===key;
-  const now = Math.min(Math.floor(Date.now()/1000),Math.max(clock?.at ?? 0,evidence?.asOf ?? 0));
+  // Yahoo receipts retain milliseconds. Truncating the US wall clock makes a daily
+  // receipt observed in this same second look as if it came from the future until the next tick.
+  const wall = Date.now()/1000;
+  const now = Math.min(tw ? Math.floor(wall) : wall,Math.max(clock?.at ?? 0,nativeEvidence?.asOf ?? 0,
+    !tw ? Math.max(dailyChart?.observedAt ?? 0,dailyLive?.observedAt ?? 0,additionalDaily?.observedAt ?? 0) : 0));
+  const evidence = useMemo(()=>!tw && nativeEvidence ? withUsDailyVolume(nativeEvidence,symbol,
+    [dailyChart,dailyLive,additionalDaily],now,marketCalendar) : nativeEvidence,
+  [tw,nativeEvidence,symbol,dailyChart,dailyLive,additionalDaily,now]);
   const computed = useMemo(()=>!canScore ? null : forecastVolume({symbol,day,now,evidence,calendar:marketCalendar,profileCache:historyCache,
     haltedOrLocked: !index && (twPacket?.tradingHalted || verifiedStockPause(symbol,quote,now)),
     unavailableReason: !ready ? '目前無法取得已授權的 5 分 K。' : !tw ? undefined :
       packet?.key===key ? packet.reason : undefined,
   }),[canScore,symbol,day,now,index,evidence,historyCache,twPacket,quote,ready,tw,packet,key]);
+  // Only ask for extra daily coverage if the already-loaded chart/live daily rows are insufficient.
+  // Never repeat on the minute tick, even when the response was unable to fill every date.
+  const needsDaily = !!(canScore && !tw && ready && settled && canPersist() && usVolumeAnchorSymbol(symbol) === symbol && nativeEvidence && marketCalendar.sessionForDate('US',day) &&
+    provider.getUsDailyVolume && computed && computed.refDate && computed.validHistoryDays >= 15 && (() => {
+      const rules = new MarketSpecialDayCalendar(marketCalendar);
+      // Use the same special-day exclusions. Include a surplus of previous sessions if
+      // the 5m history had holes; the core still selects the exact twenty eligible days.
+      const dates = marketCalendar.recentSessions('US',day,40,new Set(nativeEvidence.closedSessions))
+        .filter(d => d < day && rules.classify('US',d,now).kind === 'normal').slice(-20);
+      return rules.classify('US',day,now).kind === 'normal' &&
+        (evidence?.dailyTotals?.[computed.refDate!] === undefined || dates.some(d => evidence?.dailyTotals?.[d] === undefined));
+    })());
+  useEffect(()=>{
+    if (!needsDaily) return;
+    let live = true;
+    void readUsDailyVolumeOnce(provider,symbol,day,context,reserveUsDailyVolumeAttempt,
+      ()=> !document.hidden && getStorageContextKey() === context).then(value=>{
+      if (live && !document.hidden && getStorageContextKey() === context) setDailyExtra({key,value});
+    });
+    return ()=>{live=false;};
+  },[needsDaily,provider,symbol,day,context,key]);
   const needsHistory = !!(canScore && !tw && ready && us && computed && computed.validHistoryDays<20
     && computed.status!=='special_day_skipped' && marketCalendar.sessionForDate('US',day) && provider.getUsVolumeHistory);
   const attemptedKey = useRef('');

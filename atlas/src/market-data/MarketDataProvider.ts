@@ -100,6 +100,8 @@ export interface BarResult {
   officialTpexCloseDay?: string;
   /** Native 5m provider sequence, not last trade/retrieval time. Older caches safely lack this receipt. */
   nativeVolumeReceipt?: import('./volumeForecastFeed').YahooVolumeReceipt;
+  /** Native daily rows for US volume calibration, never synthesized chart bars. */
+  nativeDailyVolumeReceipt?: import('./volumeForecastFeed').YahooDailyVolumeReceipt;
   yahooVolumeBounds?: YahooVolumeBound[];
   /** Yahoo's declared regular window for this 5m trading date, narrowed by any known exchange close. */
   yahooVolumeSession?: { date: string; start: number; end: number };
@@ -162,6 +164,8 @@ export interface MarketDataProvider {
   verifyTwVolumeAccess?(symbol: string, signal: AbortSignal): Promise<void>;
   /** Once-per-view optional same-source historical extension. Never used as today's bars. */
   getUsVolumeHistory?(symbol: string, signal: AbortSignal): Promise<import('./VolumeEstimator').VolumeEvidence | null>;
+  /** The existing native daily provider/cache, separate from archive price and quantity merges. */
+  getUsDailyVolume?(symbol: string, signal: AbortSignal): Promise<import('./volumeForecastFeed').YahooDailyVolumeReceipt | undefined>;
   /** Optional private, non-persisted intraday read. Only called from the visible chart. */
   getTwChartBars?(symbol: string, timeframe: Timeframe, signal: AbortSignal): Promise<BarResult>;
   /** Optional background extension: keeps archive periods on screen while older data loads. */

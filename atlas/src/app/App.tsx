@@ -837,7 +837,10 @@ export function App({
     intradayVisible, forecastStock ? 'forecast' : 'legacy');
   const { forecast: stockForecast, legacyTwRatio } = useStockVolumeForecast(volumeSymbol,providers[providerId],
     isTurnoverIndex(symbol) ? null : volumeBars,forecastActive || indexForecastActive,quoteAccess.status === 'ready',
-    taiwanQuote?.symbol === symbol ? taiwanQuote.quote : quote?.symbol === symbol && quote.provider === providerId ? quote.quote : null);
+    taiwanQuote?.symbol === symbol ? taiwanQuote.quote : quote?.symbol === symbol && quote.provider === providerId ? quote.quote : null,
+    tf === '1D' && currentSeries && result?.cacheStatus !== 'stale' && !result?.sourceStale
+      ? result?.nativeDailyVolumeReceipt : undefined,
+    fullDaily?.symbol === symbol ? fullDaily.nativeDailyVolumeReceipt : undefined);
   const showStockForecast = forecastStock && !legacyTwRatio && stockForecast?.metric !== 'turnover';
   const indexTurnover = indexForecastActive && hasIndexTurnover(stockForecast) ? stockForecast : null;
   // Nights, holidays and readers without the live feed still get the exchange's own last full day.

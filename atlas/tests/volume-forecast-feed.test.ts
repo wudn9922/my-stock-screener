@@ -1,12 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { validateChartRequest, buildYahooChartUrl } from '../../supabase/functions/market-chart/validate';
 import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
-import { fugleVolumeEvidence, prependUsHistory, yahooVolumeEvidence } from '../src/market-data/volumeForecastFeed';
+import { fugleVolumeEvidence, prependUsHistory, readUsDailyVolumeOnce, verifiedUsDailyTotals, withUsDailyVolume, yahooVolumeEvidence } from '../src/market-data/volumeForecastFeed';
 import { marketDateTime, getMarketProfile } from '../src/market-data/MarketProfile';
 import { forecastVolume } from '../src/market-data/VolumeEstimator';
 import { MarketCalendarStore } from '../src/market-data/MarketCalendar';
 import { EdgeYahooProvider, VolumeAccessUnavailable } from '../src/market-data/EdgeYahooProvider';
 import { MarketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
+import type { MarketDataProvider } from '../src/market-data/MarketDataProvider';
+import { createScreenerMarketProvider } from '../src/market-data/createScreenerMarketProvider';
+import { claimUsDailyVolumeAttempt } from '../src/market-data/usDailyVolumeAttempt';
+import { normalizeLive } from '../src/market-data/LiveQuotes';
 import { verifiedStockPause } from '../src/ui/useStockVolumeForecast';
 
 const symbol='AAPL', profile=getMarketProfile(symbol), day='2026-12-09';
@@ -168,5 +172,113 @@ describe('private routes and external trading states',()=>{
     expect(verifiedStockPause('MSFT',q,begin+620)).toBe(false);
     expect(verifiedStockPause(symbol,q,begin+990)).toBe(false);
     expect(verifiedStockPause(symbol,{...q,tradingPause:undefined},begin+620)).toBe(false);
+  });
+});
+
+describe('native US daily volume evidence and bounded acquisition',()=>{
+  const previous = '2026-12-08', priorOpen = marketDateTime(previous,570,profile);
+  const calendar = {sessionForDate:(_market:string,date:string)=>{
+    const opened = date === day ? begin : date === previous ? priorOpen : 0;
+    return opened ? {open:opened,close:opened+78*300,earlyClose:false} : null;
+  }};
+  const storage = () => {
+    const values=new Map<string,string>();
+    return {getItem:(k:string)=>values.get(k) ?? null,setItem:(k:string,v:string)=>values.set(k,v)};
+  };
+  const allowed = async ()=>true, current = ()=>true;
+  const dailyRaw = (time=begin+3600, changes:Record<string,unknown>={}, times=[priorOpen,begin], volumes=[20_000,30_000]) =>
+    raw(times,volumes,{dataGranularity:'1d',regularMarketTime:time,regularMarketVolume:30_000,...changes});
+  const receipt=(source:ReturnType<typeof raw>,at:number,forSymbol=symbol)=>
+    normalizeYahooResponse(source,at,'1D',forSymbol).nativeDailyVolumeReceipt;
+  it('accepts completed dated native rows, not a same-day snapshot that later ages past the close',()=>{
+    const snapshot=receipt(dailyRaw(),begin+3660)!;
+    expect(verifiedUsDailyTotals(snapshot,symbol,end+600,calendar)).toEqual({[previous]:20_000});
+    expect(verifiedUsDailyTotals(receipt(dailyRaw(end),end+60),symbol,end+60,calendar)).toEqual({[previous]:20_000,[day]:30_000});
+    expect(verifiedUsDailyTotals(receipt(dailyRaw(end,{regularMarketVolume:29_999}),end+60),symbol,end+60,calendar)).toEqual({[previous]:20_000});
+    expect(verifiedUsDailyTotals(receipt(dailyRaw(end,{postMarketTime:end}),end+60),symbol,end+60,calendar)).toEqual({[previous]:20_000});
+    expect(verifiedUsDailyTotals(receipt(dailyRaw(end),end+60),symbol,end-60,calendar)).toEqual({});
+    expect(verifiedUsDailyTotals(snapshot,'MSFT',end+60,calendar)).toEqual({});
+  });
+  it('rejects unsupported daily metadata and ambiguous or missing native amounts; carries raw receipt through live feeds',()=>{
+    expect(receipt(dailyRaw(end,{dataGranularity:'5m'}),end+60)).toBeUndefined();
+    expect(receipt(dailyRaw(end,{instrumentType:'INDEX'}),end+60)).toBeUndefined();
+    expect(verifiedUsDailyTotals(receipt(dailyRaw(end,{atlasIntradayFill:[previous]}),end+60),symbol,end+60,calendar)).toEqual({[day]:30_000});
+    expect(receipt(dailyRaw(end,{atlasIntradayFill:true}),end+60)).toBeUndefined();
+    const duplicated=receipt(dailyRaw(end,{},[priorOpen,priorOpen+60,begin],[20_000,20_000,30_000]),end+60);
+    expect(verifiedUsDailyTotals(duplicated,symbol,end+60,calendar)).toEqual({[day]:30_000});
+    expect(verifiedUsDailyTotals(receipt(dailyRaw(end,{},[priorOpen,begin],[0,30_000]),end+60),symbol,end+60,calendar)).toEqual({[day]:30_000});
+    const live=normalizeLive(dailyRaw(end),symbol,end+60)!;
+    expect(verifiedUsDailyTotals(live.nativeDailyVolumeReceipt,symbol,end+60,calendar)).toEqual({[previous]:20_000,[day]:30_000});
+  });
+  it('never mixes SOXX daily volume with SOX 5m; SOXX same-source proof attaches to both legs only',()=>{
+    const soxx=receipt(dailyRaw(end,{symbol:'SOXX',instrumentType:'ETF'}),end+60,'SOXX')!;
+    const base={symbol:'SOXX',market:'US' as const,source:'yahoo-us-rth' as const,bars:[],asOf:end,completedThrough:end};
+    expect(withUsDailyVolume(base,'^SOX',[soxx],end+60,calendar).dailyTotals).toEqual({[previous]:20_000,[day]:30_000});
+    const index={...base,symbol:'^SOX'};
+    expect(withUsDailyVolume(index,'^SOX',[soxx],end+60,calendar)).toBe(index);
+    expect(withUsDailyVolume({...base,symbol:'^NDX'},'^NDX',[soxx],end+60,calendar).dailyTotals).toBeUndefined();
+    expect(withUsDailyVolume(base,'^SOX',[receipt(dailyRaw(end),end+60)],end+60,calendar)).toBe(base);
+  });
+  it('accepts only verified native USD index identities (NDX excluded), and requires the SOXX ETF identity',()=>{
+    for (const ticker of ['^GSPC','^IXIC','^DJI']) {
+      const index=receipt(dailyRaw(end,{symbol:ticker,instrumentType:'INDEX'}),end+60,ticker);
+      const base={symbol:ticker,market:'US' as const,source:'yahoo-us-rth' as const,bars:[],asOf:end,completedThrough:end};
+      expect(withUsDailyVolume(base,ticker,[index],end+60,calendar).dailyTotals).toEqual({[previous]:20_000,[day]:30_000});
+      expect(receipt(dailyRaw(end,{symbol:ticker,instrumentType:'EQUITY'}),end+60,ticker)).toBeUndefined();
+    }
+    expect(receipt(dailyRaw(end,{symbol:'^NDX',instrumentType:'INDEX'}),end+60,'^NDX')).toBeUndefined();
+    expect(receipt(dailyRaw(end,{symbol:'^SOX',instrumentType:'INDEX'}),end+60,'^SOX')).toBeUndefined();
+    expect(receipt(dailyRaw(end,{symbol:'SOXX',instrumentType:'EQUITY'}),end+60,'SOXX')).toBeUndefined();
+    const late=end+1800;
+    const delayedIndex=receipt(dailyRaw(late,{symbol:'^GSPC',instrumentType:'INDEX'}),late+60,'^GSPC');
+    expect(verifiedUsDailyTotals(delayedIndex,'^GSPC',late+60,calendar)).toEqual({[previous]:20_000,[day]:30_000});
+    const delayedEtf=receipt(dailyRaw(late,{symbol:'SOXX',instrumentType:'ETF'}),late+60,'SOXX');
+    expect(verifiedUsDailyTotals(delayedEtf,'SOXX',late+60,calendar)).toEqual({[previous]:20_000});
+    const afterHoursIndex=receipt(dailyRaw(late,{symbol:'^GSPC',instrumentType:'INDEX',postMarketTime:late}),late+60,'^GSPC');
+    expect(verifiedUsDailyTotals(afterHoursIndex,'^GSPC',late+60,calendar)).toEqual({[previous]:20_000});
+  });
+  it('uses the existing Yahoo daily provider and native cache, with no secondary interval or source',async()=>{
+    const fetcher=vi.fn(async (_input:RequestInfo|URL)=>Response.json(dailyRaw(end)));
+    const provider=createScreenerMarketProvider({proxyUrl:'https://example.test/market-chart',archive:false,cache:false,
+      fetcher,now:()=> (end+60)*1000,access:new MarketProxyAccess(staticTokenSource('test-device'))});
+    const read=await readUsDailyVolumeOnce(provider,symbol,day,'a',allowed,current);
+    expect(verifiedUsDailyTotals(read,symbol,end+60,calendar)).toEqual({[previous]:20_000,[day]:30_000});
+    await expect(readUsDailyVolumeOnce(provider,symbol,day,'a',allowed,current)).resolves.toBe(read);
+    await expect(provider.getUsDailyVolume!(symbol,new AbortController().signal)).resolves.toEqual(read);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(new URL(String(fetcher.mock.calls[0]![0])).searchParams.get('interval')).toBe('1d');
+  });
+  it('persists only the claim, retains failed attempts across a provider/document reload, rolls on the next trading date',async()=>{
+    const local=storage();
+    const reserve=async (s:string,d:string)=>claimUsDailyVolumeAttempt(local,s,d);
+    const getUsDailyVolume=vi.fn().mockRejectedValue(new Error('offline'));
+    const instance=()=>({id:'daily-test',getUsDailyVolume} as unknown as MarketDataProvider);
+    await expect(readUsDailyVolumeOnce(instance(),symbol,day,'a',reserve,current)).resolves.toBeUndefined();
+    await expect(readUsDailyVolumeOnce(instance(),symbol,day,'a',reserve,current)).resolves.toBeUndefined();
+    expect(getUsDailyVolume).toHaveBeenCalledTimes(1);
+    expect(local.getItem('us-daily-volume-attempt-v1')).toBe(JSON.stringify({day,symbols:[symbol]}));
+    await readUsDailyVolumeOnce(instance(),symbol,'2026-12-10','a',reserve,current);
+    expect(getUsDailyVolume).toHaveBeenCalledTimes(2);
+    expect(local.getItem('us-daily-volume-attempt-v1')).toBe(JSON.stringify({day:'2026-12-10',symbols:[symbol]}));
+    // Failure to persist is fail-closed, not an excuse to fetch every minute.
+    const blocked={getItem:()=>null,setItem:()=>{throw new Error('denied');}};
+    await readUsDailyVolumeOnce(instance(),symbol,day,'a',async(s,d)=>claimUsDailyVolumeAttempt(blocked,s,d),current);
+    expect(getUsDailyVolume).toHaveBeenCalledTimes(2);
+    await readUsDailyVolumeOnce(instance(),symbol,day,'a',allowed,()=>false);
+    expect(getUsDailyVolume).toHaveBeenCalledTimes(2);
+  });
+  it('one native read per symbol, trading date, including concurrent consumers, failures and remounts',async()=>{
+    const getUsDailyVolume=vi.fn().mockRejectedValueOnce(new Error('rate limit')).mockResolvedValue(receipt(dailyRaw(end),end+60));
+    const provider={id:'daily-test',getUsDailyVolume} as unknown as MarketDataProvider;
+    const first=readUsDailyVolumeOnce(provider,symbol,day,'a',allowed,current);
+    expect(readUsDailyVolumeOnce(provider,symbol,day,'a',allowed,current)).toBe(first);
+    await expect(first).resolves.toBeUndefined();
+    await expect(readUsDailyVolumeOnce(provider,symbol,day,'a',allowed,current)).resolves.toBeUndefined();
+    await expect(readUsDailyVolumeOnce(provider,symbol,day,'b',allowed,current)).resolves.toBeUndefined();
+    expect(getUsDailyVolume).toHaveBeenCalledTimes(1);
+    const next=readUsDailyVolumeOnce(provider,symbol,'2026-12-10','a',allowed,current);
+    expect(readUsDailyVolumeOnce(provider,symbol,'2026-12-10','a',allowed,current)).toBe(next);
+    await expect(next).resolves.toMatchObject({symbol});
+    expect(getUsDailyVolume).toHaveBeenCalledTimes(2);
   });
 });

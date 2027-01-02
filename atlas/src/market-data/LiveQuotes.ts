@@ -41,6 +41,7 @@ export interface LiveDaily {
   /** Validated daily rows (about one month), oldest first. */
   bars: readonly Bar[];
   missingVolumeAt?: number[];
+  nativeDailyVolumeReceipt?: BarResult['nativeDailyVolumeReceipt'];
   healedDailyCloseAt?: number;
   quote?: Quote;
   /** Unrepaired Yahoo regular print matching a unique native, same-venue daily close. */
@@ -239,6 +240,7 @@ export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number)
       ...(sydneyObservation ? { sydneyObservation } : {}), ...(asiaCashDaily ? { asiaCashDaily } : {}),
       ...(result.normalization?.healedDailyClose ? { healedDailyCloseAt: result.normalization.healedDailyClose.time } : {}),
       ...(result.missingVolumeAt?.length ? { missingVolumeAt: result.missingVolumeAt } : {}),
+      ...(result.nativeDailyVolumeReceipt ? {nativeDailyVolumeReceipt:result.nativeDailyVolumeReceipt} : {}),
       source: result.source.replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
   } catch {
     return null;
