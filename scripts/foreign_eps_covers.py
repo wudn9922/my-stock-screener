@@ -1,9 +1,9 @@
 """Parse the listed instrument from a foreign filing's R1, using the caller's existing reader.
 Never treat a preferred security, unregistered underlying or a different class/ticker as common.
 """
+import re
 from collections import defaultdict
 from fractions import Fraction
-import re
 
 FORMS = {"20-F", "40-F", "20-F/A", "40-F/A"}
 WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "eight": 8,
@@ -42,7 +42,7 @@ def read_cover(rows, filing, wanted, date_of):
         if tag.startswith(("- Definition", "Definition ")):
             break
         if not vals:
-            if tag and not tag.startswith("^") and not re.search(r"\[(?:abstract|axis|line items|table)\]$", tag, re.I):
+            if tag and not tag.startswith("^") and not re.search(r"\[(?:abstract|axis|line items|table)\]$", tag, re.IGNORECASE):
                 group = tag
             continue
         if tag in {"Entity Central Index Key", "Document Type", "Document Period End Date"}:
@@ -85,6 +85,8 @@ def printed_units(body, cik):
             super().__init__()
             self.row, self.cell, self.inside = None, None, 0
             self.filed = []
+            self.omissions = []
+            self.possible_other_eps = False
         def handle_starttag(self, tag, attrs):
             super().handle_starttag(tag, attrs)
             if tag == "tr":
@@ -115,17 +117,46 @@ def printed_units(body, cik):
                 m = re.fullmatch(pattern, label)
                 if m:
                     basis = "ordinary" if m[1] in {"ordinary share", "common share"} else "ads"
-                    self.filed.extend((name, ctx, basis) for name, ctx in entries)
+                    self.filed.extend((name, ctx, basis, "basic and diluted" in label) for name, ctx in entries)
+                # Missing tags alone do not prove a filing omitted EPS. Require an explicit
+                # omission in the SAME row as the annual ordinary-share denominator, and
+                # reject other numeric EPS rows anywhere in the primary document.
+                omission = re.fullmatch(
+                    r"(?:diluted weighted[- ]average (?:number of )?(?:ordinary|common) shares(?: outstanding)?|"
+                    r"weighted[- ]average diluted (?:ordinary|common) shares(?: outstanding)?)"
+                    r"[ (;:–—-]+(?:basic and diluted )?(?:earnings|loss) per share "
+                    r"(?:is |are |was |were )?not (?:reported|presented|disclosed)\)?", label)
+                if omission:
+                    self.omissions.extend(entries)
+                elif re.search(r"\b(?:per share|per ordinary share|per ads|eps)\b", label) and (
+                        entries or any(re.search(r"\d", "".join(cell)) for cell in cells[1:])):
+                    self.possible_other_eps = True
                 self.row, self.cell = None, None
     p = Rows()
     p.feed(body)
     found = defaultdict(set)
-    for tag, ref, unit in p.filed:
+    for tag, ref, unit, equal in p.filed:
         if tag not in {"ifrs-full:basicearningslosspershare", "ifrs-full:dilutedearningslosspershare",
-                       "us-gaap:earningspersharebasic", "us-gaap:earningspersharediluted"}:
+                       "us-gaap:earningspersharebasic", "us-gaap:earningspersharediluted",
+                       "ifrs-full:basicanddilutedearningslosspershare", "us-gaap:earningspersharebasicanddiluted"}:
             continue
         ctx = p.contexts.get(ref, {})
         if ctx.get("members") or ctx.get("identifier", "").lstrip("0") != str(int(cik)) or not (ctx.get("startdate") and ctx.get("enddate")):
             continue
-        found[f"{tag}|{ctx['startdate']}|{ctx['enddate']}"].add(unit)
-    return {key: next(iter(vals)) for key, vals in found.items() if len(vals) == 1}
+        key = f"{tag}|{ctx['startdate']}|{ctx['enddate']}"
+        found[key].add(unit)
+        if equal:
+            found[key + "|basicEqualsDiluted"].add(unit)
+    out = {key: next(iter(vals)) for key, vals in found.items() if len(vals) == 1}
+    if not p.possible_other_eps:
+        for name, ref in p.omissions:
+            if name not in {"us-gaap:weightedaveragenumberofdilutedsharesoutstanding","ifrs-full:adjustedweightedaverageshares"}:
+                continue
+            ctx = p.contexts.get(ref,{})
+            if (ctx.get("members") or ctx.get("identifier","").lstrip("0") != str(int(cik))
+                    or not ctx.get("startdate") or not ctx.get("enddate")):
+                continue
+            key = f"{name}|{ctx['startdate']}|{ctx['enddate']}"
+            out[key] = "ordinary"
+            out[f"{name.split(':')[0]}|{ctx['startdate']}|{ctx['enddate']}|epsNotReported"] = "explicit"
+    return out
