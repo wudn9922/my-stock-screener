@@ -16,26 +16,28 @@ or when the stored year or the rules change.
 
 The years up to 2026 were read in one pass; foreign_release_receipts holds what it proved and is applied before SEC is asked.
 """
-from collections import Counter
-from datetime import date, datetime, timedelta, timezone
 import http.client
 import json
 import os
-from pathlib import Path
 import re
 import time
 import zlib
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from urllib.error import HTTPError
 
 import backfill_q4_eps_8k as releases
 import build_financials as fin
-from build_valuation_us import write_atomic
 import filed_cadence_release as cadence_release
+import filed_interim_evidence as interim
 import foreign_release_eps as per_share
 import foreign_release_quarters as announced
 import foreign_release_receipts as receipts
 import foreign_statements as foreign
-from refresh_financials_us_rotation import market_caps
 import sec_client
+from build_valuation_us import write_atomic
+from refresh_financials_us_rotation import market_caps
 
 RULES = 1                       # raise it when a change of the parser can prove years it refused
 LEDGER = "../.cache/foreign-release-quarters.json"
@@ -66,6 +68,16 @@ class Sec(releases.Sec):
     def __init__(self, user_agent, seconds, **options):
         super().__init__(user_agent, budget=MAX_REQUESTS, **options)
         self.stop = self.clock() + seconds
+        open_once = self.opener
+
+        def open_obey_cooldown(request):
+            try:
+                return open_once(request)
+            except HTTPError as error:
+                if error.code == 429:
+                    raise releases.Forbidden("SEC rate limited; stop this run") from error
+                raise
+        self.opener = open_obey_cooldown
 
     def left(self):
         return self.stop - self.clock()
@@ -102,7 +114,7 @@ def filing_documents(page):
     """[(path, bytes)] of the readable exhibits and the report itself, from a filing's index page, the largest first."""
     found = []
     for row in announced.ROW.findall(page or ""):
-        link = re.search(r'href="(?:/ix\?doc=)?(/Archives/[^"]+\.html?)"', row, re.I)
+        link = re.search(r'href="(?:/ix\?doc=)?(/Archives/[^"]+\.html?)"', row, re.IGNORECASE)
         cells = [announced.cell_text(raw) for _, raw in announced.CELL.findall(row)]
         if link and cells and any(re.match(r"(EX-99|6-K)", cell) for cell in cells[1:]) and cells[-1].isdecimal():
             size = int(cells[-1])
@@ -120,9 +132,10 @@ class Reader:
 
     def __init__(self, sec, cik, filings):
         self.half_packets = []
+        self.statement_cells = []
         self.sec, self.cik, self.filings, self.pairs, self.eps, self.read = sec, cik, filings, [], [], set()
 
-    def round(self, number, ends, *, collect_halves=False):
+    def round(self, number, ends, *, collect_halves=False, statement_doc=None):
         """Reads the filing of rank `number` by size after each quarter end."""
         for end in ends:
             low, high = ((end + timedelta(days=days)).isoformat() for days in FILED_DAYS)
@@ -132,10 +145,17 @@ class Reader:
                 self.read.add(accession)
                 base = releases.ARCHIVE_URL.format(cik=int(self.cik), folder=accession.replace("-", ""))
                 for path, _ in filing_documents(self.sec.get_text(f"{base}{accession}-index.htm")):
+                    # Do not trust an index link pointing at a different issuer or accession.
+                    if statement_doc is not None and not re.fullmatch(
+                        rf"/Archives/edgar/data/{int(self.cik)}/{accession.replace('-','')}/[\w.-]+\.html?",path,re.IGNORECASE
+                    ):
+                        continue
                     text = self.sec.get_text("https://www.sec.gov" + path)
                     if text:
                         if collect_halves and (p := cadence_release.packet(text, self.cik, accession, day)):
                             self.half_packets.append(p)
+                        if statement_doc is not None:
+                            self.statement_cells.extend(interim.packet(text,accession,path.rsplit("/",1)[-1],day,statement_doc))
                         pairs = announced.pairs_of(day, accession + path[path.rfind("/"):], text)
                         self.pairs += pairs
                         self.eps += per_share.readings(pairs, text)
@@ -405,6 +425,23 @@ def time_left(environ, now):
     return min(BUDGET_SECONDS, int(started) + JOB_SECONDS - now) if started.isdecimal() else COMPANY_SECONDS
 
 
+def interim_slice(sec, report, out, ledger, save, now, archive):
+    """Use at most one issuer, 48 requests and one company time allowance.
+    Restrict the SAME client (including its internal retry counter) and restore
+    limits for the historical queue. SEC refusal propagates, never resumes that run.
+    """
+    old_budget, old_stop = sec.budget, sec.stop
+    try:
+        sec.budget = min(old_budget, sec.requests + 48)
+        # Leave the pre-existing 240 second preflight intact.
+        sec.stop = min(old_stop, sec.clock() + COMPANY_SECONDS + 1)
+        cadence_release.review_spare(sec, report, out, ledger, save, now, archive=archive)
+    except releases.OutOfBudget:
+        pass  # no completed issuer, no false success/expiry recorded
+    finally:
+        sec.budget, sec.stop = old_budget, old_stop
+
+
 def main(environ):
     agent = (environ.get(sec_client.USER_AGENT_ENV) or "").strip()
     path = Path(environ.get("FOREIGN_RELEASE_LEDGER", LEDGER))
@@ -416,7 +453,7 @@ def main(environ):
         path.parent.mkdir(parents=True, exist_ok=True)
         write_atomic(str(path), ledger)
 
-    now = datetime.now(timezone.utc).replace(microsecond=0)
+    now = datetime.now(UTC).replace(microsecond=0)
     try:
         read = apply_receipts(out, ledger, now)
         save()
@@ -432,14 +469,19 @@ def main(environ):
         return
     sec = Sec(agent, budget)
     try:
-        done, reasons, left, stopped = run(sec, report, out, ledger, save, now)
-        if not stopped and not left:
-            archive = sec_client.facts_archive(environ)
-            try:
-                cadence_release.review_spare(sec, report, out, ledger, save, now, archive=archive)
-            finally:
-                if archive:
-                    archive.members.close()
+        # Reserve one small slice for the largest overdue interim issuer BEFORE the
+        # historical quarter queue, which can stay non-empty indefinitely. Both share
+        # the same client, request counter, pacing and absolute job deadline.
+        archive = sec_client.facts_archive(environ)
+        try:
+            if sec.left() >= 2 * COMPANY_SECONDS:
+                interim_slice(sec, report, out, ledger, save, now, archive)
+            done, reasons, left, stopped = run(sec, report, out, ledger, save, now)
+            if not stopped and not left and budget < 2 * COMPANY_SECONDS:
+                interim_slice(sec, report, out, ledger, save, now, archive)
+        finally:
+            if archive:
+                archive.members.close()
     except Exception as error:  # noqa: BLE001 - the other steps and the publication go on without it
         print(f"::warning::Foreign quarters from announcements stopped ({type(error).__name__}); trying again on the next run")
         return

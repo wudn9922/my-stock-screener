@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 import build_financials as fin
+import filed_interim_evidence as interim
 import foreign_half_years as halves
 import foreign_statements as foreign
 import sec_ifrs
@@ -61,7 +62,7 @@ def packet(body, cik, accn, filed):
             and not fin.parse_day(start)
         ):
             continue
-        point = dict(end=end, accn=accn, filed=filed, form="6-K", val=v)
+        point = {"end": end, "accn": accn, "filed": filed, "form": "6-K", "val": v}
         if start:
             point["start"] = start
         out.setdefault(b.taxonomy, {}).setdefault(name.split(":")[1], {"units": {}})[
@@ -173,30 +174,46 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
     )
     tickers = tickers.get("tickerMap") or {}
     state = ledger.setdefault("filedHalfYears", {})
+    caps = lane.market_caps(report)
     candidates = []
     for key, info in (
         meta.get(fin.FOREIGN_COVERAGE_KEY, {}).get("files") or {}
     ).items():
-        if (
-            info.get("state") == "person"
-            or info.get("freq") == "quarterly"
-            or not tickers.get(key)
-        ):
+        if info.get("state") == "person" or not tickers.get(key):
             continue
         checked = state.get(key, {}).get("checkedOn", "")
-        if checked and now.date() - date.fromisoformat(checked) < timedelta(
-            days=lane.RETRY_DAYS
-        ):
+        if checked and now.date() - date.fromisoformat(checked) < timedelta(days=30):
             continue
-        candidates.append((checked, key))
-    for _, key in sorted(candidates):
+        candidates.append((checked, -caps.get(key, 0), key))
+    for _, _, key in sorted(candidates):
         ok, doc = fin.load_document(out / (key + ".json"), key)
         if ok != "ok" or not fin.foreign_filer(doc) or not doc["annual"]["end"]:
+            continue
+        # A revenue-only flash estimate or balance-only quarter is not interim earnings.
+        cutoff = (now.date() - timedelta(days=225)).isoformat()
+        if any(
+            end >= cutoff
+            and any(
+                i < len(col) and col[i] is not None
+                for fld, col in secn.get("values", {}).items()
+                if fld in ("netIncome", "operatingIncome")
+            )
+            for secn in (doc.get("quarterly") or {}, doc.get("halfYear") or {})
+            for i, end in enumerate(secn.get("end", ()))
+        ):
             continue
         cik = tickers[key]
         since = (now.date() - timedelta(days=2 * 366)).isoformat()
         coverage = {}
         raw = lane.announcements(sec, cik, since, coverage=coverage)
+        if not coverage.get("bounds"):
+            # An incomplete list is NOT proof of absence. Rotate instead of blocking the cohort.
+            state[key] = {
+                "checkedOn": now.date().isoformat(),
+                "reason": "submissions-identity-or-coverage-unverified",
+            }
+            save()
+            return
         changed = annual_only(
             doc,
             coverage.get("bounds"),
@@ -204,7 +221,6 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
             coverage.get("interims", ()),
             now,
         )
-        known = {h for h in (doc.get("halfYear") or {}).get("end", ())}
         reader = lane.Reader(sec, cik, raw)
         ends = set()
         for end in doc["annual"]["end"][-3:]:
@@ -213,12 +229,28 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
                 lane.announced.quarter_end(d, 6),
                 lane.announced.quarter_end(d, -6),
             ):
-                if (
-                    probe.isoformat() not in known
-                    and since <= probe.isoformat() <= now.date().isoformat()
-                ):
+                if since <= probe.isoformat() <= now.date().isoformat():
                     ends.add(probe)
-        reader.round(0, sorted(ends), collect_halves=True)
+        # Include quarter windows to detect true quarterly reporters (not H1/YTD).
+        for ae in coverage.get("annual", {}):
+            for months in (3, 9, -3, -9):
+                probe = lane.announced.quarter_end(date.fromisoformat(ae), months)
+                if since <= probe.isoformat() <= now.date().isoformat():
+                    ends.add(probe)
+        try:
+            reader.round(
+                0,
+                sorted(ends, reverse=True),
+                collect_halves=True,
+                statement_doc=changed,
+            )
+        except lane.releases.OutOfBudget:
+            state[key] = {
+                "checkedOn": now.date().isoformat(),
+                "reason": "originals-not-fully-read-budget",
+            }
+            save()
+            return
         if reader.half_packets:
             bulk = archive.company_facts(cik) if archive else None
             result, why = halves.apply(
@@ -228,12 +260,26 @@ def review_spare(sec, report, out, ledger, save, now, *, archive=None):
                     changed, cik, bulk, reader.half_packets, coverage.get("annual")
                 ),
                 now,
+                printed_h2_only=True,
             )
             changed = result or changed
         else:
             why = "no-unambiguous-tagged-6-K"
+        projected, table_reasons = interim.project(
+            changed,
+            reader.statement_cells,
+            coverage.get("annual", {}),
+            now.date().isoformat(),
+        )
+        if projected:
+            changed = projected
+            why = "verified-statutory-interim"
         if changed != doc:
             lane.store(out, meta, key, changed, now.date())
-        state[key] = {"checkedOn": now.date().isoformat(), "reason": why}
+        state[key] = {
+            "checkedOn": now.date().isoformat(),
+            "reason": why,
+            "tableReasons": table_reasons,
+        }
         save()
         return
