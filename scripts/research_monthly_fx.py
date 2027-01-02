@@ -21,7 +21,7 @@ from zipfile import BadZipFile, ZipFile
 from research_ecb_calendar import target_session
 from research_io import ROOT, read, write
 
-PATH = Path("docs/atlas/fx/usd-monthly.json")
+PATH = Path("docs/report/fx/usd-monthly.json")
 STAGED = "_usd-monthly.json"
 START = "2010-01"
 ECB_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip"

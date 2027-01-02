@@ -214,7 +214,7 @@ def overlay(artifacts, dest, records_root=None):
             staged_fx = folder / "_usd-monthly.json"
             if staged_fx.exists():
                 from research_monthly_fx import validate as validate_fx
-                target = dest.parents[1] / "atlas/fx/usd-monthly.json"
+                target = dest.parent / "fx/usd-monthly.json"
                 candidate = json.loads(staged_fx.read_bytes())
                 previous = json.loads(target.read_bytes()) if target.exists() else None
                 if previous is None or candidate["generatedAt"] >= previous["generatedAt"]:
