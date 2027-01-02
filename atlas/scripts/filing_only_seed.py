@@ -148,11 +148,19 @@ def identity_boundary(sub):
     # issuer. A 5.06 shell conversion or 8-K12B remains a hard boundary regardless of name.
     def canonical(text):
         return re.sub(r"[^a-z0-9]", "", str(text or "").casefold())
-    changed_name = any(not entry.get("name") or canonical(entry["name"]) != canonical(sub.get("name"))
-                       for entry in (sub.get("formerNames") or []))
+    renamed = [entry for entry in (sub.get("formerNames") or [])
+               if not entry.get("name") or canonical(entry["name"]) != canonical(sub.get("name"))]
+    changed_name = bool(renamed)
+    renames = [day for entry in renamed if (day := fin.parse_day(str(entry.get("to") or "")[:10]))]
     days = []
     for row in recordset(sub).values():
         form = row["form"].removesuffix("/A")
+        # A successor that files as a foreign private issuer never sends the 8-K. The old listing being
+        # removed in the same days as the name change is the same event (Spring Valley → General Fusion).
+        if form in {"25", "25-NSE"} and (removed := fin.parse_day(row["filingDate"])) and any(
+                abs((removed - day).days) <= 10 for day in renames):
+            days.append(row["filingDate"])
+            continue
         items = {item.strip() for item in row["items"].split(",")}
         if form == "8-K12B" or (
             form == "8-K"
