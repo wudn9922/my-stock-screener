@@ -143,12 +143,15 @@ def annual_only(doc, ledger, annual_forms, forms, now):
         known[year] = "annual"
     if not known or known == doc.get("reportingCadenceByYear"):
         return doc
-    return {
+    result = {
         **doc,
         "reportingCadence": known[max(known)],
         "reportingCadenceByYear": dict(sorted(known.items())),
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
     }
+    if halves.has_newer_fiscal_year(doc, max(known)):
+        result.pop("reportingCadence", None)
+    return result
 
 
 def review_spare(sec, report, out, ledger, save, now, *, archive=None):

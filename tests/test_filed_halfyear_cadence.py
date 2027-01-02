@@ -89,6 +89,15 @@ class FiledHalfYearTests(TestCase):
         )
         self.assertEqual(n["halfYear"]["end"], ["2024-06-30", "2024-12-31"])
 
+    def test_no_current_cadence_from_an_older_filed_year(self):
+        d, p = fixture()
+        d["annual"]["end"].append("2026-12-31")
+        d["annual"]["fy"].append(2026)
+        n, _ = halves.apply(d, CIK, p, NOW)
+        self.assertEqual(n["reportingCadenceByYear"], {"2025": "half-year"})
+        self.assertNotIn("reportingCadence", n)
+        self.assertIsNone(halves.apply(n, CIK, p, NOW)[0])
+
     def test_balance_relocation_and_conflict_with_real_quarter(self):
         d, p = fixture(
             [

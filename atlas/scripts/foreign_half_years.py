@@ -5,6 +5,8 @@ Per-share facts retain the filing's unit/basis, not the valuation series' ADS ba
 """
 
 import re
+import json
+import zlib
 from collections import defaultdict
 from copy import deepcopy
 from datetime import timedelta
@@ -162,6 +164,30 @@ def conflicting_quarter_dates(doc):
         if a and b and 75 <= (b - a).days <= 112:
             adjacent.update((a, b))
     return adjacent
+
+
+def local_inputs(doc):
+    # A newly arrived local 6-K quarter is new evidence even when the SEC ZIP
+    # member is unchanged. Hash only fields which affect cadence or transfers;
+    # never generatedAt or the halfYear produced by this pass.
+    q = doc["quarterly"]
+    fields = {
+        k: v
+        for k, v in q.items()
+        if k in ("end", "fy", "releaseQuarter", "secIncomeFiling", "values")
+    }
+    return zlib.crc32(
+        json.dumps(
+            [doc["annual"].get("fy"), fields], sort_keys=True, separators=(",", ":")
+        ).encode()
+    )
+
+
+def has_newer_fiscal_year(doc, year):
+    return any(
+        type(y) is int and y > int(year)
+        for y in (doc.get("annual") or {}).get("fy", ())
+    )
 
 
 def projected(doc, cik, facts, today):
@@ -612,7 +638,7 @@ def apply(doc, cik, facts, now):
     # With new, conflicting interim results, an old H1 does not prove TODAY's
     # cadence. Keep the proved historical years; leave the current label unset.
     end = max((r["end"] for r in rows if str(r["fy"]) == latest), default="")
-    if (
+    if has_newer_fiscal_year(doc, latest) or (
         cadence[latest] == "half-year"
         and end
         and any(d > fin.parse_day(end) for d in conflicting_quarter_dates(doc))

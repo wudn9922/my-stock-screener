@@ -351,7 +351,7 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             if checksum is None:
                 continue
             basis = foreign.basis_of(documents[key])
-            signature = [str(cik), checksum, documents[key].get("currency"), basis and basis.code]
+            signature = [str(cik), checksum, documents[key].get("currency"), basis and basis.code, half_years.local_inputs(documents[key])]
             if half_crcs.get(key) == signature:
                 continue
             try:
@@ -363,6 +363,7 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
                     store(key, half, "filed half-years; outside quarterly and TTM")
             except (OSError, *PAYLOAD_ERRORS):
                 continue
+            signature[-1] = half_years.local_inputs(documents[key])
             half_crcs[key] = signature
 
     def unsearched(key):
