@@ -29,7 +29,10 @@ def sample(raw=(1, 2, 3), stored=(5, None, 15), basis="ADR", factor=5,
            "quarterly": {"end": [], "fy": [], "fq": [], "src": [], "values": {}}, "quality": {"issues": ["foreign-gaap"]}}
     common = [{"start": end[:4] + "-01-01", "end": end, "accn": acc, "filed": filing, "form": form} for end in ends]
     tags = {tag: {"units": {unit: [p | {"val": n} for p, n in zip(common, nums, strict=True)]}}
-            for tag, unit, nums in (("NetIncomeLoss", "USD", incomes), ("EarningsPerShareDiluted", "USD/shares", raw))}
+            for tag, unit, nums in (("NetIncomeLoss", "USD", incomes),
+                ("NetIncomeLossAvailableToCommonStockholdersDiluted", "USD", [n if r else 0 for n,r in zip(incomes, raw, strict=True)]),
+                ("WeightedAverageNumberOfDilutedSharesOutstanding", "shares", [abs(n/r) if r else 1000 for n,r in zip(incomes, raw, strict=True)]),
+                ("EarningsPerShareDiluted", "USD/shares", raw))}
     return doc, {"cik": cik, "facts": {"us-gaap": tags}}
 
 
@@ -125,6 +128,11 @@ class AnnualGaps(unittest.TestCase):
                     row["val"] = income
                 f["facts"]["ifrs-full"] = {"DilutedEarningsLossPerShare": facts["EarningsPerShareDiluted"],
                                            "ProfitLossAttributableToOwnersOfParent": facts["NetIncomeLoss"]}
+                ifrs = f["facts"]["ifrs-full"]
+                ifrs["ProfitLossAttributableToOrdinaryEquityHoldersOfParentEntity"] = deepcopy(facts["NetIncomeLoss"])
+                amounts = (4.57, 1.27, -.48)
+                ifrs["AdjustedWeightedAverageShares"] = {"units": {"shares": [
+                    dict(row, val=row["val"]/raw) for row, raw in zip(facts["NetIncomeLoss"]["units"]["USD"], amounts, strict=True)]}}
                 updated, held = review(d, f)
                 self.assertEqual(updated["annual"]["values"]["epsDiluted"],
                                  [4.57, 1.27, -.48] if accession == tigo else [None, 1.27, -.48])

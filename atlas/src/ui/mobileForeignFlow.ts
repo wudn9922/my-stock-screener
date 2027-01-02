@@ -50,13 +50,18 @@ export function reserveForeignFlowSpace(chart: IChartApi, series: { getPane(): I
     }
   };
   measure();
-  const observer = new ResizeObserver(measure);
+  // The reserve changes the height of the host that is being observed. Writing it while sizes are still being
+  // delivered makes the browser report a ResizeObserver loop (WebKit), so a later change waits for the next frame.
+  let frame = 0;
+  const schedule = () => { frame ||= requestAnimationFrame(() => { frame = 0; measure(); }); };
+  const observer = new ResizeObserver(schedule);
   observer.observe(host);
   // Native indicator panes can split the price pane without resizing the host.
   // Observe both so late indicator data and pane cleanup release excess reserve.
   const pricePane = chart.panes()[0]?.getHTMLElement();
   if (pricePane && pricePane !== host) observer.observe(pricePane);
   return () => {
+    cancelAnimationFrame(frame);
     observer.disconnect();
     viewport.style.removeProperty('--foreign-pane-space');
   };

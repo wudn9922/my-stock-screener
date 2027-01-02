@@ -92,6 +92,22 @@ class GeneratedStorageTests(unittest.TestCase):
     def body(self, ref, path):
         return subprocess.check_output(["git", "show", f"{ref}:{path}"])
 
+    def test_monthly_fx_survives_a_site_build_and_is_served_with_the_reports(self):
+        path = "docs/report/fx/usd-monthly.json"
+        body = b'{"version":1,"currencies":{}}'
+        self.write(path, body)
+        self.store.publish("research")
+        self.store.restore()
+        self.write("docs/atlas/index.html", b"new frontend build")
+        self.store.publish("atlas")
+        tip = self.remote("generated")
+        self.assertEqual(self.body(tip, path), body)
+        self.assertEqual(self.body(tip, "docs/atlas/index.html"), b"new frontend build")
+        site = Path(self.temp.name) / "site"
+        self.store.assemble(self.base, tip, site)
+        self.assertEqual((site / "report/fx/usd-monthly.json").read_bytes(), body)
+        self.assertEqual(self.remote("main"), self.base)
+
     def test_status_and_pages_keep_event_bytes_when_only_its_source_fails(self):
         events = "docs/report/upcoming-events.json"
         status = "docs/report/data-status.json"
