@@ -8,14 +8,14 @@ import filed_interim_tables as t
 ACC = "0000000777-26-000003"
 
 
-def read(title, rows, *, context="", currency="USD", symbol=None, filed="2025-09-01"):
+def read(title, rows, *, context="", currency="USD", symbol=None, issuer_names=(), filed="2025-09-01"):
     return t.read(
         f"<p>{context}</p><h2>{title}</h2><table>{rows}</table>",
         ACC,
         "ex99.htm",
         filed,
         currency,
-        issuer_symbol=symbol,
+        issuer_symbol=symbol, issuer_names=issuer_names,
     )
 
 
@@ -60,7 +60,7 @@ class OriginalTableHeaders(TestCase):
 <tr><td>Earnings per ordinary share</td></tr>
 <tr><td>Basic</td><td>33.5</td><td>24.5</td></tr>
 <tr><td>Diluted</td><td>33.3</td><td>24.5</td></tr>"""
-        context = "All results are presented in US dollars. 29 June 2024. Basic earnings per share was 33.5¢."
+        context = "All results are presented in US dollars. For the half year ended 29 June 2024. Basic earnings per share was 33.5¢."
         good = read(title, rows, context=context)
         self.assertEqual(
             values(good, "revenue"),
@@ -149,7 +149,7 @@ class OriginalTableHeaders(TestCase):
             rows,
             context=ctx,
             currency="EUR",
-            symbol="AEG",
+            symbol="AEG", issuer_names=("AEGON LTD.",),
         )
         self.assertEqual(
             values(good, "netIncome"),
@@ -163,7 +163,7 @@ class OriginalTableHeaders(TestCase):
                 rows,
                 context=ctx,
                 currency="EUR",
-                symbol="AEG",
+                symbol="AEG", issuer_names=("AEGON LTD.",),
             )
         )
 
@@ -177,7 +177,7 @@ class OriginalTableHeaders(TestCase):
 <tr><td>(390)</td><td>(194)</td><td>- Owners of Sibanye-Stillwater</td><td>(3,591)</td><td>(7,335)</td></tr>"""
         ctx = "Sibanye-Stillwater: Six months ended 30 June 2025 compared with six months ended 30 June 2024."
         title = "Condensed consolidated interim income statement Figures are in millions unless otherwise stated"
-        good = read(title, rows, context=ctx, currency="ZAR", symbol="SBSW")
+        good = read(title, rows, context=ctx, currency="ZAR", symbol="SBSW", issuer_names=("Sibanye Stillwater Ltd",))
         self.assertEqual(
             values(good, "revenue"),
             {("2025-06-30", 54767000000), ("2024-06-30", 55204000000)},
