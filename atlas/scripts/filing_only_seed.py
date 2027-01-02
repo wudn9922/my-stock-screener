@@ -406,9 +406,12 @@ def build(key, cik, sub, cf, now, is_bdc=False, cover_acc=None, read_original=No
         or currency != "USD"
     ):
         result["foreignReporter"] = True
-    if short_period and not is_bdc and "short-history" in result["quality"]["issues"] and not result.get("foreignReporter"):
-        # Bind subsequent SEC-only receipts to this CIK, including when a ticker is recycled.
+    if not is_bdc and "short-history" in result["quality"]["issues"]:
+        # All newly created short filings, including verified registrations or an issuer coming
+        # out of a merger. A new merger at the same CIK must not graft its periods onto the old file.
         result["secFirstFilingCik"] = cik
+        if boundary:
+            result["secFirstFilingAfter"] = boundary
     if is_bdc:
         result["statementBasis"] = "bdc-investment-operations"
     return result
@@ -419,6 +422,7 @@ def preserve_history(old, fresh):
     if (
         not (old.get("statementBasis") == "bdc-investment-operations"
              or old.get("secFirstFilingCik") and fresh.get("secFirstFilingCik") == old["secFirstFilingCik"])
+        or fresh.get("secFirstFilingAfter") != old.get("secFirstFilingAfter")
         or fresh.get("statementBasis") != old.get("statementBasis")
         or old["currency"] != fresh["currency"]
     ):
@@ -459,6 +463,7 @@ def preserve_history(old, fresh):
     )
     if promote:
         result.pop("secFirstFilingCik")
+        result.pop("secFirstFilingAfter", None)
     if old.get("quality", {}).get("revisions"):
         result["quality"]["revisions"] = old["quality"]["revisions"]
     return result

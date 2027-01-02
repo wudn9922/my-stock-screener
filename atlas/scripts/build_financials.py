@@ -2285,6 +2285,7 @@ def index_item(document, checked=None, last_listed=None):
         checked_at = checked
     return {
         **({"statementBasis": document["statementBasis"]} if document.get("statementBasis") else {}),
+        **({"secFirstFilingAfter": document["secFirstFilingAfter"]} if document.get("secFirstFilingAfter") else {}),
         **({"secFirstFilingCik": document["secFirstFilingCik"]} if document.get("secFirstFilingCik") else {}),
         "market": document.get("market") or None,
         "currency": document.get("currency") or None,

@@ -486,7 +486,15 @@ def guard_first_filing_pe(record, document, through):
     ids = [y * 4 + q for y, q in zip(fy[-4:], fq[-4:], strict=False)
            if type(y) is int and type(q) is int and 1 <= q <= 4]
     full = trailing_quarters(document)
-    if (not full or not full[1] or len(ids) != 4 or ids != list(range(ids[0], ids[0] + 4))):
+    valid_eps = bool(full and full[1])
+    if document.get("foreignReporter"):
+        # Do not reinterpret currency/share/GAAP for a complete foreign series. The ordinary
+        # foreign PE builder retains its own basis and period protections.
+        vals = quarter.get("values") or {}
+        length = len(quarter.get("end") or [])
+        valid_eps = length >= 4 and all(any(i < len(vals.get(k) or ()) and finite_number(vals[k][i]) is not None
+                            for k in ("epsDiluted", "epsBasic")) for i in range(max(0, length - 4), length))
+    if (not valid_eps or len(ids) != 4 or ids != list(range(ids[0], ids[0] + 4))):
         changed = record.get("epsTtm") is not None or "ttmSign" in record
         record["epsTtm"] = None
         record.pop("ttmSign", None)

@@ -81,6 +81,38 @@ class ShortFilingTests(unittest.TestCase):
         fresh["quarterly"]["values"]["netIncome"] = [100]
         self.assertIsNone(filing.preserve_history(old, fresh))
 
+    def test_other_first_filing_paths_bound_to_successor_and_short_history(self):
+        f = self.f
+        # The new short-history guard also covers the previously supported total-pair route.
+        f.gaap["Revenues"] = {"units": {"USD": [dict(f.fact, val=100)]}}
+        seeded = filing.build("EXAM", f.cik, f.doc, f.facts, f.now)
+        self.assertEqual(seeded["secFirstFilingCik"], f.cik)
+        self.assertIsNone(filing.preserve_history(seeded, seeded | {"secFirstFilingAfter": "2026-05-01"}))
+        self.assertIsNone(filing.preserve_history(seeded | {"secFirstFilingAfter": "2025-01-01"}, seeded))
+        rec = {"epsTtm": 5, "epsAnnual": 4}
+        self.assertTrue(val.guard_first_filing_pe(rec, seeded | {"foreignReporter": True}, "2026-12-31"))
+        self.assertEqual(rec, {"epsTtm": None, "epsAnnual": None})
+
+    def test_post_merger_loss_is_available_on_first_pass_not_second(self):
+        f = self.f
+        recent = f.doc["filings"]["recent"]
+        recent["items"] = [""]
+        for k, v in {"accessionNumber": "0000123456-26-000010", "form": "8-K",
+                     "filingDate": "2026-03-20", "reportDate": "2026-03-19",
+                     "items": "2.01,5.06", "fileNumber": "001-04999"}.items():
+            recent[k].append(v)
+        client = FakeSec({"EXAM": self.info()})
+        listing = {"name": "Example Corp.", "bars": 60, "cap": 123}
+        def run(**kwargs):
+            return coverage.check_listing("EXAM", f.cik, listing, client, f.now, None, **kwargs)
+        initial, reason, _ = run()
+        self.assertEqual(reason, "written")
+        self.assertEqual(initial["secFirstFilingAfter"], "2026-03-20")
+        self.assertEqual(initial["quarterly"]["values"], {"netIncome": [-39], "operatingIncome": [-38]})
+        rechecked, _, _ = run(managed_cik=f.cik, managed_after="2026-03-20")
+        self.assertEqual(rechecked, initial)
+        self.assertEqual(run(managed_cik=f.cik, managed_after="2025-01-01")[1], "successor-unverified")
+
     def test_full_period_annuals_and_ordinary_company_are_unaffected(self):
         d = self.build()
         r = {"epsTtm": 2, "epsAnnual": 1}
@@ -90,6 +122,7 @@ class ShortFilingTests(unittest.TestCase):
                           "fq": [1,2,3,4], "src":["sec"]*4, "values":{"epsDiluted":[.4,.4,.5,.7]}}
         self.assertFalse(val.guard_first_filing_pe(r,d,"2026-12-31"))
         self.assertEqual(r, {"epsTtm":2,"epsAnnual":1})
+        self.assertFalse(val.guard_first_filing_pe(r, d | {"foreignReporter": True}, "2026-12-31"))
         d["quarterly"]["fq"] = [1,2,2,4]
         self.assertTrue(val.guard_first_filing_pe(r,d,"2026-12-31"))
         self.assertEqual(r, {"epsTtm":None, "epsAnnual":1})

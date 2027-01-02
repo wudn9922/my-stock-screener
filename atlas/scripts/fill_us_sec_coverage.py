@@ -439,7 +439,7 @@ def receipt(cik, facts, submissions, listing, today):
     return None
 
 
-def check_listing(key, cik, listing, client, now, splits, read_original=None, *, managed_cik=None):
+def check_listing(key, cik, listing, client, now, splits, read_original=None, *, managed_cik=None, managed_after=""):
     """One listing without a file → (document or None, outcome, receipt or None)."""
     submissions = client.get_json(market.SUBMISSIONS_URL.format(cik=cik), allow_404=True)
     if not isinstance(submissions, dict):
@@ -462,9 +462,10 @@ def check_listing(key, cik, listing, client, now, splits, read_original=None, *,
         is_bdc = bool(cover_acc or first.bdc(submissions))
         boundary = first.identity_boundary(submissions)
         if managed_cik:
-            if managed_cik != cik or is_bdc or boundary:
+            if managed_cik != cik or is_bdc or boundary != managed_after:
                 return None, "successor-unverified", None
-            mature, _ = seed(key, cik, facts, now, None)
+            # The unrestricted full seeder cannot be used if a successor boundary was imposed.
+            mature = seed(key, cik, facts, now, None)[0] if not boundary else None
             if mature:
                 # Recheck previously published cells before handing this issuer to the regular seeder.
                 mature["secFirstFilingCik"] = cik
@@ -473,19 +474,22 @@ def check_listing(key, cik, listing, client, now, splits, read_original=None, *,
                 direct = first.build(key, cik, submissions, original_facts, now, short_period=True)
                 mature["_directFallback"] = (direct | {"secFirstFilingCik": cik}) if direct else None
                 return mature, "written", None
-            document = first.build(key, cik, submissions, original_facts, now, short_period=True)
+            document = first.build(key, cik, submissions, original_facts, now, read_original=read_original, short_period=True)
             if document:
                 document["secFirstFilingCik"] = cik
+                if boundary:
+                    document["secFirstFilingAfter"] = boundary
             return document, "written" if document else "short-history", None
         if is_bdc or not accepted or boundary:
-            document = first.build(key, cik, submissions, original_facts, now, is_bdc, cover_acc, read_original)
+            document = first.build(key, cik, submissions, original_facts, now, is_bdc, cover_acc, read_original,
+                                   short_period=not is_bdc)
             reason = ("bdc-no-pair" if is_bdc else "successor-unverified" if boundary
                       else "registration-unverified" if registration else "interim-unverified")
             return document, "written" if document is not None else reason, None
         document, reason = seed(key, cik, facts, now, splits)
         if document is None and reason in {"short-history", "us-gaap-no-usable-facts", "ifrs-no-usable-facts", "no-us-gaap"}:
             document = first.build(key, cik, submissions, original_facts, now, read_original=read_original,
-                                   short_period=reason == "short-history")
+                                   short_period=True)
 
         if document is not None:
             return document, "written", None
@@ -562,8 +566,10 @@ def run_files(out, index, state, listed, now, client, clock, splits=None, max_ch
                 continue  # Still classify no-CIK listings locally even after the last request slot.
             stats["checked"] += 1
             try:
-                document, outcome, proof = check_listing(key, cik, listed[key], client, now, splits, read_original,
-                                                          managed_cik=(index["items"].get(key) or {}).get("secFirstFilingCik"))
+                previous = index["items"].get(key) or {}
+                document, outcome, proof = check_listing(key, cik, listing, client, now, splits, read_original,
+                                                         managed_cik=previous.get("secFirstFilingCik"),
+                                                         managed_after=previous.get("secFirstFilingAfter", ""))
             except FetchError:
                 # Behind the unchecked listings next time: one broken answer must not block the queue
                 checks[key] = {**(checks.get(key) or {}), "checkedOn": today.isoformat(), "outcome": FETCH_ERROR}
