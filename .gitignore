@@ -71,6 +71,7 @@ docs/report/**/*.tmp
 /docs/report/tw-split-factors.json
 /docs/report/breakouts-archive/*.json
 /docs/report/research/
+/docs/report/fx/usd-monthly.json
 /docs/report/tw-chips.json
 /docs/report/themes-tw.json
 /docs/report/ma-selector/
