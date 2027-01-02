@@ -92,6 +92,23 @@ class GeneratedStorageTests(unittest.TestCase):
     def body(self, ref, path):
         return subprocess.check_output(["git", "show", f"{ref}:{path}"])
 
+    def test_atlas_build_replacing_site_never_erases_research_monthly_fx(self):
+        path = "docs/atlas/fx/usd-monthly.json"
+        body = b'{"version":1,"currencies":{}}'
+        self.write(path, body)
+        self.store.publish("research")
+        self.store.restore()
+        Path(path).unlink()  # The frontend build replaces docs/atlas with its bundle.
+        self.write("docs/atlas/index.html", b"new frontend build")
+        self.store.publish("atlas")
+        tip = self.remote("generated")
+        self.assertEqual(self.body(tip, path), body)
+        self.assertEqual(self.body(tip, "docs/atlas/index.html"), b"new frontend build")
+        site = Path(self.temp.name) / "site"
+        self.store.assemble(self.base, tip, site)
+        self.assertEqual((site / "atlas/fx/usd-monthly.json").read_bytes(), body)
+        self.assertEqual(self.remote("main"), self.base)
+
     def test_status_and_pages_keep_event_bytes_when_only_its_source_fails(self):
         events = "docs/report/upcoming-events.json"
         status = "docs/report/data-status.json"

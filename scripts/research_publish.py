@@ -67,6 +67,13 @@ def validate(root, module):
         expected.add('_kline-corrections.json')
         from kline_integrity import read_log
         read_log(root / '_kline-corrections.json')
+    fx = root / "_usd-monthly.json"
+    if module == "world" and fx.exists():
+        if fx.is_symlink() or fx.stat().st_size > 2_000_000:
+            raise ValueError("Invalid monthly FX artifact")
+        from research_monthly_fx import validate as validate_fx
+        validate_fx(json.loads(fx.read_bytes()))
+        expected.add(fx.name)
     found = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
     if found != expected:
         raise ValueError(f"Invalid {module} artifact file set: {found ^ expected}")
@@ -193,6 +200,7 @@ def overlay(artifacts, dest, records_root=None):
     # Validate every artifact before changing any working-tree file.
     modules = []
     btc_plan = None
+    fx_plan = None
     records_root = Path(records_root or ROOT / "data" / "world")
     for folder in sorted(artifacts.iterdir()):
         if folder.name not in FILES or not folder.is_dir() or folder.is_symlink():
@@ -203,6 +211,15 @@ def overlay(artifacts, dest, records_root=None):
         if folder.name == "world":
             from research_candles import read_csv
 
+            staged_fx = folder / "_usd-monthly.json"
+            if staged_fx.exists():
+                from research_monthly_fx import validate as validate_fx
+                target = dest.parents[1] / "atlas/fx/usd-monthly.json"
+                candidate = json.loads(staged_fx.read_bytes())
+                previous = json.loads(target.read_bytes()) if target.exists() else None
+                if previous is None or candidate["generatedAt"] >= previous["generatedAt"]:
+                    validate_fx(candidate, previous)
+                    fx_plan = (target, candidate)
             for asset in world_files(folder).values():
                 name = asset["symbol"] + ".csv"
                 existing = Path(records_root or ROOT / "data" / "world") / name
@@ -219,6 +236,8 @@ def overlay(artifacts, dest, records_root=None):
         raise ValueError("No successful research artifacts to publish")
     if btc_plan and modules != ["btc"]:
         raise ValueError("BTC weekend artifact cannot be mixed with other modules")
+    if fx_plan:
+        write(*fx_plan)
     for module in modules:
         if module == "btc":
             index, record, next_record, candle = btc_plan
