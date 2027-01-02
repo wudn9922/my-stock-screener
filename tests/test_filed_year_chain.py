@@ -80,6 +80,14 @@ class FiledYearChainTest(TestCase):
         del f["facts"]["us-gaap"][chain.PARENT]
         self.assertEqual(chain.review(doc, f, TODAY)[0], doc)
 
+    def test_two_complete_parent_and_common_scopes_are_not_a_correction(self):
+        doc, f = sample("netIncome", [50, 10, 9, 10, 10], chain.COMMON, [39, 10, 9, 10, 10])
+        _, parent = sample("netIncome", [50, 10, 9, 10, 10], chain.PARENT, [50, 11, 12, 13, 14])
+        f["facts"]["us-gaap"].update(parent["facts"]["us-gaap"])
+        result, rows, _ = chain.review(doc, f, TODAY)
+        self.assertEqual(result, doc)
+        self.assertEqual(rows[0]["reason"], "both-income-scopes-appear-in-interims-and-annual")
+
     def test_restated_year_only_keeps_original_receipt_no_ge_negative_sales(self):
         doc, f = sample("revenue", [29139, 14000, 16000, 17000, 29555], "Revenues",
                         [76555, 14000, 16000, 17000, 29555])

@@ -192,6 +192,15 @@ def plan(doc, g, index):
                         if not protected(doc, g, proposed):
                             return "filed-parent-annual", proposed, [year, total, nci, *proof[1]], None
                     return "consolidated-vs-parent-unmatched-interims", [], [year, total, nci], None
+    # Parent income and the common-share numerator can both be right (e.g. preferred
+    # dividends). A separate annual total of the other valid scope is not a bad
+    # annual just because four single-quarter common-share figures sum to it.
+    stored_scope_has_interims = any(
+        last["val"] == g.values[0] and first and all(
+            line(index["Q", e], t, start) for e, start in zip(
+                g.ends[1:4], (first["start"], *(next_day(x) for x in g.ends[1:3])), strict=True))
+        for t, (first, last, _years) in defs.items()
+    ) if g.field == "netIncome" else False
     # A year-only correction needs four independently verified existing quarters. Identify
     # the stored annual in a *different line of the same filing*, not just by its magnitude.
     if g.field == "netIncome" and sum(g.values[1:]) != g.values[0]:
@@ -215,6 +224,8 @@ def plan(doc, g, index):
                         matched_years.append(("filed-matching-annual", proposed, [*match[1], latest, *competing], None))
                     break
         if len(matched_years) == 1:
+            if stored_scope_has_interims:
+                return "both-income-scopes-appear-in-interims-and-annual", [], matched_years[0][2], None
             return matched_years[0]
     anchored = {t: v for t, v in defs.items() if v[1]["val"] == g.values[0]}
     if not anchored:
